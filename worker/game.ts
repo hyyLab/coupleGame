@@ -315,6 +315,26 @@ export function tick(s: GameState): void {
   s.elapsed++;
   s.coins += 3 * s.bedLevel + s.buildings.filter((b) => b.kind === "generator").reduce((n, b) => n + b.level * 2, 0);
 
+  // 弱 AI 假人每隔一段时间尝试补一座基础炮塔，不进行复杂策略决策。
+  if (s.elapsed % 18 === 0 && s.buildings.length < MAX_BUILDINGS && s.coins >= buildingInfo.turret.cost) {
+    const used = new Set(s.buildings.map((b) => `${b.x},${b.y}`));
+    const slot = BUILD_SLOTS.find((candidate) => !used.has(`${candidate.x},${candidate.y}`));
+    if (slot) {
+      const maxHp = buildingBaseHp("turret");
+      s.coins -= buildingInfo.turret.cost;
+      s.buildings.push({
+        id: `ai-turret-${s.wave}-${s.elapsed}`,
+        kind: "turret",
+        level: 1,
+        x: slot.x,
+        y: slot.y,
+        hp: maxHp,
+        maxHp,
+      });
+      pushLog(s, "AI 队友建造了一座自动炮塔");
+    }
+  }
+
   if (s.interLeft > 0) {
     s.interLeft--;
     if (s.interLeft <= 0) spawnWave(s);
