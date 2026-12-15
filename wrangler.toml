@@ -1,0 +1,11 @@
+name="couplegame-api"
+main="worker/index.ts"
+compatibility_date="2026-12-15"
+[[durable_objects.bindings]]
+name="ROOMS"
+class_name="GameRoom"
+[[migrations]]
+tag="v1"
+new_sqlite_classes=["GameRoom"]
+[observability]
+enabled=true
