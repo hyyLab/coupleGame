@@ -579,80 +579,153 @@ export class GameScene extends Phaser.Scene {
     py: number,
     target?: { px: number; py: number },
   ): void {
+    // 每类建筑采用统一的六边形能量底座与高光边缘，避免旧版“几何符号”观感。
+    const palette = {
+      turret: { base: 0x173b58, edge: 0x62c9ff, light: 0xb8ecff, dark: 0x1c6489 },
+      frost: { base: 0x16465a, edge: 0x6ce8ff, light: 0xd5fbff, dark: 0x247e9b },
+      repair: { base: 0x174b3c, edge: 0x69e2a2, light: 0xd5ffe7, dark: 0x267b59 },
+      generator: { base: 0x59451d, edge: 0xffd36a, light: 0xfff0b5, dark: 0x98712b },
+      wall: { base: 0x382e5b, edge: 0xb9a4ff, light: 0xe9e0ff, dark: 0x65539a },
+    }[b.kind];
+    const damaged = b.hp / Math.max(1, b.maxHp) < 0.35;
+    const glow = damaged ? 0xff777f : palette.edge;
+
+    // 地面投影、六边形底盘、外圈装甲与能量刻度。
+    g.fillStyle(0x020812, 0.58);
+    g.fillEllipse(px + 1, py + 8, 31, 13);
+    g.fillStyle(0x0a1725, 0.96);
+    g.fillPoints([
+      new Phaser.Math.Vector2(px - 13, py - 8), new Phaser.Math.Vector2(px - 7, py - 14),
+      new Phaser.Math.Vector2(px + 7, py - 14), new Phaser.Math.Vector2(px + 13, py - 8),
+      new Phaser.Math.Vector2(px + 13, py + 8), new Phaser.Math.Vector2(px + 7, py + 14),
+      new Phaser.Math.Vector2(px - 7, py + 14), new Phaser.Math.Vector2(px - 13, py + 8),
+    ], true);
+    g.lineStyle(1.6, palette.edge, 0.9);
+    g.strokePoints([
+      new Phaser.Math.Vector2(px - 13, py - 8), new Phaser.Math.Vector2(px - 7, py - 14),
+      new Phaser.Math.Vector2(px + 7, py - 14), new Phaser.Math.Vector2(px + 13, py - 8),
+      new Phaser.Math.Vector2(px + 13, py + 8), new Phaser.Math.Vector2(px + 7, py + 14),
+      new Phaser.Math.Vector2(px - 7, py + 14), new Phaser.Math.Vector2(px - 13, py + 8),
+    ], true, true);
+    g.fillStyle(palette.dark, 0.72);
+    g.fillCircle(px, py, 10);
+    g.lineStyle(1, palette.light, 0.45);
+    g.strokeCircle(px, py, 10);
+
     switch (b.kind) {
       case "turret": {
-        g.fillStyle(0x2c4a6e);
-        g.fillCircle(px, py, 11);
-        g.fillStyle(0x64c5ff);
-        g.fillCircle(px, py, 7);
         const angle = target ? Math.atan2(target.py - py, target.px - px) : -Math.PI / 2;
-        g.lineStyle(4, 0x9fdcff, 1);
-        g.lineBetween(
-          px + Math.cos(angle) * 2,
-          py + Math.sin(angle) * 2,
-          px + Math.cos(angle) * 15,
-          py + Math.sin(angle) * 15,
-        );
+        const dx = Math.cos(angle);
+        const dy = Math.sin(angle);
+        // 炮塔肩甲与旋转炮座。
+        g.fillStyle(0x0b263d);
+        g.fillRoundedRect(px - 8, py - 8, 16, 16, 4);
+        g.fillStyle(0x286b91);
+        g.fillRoundedRect(px - 6, py - 7, 12, 14, 3);
+        g.fillStyle(0x8ce0ff);
+        g.fillCircle(px, py, 5.5);
+        g.fillStyle(0x153b55);
+        g.fillCircle(px, py, 3);
+        // 双层炮管，朝向当前最近的猛鬼。
+        g.lineStyle(6, 0x10283a, 1);
+        g.lineBetween(px + dx * 2, py + dy * 2, px + dx * 15, py + dy * 15);
+        g.lineStyle(3.5, 0x9be7ff, 1);
+        g.lineBetween(px + dx * 3, py + dy * 3, px + dx * 14, py + dy * 14);
+        g.fillStyle(0xe4f9ff);
+        g.fillCircle(px + dx * 14, py + dy * 14, 2.2);
+        g.fillStyle(0x62c9ff);
+        g.fillCircle(px - 7, py + 7, 1.5);
+        g.fillCircle(px + 7, py + 7, 1.5);
         break;
       }
       case "frost": {
-        g.fillStyle(0x23404f);
-        g.fillCircle(px, py, 11);
-        g.lineStyle(2.5, 0x8cecff, 1);
-        for (let i = 0; i < 6; i++) {
-          const a = (Math.PI / 3) * i;
-          g.lineBetween(px, py, px + Math.cos(a) * 8, py + Math.sin(a) * 8);
-        }
-        g.fillStyle(0xd9f7ff);
-        g.fillCircle(px, py, 3);
+        // 冰晶塔：三枚尖晶围绕核心，外沿带冷色切面。
+        g.fillStyle(0x0c3145);
+        g.fillRoundedRect(px - 7, py - 8, 14, 16, 4);
+        g.fillStyle(0x3ebbd5);
+        g.fillTriangle(px, py - 14, px - 6, py + 3, px + 6, py + 3);
+        g.fillStyle(0xbaf7ff);
+        g.fillTriangle(px, py - 11, px - 2, py + 1, px + 2, py + 1);
+        g.fillStyle(0x2385a4);
+        g.fillTriangle(px - 11, py + 5, px - 4, py - 5, px - 3, py + 9);
+        g.fillTriangle(px + 11, py + 5, px + 4, py - 5, px + 3, py + 9);
+        g.fillStyle(0xe5fdff);
+        g.fillCircle(px, py + 3, 2.5);
         break;
       }
       case "repair": {
-        g.fillStyle(0x1d4635);
-        g.fillRoundedRect(px - 11, py - 11, 22, 22, 5);
-        g.fillStyle(0x70d69a);
-        g.fillRect(px - 2.5, py - 7, 5, 14);
-        g.fillRect(px - 7, py - 2.5, 14, 5);
+        // 维修站：机柜、医疗十字和两侧机械臂。
+        g.fillStyle(0x0d3028);
+        g.fillRoundedRect(px - 9, py - 9, 18, 18, 4);
+        g.fillStyle(0x2b8d64);
+        g.fillRoundedRect(px - 7, py - 8, 14, 15, 3);
+        g.fillStyle(0xc5ffe0);
+        g.fillRoundedRect(px - 2, py - 5, 4, 12, 1);
+        g.fillRoundedRect(px - 6, py - 1, 12, 4, 1);
+        g.fillStyle(0x79f0b0);
+        g.fillCircle(px - 5, py - 5, 1.2);
+        g.fillCircle(px + 5, py - 5, 1.2);
+        g.lineStyle(2, 0x9affc6, 0.9);
+        g.lineBetween(px - 12, py - 3, px - 8, py - 3);
+        g.lineBetween(px + 8, py - 3, px + 12, py - 3);
         break;
       }
       case "generator": {
-        g.fillStyle(0x4a3f1d);
-        g.fillRoundedRect(px - 11, py - 11, 22, 22, 5);
+        // 发电机：金属外壳、发光能源芯与闪电导流线。
+        g.fillStyle(0x30250f);
+        g.fillRoundedRect(px - 9, py - 9, 18, 18, 4);
+        g.fillStyle(0x9a7027);
+        g.fillRoundedRect(px - 7, py - 8, 14, 16, 3);
+        g.fillStyle(0xffe28a, 0.3);
+        g.fillCircle(px, py - 1, 7);
         g.fillStyle(0xffd36a);
-        g.fillCircle(px, py - 3, 5);
-        g.fillStyle(0xb98a2f);
-        g.fillCircle(px, py + 6, 3.5);
+        g.fillCircle(px, py - 1, 4.5);
+        g.fillStyle(0xfff5c9);
+        g.fillTriangle(px + 1, py - 7, px - 3, py, px + 1, py);
+        g.fillTriangle(px + 1, py, px - 1, py + 6, px + 4, py - 1);
+        g.lineStyle(1.5, 0xffe7a0, 0.9);
+        g.lineBetween(px - 12, py + 5, px - 8, py + 5);
+        g.lineBetween(px + 8, py + 5, px + 12, py + 5);
         break;
       }
       case "wall": {
-        g.fillStyle(0x3d3654);
-        g.fillRoundedRect(px - 12, py - 12, 24, 24, 3);
-        g.fillStyle(0xb7a0ff);
-        for (let r = 0; r < 3; r++) {
-          g.fillRect(px - 10, py - 9 + r * 7, 20, 4);
-        }
-        g.fillStyle(0x3d3654);
-        g.fillRect(px - 1.5, py - 9, 3, 4);
-        g.fillRect(px + 4, py - 2, 3, 4);
-        g.fillRect(px - 7, py - 2, 3, 4);
-        g.fillRect(px - 1.5, py + 5, 3, 4);
+        // 能量屏障：厚重分层装甲与中央发光核心。
+        g.fillStyle(0x201a3b);
+        g.fillRoundedRect(px - 10, py - 9, 20, 18, 3);
+        g.fillStyle(0x66549a);
+        g.fillRoundedRect(px - 8, py - 8, 16, 16, 2);
+        g.fillStyle(0xbcaaff);
+        g.fillRect(px - 7, py - 6, 14, 2);
+        g.fillRect(px - 7, py + 4, 14, 2);
+        g.fillStyle(0x2c2450);
+        g.fillRect(px - 2, py - 7, 4, 14);
+        g.fillStyle(0xe4d9ff);
+        g.fillCircle(px, py, 3);
+        g.lineStyle(1.5, 0xd9caff, 0.9);
+        g.strokeCircle(px, py, 6);
         break;
       }
-      default:
-        break;
     }
-    // 等级刻度
-    for (let i = 0; i < Math.min(5, b.level); i++) {
-      g.fillStyle(i < 3 ? 0xffd36a : 0xffefad);
-      g.fillRect(px - 8 + i * 4, py + 13, 2.5, 2.5);
+
+    // 等级环形刻度：升级后在底座周围逐步点亮。
+    const level = Math.max(1, Math.min(5, b.level));
+    for (let i = 0; i < 5; i++) {
+      const a = -Math.PI / 2 + (Math.PI * 2 * i) / 5;
+      g.fillStyle(i < level ? 0xffdf82 : 0x40536a, i < level ? 1 : 0.75);
+      g.fillCircle(px + Math.cos(a) * 15.5, py + Math.sin(a) * 15.5, 1.7);
     }
-    // 受损血条
+
+    // 受损血条更醒目，但保持贴近建筑，不遮挡相邻格。
     if (b.hp < b.maxHp) {
-      const ratio = Math.max(0, b.hp / b.maxHp);
-      g.fillStyle(0x000000, 0.55);
-      g.fillRect(px - 12, py - 16, 24, 3);
-      g.fillStyle(ratio > 0.5 ? 0x66d68b : 0xe66b75);
-      g.fillRect(px - 12, py - 16, 24 * ratio, 3);
+      const ratio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+      g.fillStyle(0x020812, 0.88);
+      g.fillRoundedRect(px - 12, py - 19, 24, 4, 2);
+      g.fillStyle(ratio > 0.5 ? 0x69e39a : ratio > 0.25 ? 0xffd36a : 0xff727c);
+      g.fillRoundedRect(px - 11, py - 18, 22 * ratio, 2, 1);
+    }
+    if (damaged) {
+      g.lineStyle(1, glow, 0.8);
+      g.strokeCircle(px, py, 17);
     }
   }
 
