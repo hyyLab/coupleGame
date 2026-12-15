@@ -82,6 +82,7 @@ export type ClientAction =
   | { type: "ready" }
   | { type: "start" }
   | { type: "upgrade-bed" }
+  | { type: "upgrade-building"; x: number; y: number }
   | { type: "build"; kind: BuildingKind; x?: number; y?: number }
   | { type: "sell"; x: number; y: number }
   | { type: "use-item"; itemId: string }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { applyAction, createGame, bfs, setSeed, spawnWave, tick } from "../worker/game";
-import { BUILD_SLOTS, WIN_WAVE, buildingInfo, LOOT_POOL } from "../src/game/catalog";
+import {
+  BUILD_SLOTS,
+  MAX_BUILDING_LEVEL,
+  WIN_WAVE,
+  buildingInfo,
+  buildingUpgradeCost,
+  LOOT_POOL,
+} from "../src/game/catalog";
 import type { GameState, Loot } from "../src/game/types";
 
 function playing(seed = 1): GameState {
@@ -42,6 +49,26 @@ describe("建造系统", () => {
     expect(() => applyAction(s, "a", { type: "build", kind: "wall" })).toThrow("建筑位已满");
   });
 
+  it("建筑可升级，效果等级与耐久同步提升，最高五级", () => {
+    const s = playing();
+    applyAction(s, "a", { type: "build", kind: "turret", x: 5, y: 1 });
+    const turret = s.buildings[0];
+    const cost = buildingUpgradeCost("turret", turret.level);
+    const before = s.coins;
+    applyAction(s, "b", { type: "upgrade-building", x: turret.x, y: turret.y });
+    expect(turret.level).toBe(2);
+    expect(turret.maxHp).toBe(200);
+    expect(turret.hp).toBe(200);
+    expect(s.coins).toBe(before - cost);
+
+    s.coins = 10000;
+    while (turret.level < MAX_BUILDING_LEVEL) {
+      applyAction(s, "a", { type: "upgrade-building", x: turret.x, y: turret.y });
+    }
+    expect(turret.level).toBe(MAX_BUILDING_LEVEL);
+    expect(() => applyAction(s, "a", { type: "upgrade-building", x: turret.x, y: turret.y })).toThrow("建筑已达到最高等级");
+  });
+
   it("拆除返还一半造价", () => {
     const s = playing();
     applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
@@ -64,6 +91,15 @@ describe("建造系统", () => {
     expect(door0 - door1).toBeGreaterThanOrEqual(s.ghost.attack * 0.9);
     expect(door1 - door2).toBeGreaterThanOrEqual(s.ghost.attack * 0.9);
     expect(Math.round(s.ghost.y)).toBe(0); // 仍被挡在门口
+  });
+
+  it("寻路会优先绕过高代价屏障，而不是错误地先穿墙", () => {
+    const s = playing();
+    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
+    const route = bfs(s, { x: 5, y: 0 }, true);
+    expect(route.length).toBeGreaterThan(0);
+    expect(route.some((step) => step.x === 5 && step.y === 1)).toBe(false);
+    expect([{ x: 5, y: 3 }, { x: 6, y: 3 }]).toContainEqual(route[route.length - 1]);
   });
 
   it("墙封路时寻路失败，撤墙后恢复", () => {
@@ -135,6 +171,18 @@ describe("猛鬼行为", () => {
     expect(s.coins).toBe(coins + 3 * s.bedLevel + 2);
   });
 
+  it("升级寒冰装置后减速效果增强", () => {
+    const base = playing();
+    applyAction(base, "a", { type: "build", kind: "frost", x: 5, y: 1 });
+    tick(base);
+
+    const upgraded = playing();
+    applyAction(upgraded, "a", { type: "build", kind: "frost", x: 5, y: 1 });
+    applyAction(upgraded, "b", { type: "upgrade-building", x: 5, y: 1 });
+    tick(upgraded);
+    expect(upgraded.ghost.y).toBeLessThan(base.ghost.y);
+  });
+
   it("猛鬼技能：狂怒", () => {
     const s = playing();
     s.ghost.path = "brute";
@@ -185,6 +233,14 @@ describe("道具使用", () => {
     applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id });
     expect(s.doorHp).toBe(420);
     expect(s.inventory).toHaveLength(0);
+  });
+
+  it("没有猛鬼时使用冰冻炸弹失败但不消耗道具", () => {
+    const s = playing();
+    s.ghost.hp = 0;
+    s.inventory.push(item("frost-bomb"));
+    expect(() => applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id })).toThrow("当前没有猛鬼");
+    expect(s.inventory).toHaveLength(1);
   });
 
   it("冰冻炸弹冻结猛鬼", () => {

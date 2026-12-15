@@ -5,9 +5,11 @@ import { RoomClient, type ConnState } from "./game/client";
 import {
   BUILD_SLOTS,
   MAX_BUILDINGS,
+  MAX_BUILDING_LEVEL,
   WIN_WAVE,
   boxInfo,
   buildingInfo,
+  buildingUpgradeCost,
   dupeCoins,
   LOOT_POOL,
   rarityColor,
@@ -273,7 +275,7 @@ export default function App() {
           <p className="muted">
             {selectedSlot
               ? selectedBuilding
-                ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name}`
+                ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} · Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp}`
                 : `已选中空位 (${selectedSlot.x},${selectedSlot.y})，点击下方建筑建造`
               : "点击地图上的建筑位可指定位置；不选则自动放置"}
           </p>
@@ -289,13 +291,33 @@ export default function App() {
               <button
                 className="secondary"
                 key={k}
-                disabled={s.status !== "playing" || s.coins < buildingInfo[k].cost || s.buildings.length >= MAX_BUILDINGS}
+                disabled={s.status !== "playing" || s.coins < buildingInfo[k].cost || s.buildings.length >= MAX_BUILDINGS || Boolean(selectedBuilding)}
                 title={buildingInfo[k].desc}
                 onClick={() => build(k)}
               >
                 {buildingInfo[k].name} · {buildingInfo[k].cost}
               </button>
             ))}
+            {selectedBuilding && (
+              <button
+                className="upgrade-building"
+                disabled={
+                  s.status !== "playing" ||
+                  selectedBuilding.level >= MAX_BUILDING_LEVEL ||
+                  s.coins < buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)
+                }
+                title={
+                  selectedBuilding.level >= MAX_BUILDING_LEVEL
+                    ? "该建筑已达到最高等级"
+                    : `升级后效果增强并恢复耐久，需要 ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`
+                }
+                onClick={() => act({ type: "upgrade-building", x: selectedBuilding.x, y: selectedBuilding.y })}
+              >
+                {selectedBuilding.level >= MAX_BUILDING_LEVEL
+                  ? `${buildingInfo[selectedBuilding.kind].name} 已满级`
+                  : `升级 Lv${selectedBuilding.level} → Lv${selectedBuilding.level + 1} · ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`}
+              </button>
+            )}
             {selectedBuilding && (
               <button
                 className="danger"

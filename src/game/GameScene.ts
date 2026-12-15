@@ -133,7 +133,10 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(0x1f3050);
     for (let x = 1; x < GRID_COLS - 1; x++) {
       for (let y = 1; y < GRID_ROWS - 1; y++) {
+        g.fillStyle((x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
         g.fillRect(OX + x * CELL + 2, OY + y * CELL + 2, CELL - 4, CELL - 4);
+        g.fillStyle(0x2a405b, 0.42);
+        g.fillRect(OX + x * CELL + 5, OY + y * CELL + 5, CELL - 10, 2);
       }
     }
     g.lineStyle(1, 0x273c5e, 1);
@@ -144,6 +147,24 @@ export class GameScene extends Phaser.Scene {
     g.fillRect(0, HEIGHT - CELL, WIDTH, CELL);
     g.fillRect(0, CELL, CELL, HEIGHT - 2 * CELL);
     g.fillRect(WIDTH - CELL, CELL, CELL, HEIGHT - 2 * CELL);
+    // 墙面窗户与壁灯，让地图更像一间宿舍而不是纯网格。
+    for (const wx of [CELL + 7, WIDTH - 2 * CELL + 7]) {
+      g.fillStyle(0x354d68);
+      g.fillRoundedRect(wx, 13, 38, 25, 4);
+      g.fillStyle(0x6bb7d0);
+      g.fillRect(wx + 4, 17, 30, 17);
+      g.lineStyle(2, 0x24364e, 1);
+      g.lineBetween(wx + 19, 17, wx + 19, 34);
+      g.lineBetween(wx + 4, 25, wx + 34, 25);
+    }
+    for (const lx of [CELL * 3 + 8, CELL * 8 + 8]) {
+      g.fillStyle(0xffd36a, 0.16);
+      g.fillCircle(lx + 10, 25, 16);
+      g.fillStyle(0xffd36a);
+      g.fillCircle(lx + 10, 25, 4);
+    }
+    g.lineStyle(2, 0x334c68, 0.9);
+    g.strokeRect(CELL + 2, CELL + 2, WIDTH - CELL * 2 - 4, HEIGHT - CELL * 2 - 4);
     this.layer.add(g);
 
     // 房门
@@ -159,13 +180,23 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(doorRatio > 0.5 ? 0x66d68b : 0xe66b75);
     g.fillRect(OX + 5 * CELL + 2, OY + 2, (2 * CELL - 4) * doorRatio, 6);
 
-    // 床
-    for (const b of BED_CELLS) {
-      g.fillStyle(0x8c5a55);
-      g.fillRoundedRect(OX + b.x * CELL + 3, OY + b.y * CELL + 3, CELL - 6, CELL - 6, 6);
-      g.fillStyle(0xd7b8a0);
-      g.fillRoundedRect(OX + b.x * CELL + 6, OY + b.y * CELL + 6, CELL - 12, CELL - 12, 4);
-    }
+    // 双人床：统一床架、双枕头、被褥与床头板。
+    const bedX = OX + 5 * CELL + 3;
+    const bedY = OY + 3 * CELL + 3;
+    const bedW = CELL * 2 - 6;
+    g.fillStyle(0x0c1421, 0.6);
+    g.fillRoundedRect(bedX - 2, bedY + 3, bedW + 4, CELL - 2, 8);
+    g.fillStyle(0x68433f);
+    g.fillRoundedRect(bedX, bedY, bedW, CELL - 6, 7);
+    g.fillStyle(0xd7b8a0);
+    g.fillRoundedRect(bedX + 5, bedY + 5, bedW - 10, CELL - 16, 5);
+    g.fillStyle(0x7c9ab8);
+    g.fillRoundedRect(bedX + 8, bedY + 20, bedW - 16, 19, 4);
+    g.fillStyle(0x9fb4cb);
+    g.fillRoundedRect(bedX + 10, bedY + 8, 22, 12, 4);
+    g.fillRoundedRect(bedX + bedW - 32, bedY + 8, 22, 12, 4);
+    g.fillStyle(0x526d8b);
+    g.fillRect(bedX + bedW / 2 - 1, bedY + 21, 2, 17);
     const bedPips = s?.bedLevel ?? 1;
     for (let i = 0; i < bedPips; i++) {
       g.fillStyle(0xffd36a);
@@ -197,7 +228,13 @@ export class GameScene extends Phaser.Scene {
     if (s) {
       for (const b of s.buildings) {
         const c = this.cellCenter(b.x, b.y);
-        this.paintBuilding(g, b, c.px, c.py);
+        this.paintBuilding(
+          g,
+          b,
+          c.px,
+          c.py,
+          s.ghost.hp > 0 ? this.cellCenter(s.ghost.x, s.ghost.y) : undefined,
+        );
         if (b.kind === "wall" && b.hp < b.maxHp) {
           const r = Math.max(0, b.hp / b.maxHp);
           g.fillStyle(0x000000, 0.5);
@@ -259,15 +296,27 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private paintBuilding(g: Phaser.GameObjects.Graphics, b: { kind: string; hp: number; maxHp: number; level: number }, px: number, py: number): void {
+  private paintBuilding(
+    g: Phaser.GameObjects.Graphics,
+    b: { kind: string; hp: number; maxHp: number; level: number },
+    px: number,
+    py: number,
+    target?: { px: number; py: number },
+  ): void {
     switch (b.kind) {
       case "turret": {
         g.fillStyle(0x2c4a6e);
         g.fillCircle(px, py, 16);
         g.fillStyle(0x64c5ff);
         g.fillCircle(px, py, 10);
-        g.fillStyle(0x9fdcff);
-        g.fillRect(px - 3, py - 18, 6, 10);
+        const angle = target ? Math.atan2(target.py - py, target.px - px) : -Math.PI / 2;
+        g.lineStyle(5, 0x9fdcff, 1);
+        g.lineBetween(
+          px + Math.cos(angle) * 2,
+          py + Math.sin(angle) * 2,
+          px + Math.cos(angle) * 21,
+          py + Math.sin(angle) * 21,
+        );
         break;
       }
       case "frost": {
@@ -315,6 +364,11 @@ export class GameScene extends Phaser.Scene {
       }
       default:
         break;
+    }
+    // 金色等级刻度：升级后在建筑底部显示成长等级。
+    for (let i = 0; i < Math.min(5, b.level); i++) {
+      g.fillStyle(i < 3 ? 0xffd36a : 0xffefad);
+      g.fillRect(px - 11 + i * 5, py + 19, 3, 3);
     }
   }
 

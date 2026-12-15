@@ -8,6 +8,9 @@ import {
   WIN_WAVE,
   boxInfo,
   buildingInfo,
+  buildingBaseHp,
+  buildingUpgradeCost,
+  MAX_BUILDING_LEVEL,
   dupeCoins,
   LOOT_POOL,
 } from "../src/game/catalog";
@@ -80,28 +83,26 @@ export function bfs(
   from: { x: number; y: number },
   passWall: boolean,
 ): { x: number; y: number }[] {
+  // Dijkstra：普通地面代价为 1，屏障在 passWall 模式下代价为 10。
+  // 旧实现比较队首时始终拿 frontier[0] 作基准，可能弹出非最短节点。
   const dist = new Map<string, number>();
   const prev = new Map<string, string>();
   const startKey = `${from.x},${from.y}`;
+  const targetKeys = new Set(BED_CELLS.map((b) => `${b.x},${b.y}`));
+  const frontier: { x: number; y: number; cost: number }[] = [{ ...from, cost: 0 }];
   dist.set(startKey, 0);
-  // 简易优先队列：格子很少（12x7），每轮线性找最小即可
-  const frontier: { x: number; y: number }[] = [from];
-  const targetKeys = BED_CELLS.map((b) => `${b.x},${b.y}`);
   let best: string | null = null;
-  while (frontier.length) {
-    let idx = 0;
-    for (let i = 1; i < frontier.length; i++) {
-      const a = dist.get(`${frontier[i].x},${frontier[i].y}`) ?? Infinity;
-      const b = dist.get(`${frontier[0].x},${frontier[0].y}`) ?? Infinity;
-      if (a < b) idx = i;
-    }
-    const cur = frontier.splice(idx, 1)[0];
+
+  while (frontier.length > 0) {
+    frontier.sort((a, b) => a.cost - b.cost);
+    const cur = frontier.shift()!;
     const ck = `${cur.x},${cur.y}`;
-    if (targetKeys.includes(ck)) {
+    if (cur.cost !== dist.get(ck)) continue; // 丢弃已过期的队列项
+    if (targetKeys.has(ck)) {
       best = ck;
       break;
     }
-    const base = dist.get(ck) ?? 0;
+
     const neighbors = [
       { x: cur.x + 1, y: cur.y },
       { x: cur.x - 1, y: cur.y },
@@ -112,23 +113,23 @@ export function bfs(
       if (!isDoor(n.x, n.y) && !inFloor(n.x, n.y)) continue;
       const wall = wallAt(s, n.x, n.y);
       if (wall && !passWall) continue;
-      const step = wall ? 10 : 1;
-      const nk = `${n.x},${n.y}`;
-      const nd = base + step;
-      if (!dist.has(nk) || nd < (dist.get(nk) ?? Infinity)) {
-        dist.set(nk, nd);
-        prev.set(nk, ck);
-        if (!frontier.some((f) => f.x === n.x && f.y === n.y)) frontier.push(n);
+      const nextKey = `${n.x},${n.y}`;
+      const nextCost = cur.cost + (wall ? 10 : 1);
+      if (nextCost < (dist.get(nextKey) ?? Infinity)) {
+        dist.set(nextKey, nextCost);
+        prev.set(nextKey, ck);
+        frontier.push({ ...n, cost: nextCost });
       }
     }
   }
+
   if (!best) return [];
   const path: { x: number; y: number }[] = [];
-  let cur: string | undefined = best;
-  while (cur && cur !== startKey) {
-    const [x, y] = cur.split(",").map(Number);
+  let cursor: string | undefined = best;
+  while (cursor && cursor !== startKey) {
+    const [x, y] = cursor.split(",").map(Number);
     path.unshift({ x, y });
-    cur = prev.get(cur);
+    cursor = prev.get(cursor);
   }
   return path;
 }
@@ -346,11 +347,11 @@ export function tick(s: GameState): void {
       s.doorHp -= atk * (g.path === "corrosive" ? 1.25 : 1);
     }
     const free = bfs(s, { x: cx, y: cy }, false);
-    const slow = s.buildings.some(
-      (b) => b.kind === "frost" && Math.hypot(b.x - g.x, b.y - g.y) <= FROST_RANGE,
-    )
-      ? 0.55
-      : 1;
+    const activeFrost = s.buildings
+      .filter((b) => b.kind === "frost" && Math.hypot(b.x - g.x, b.y - g.y) <= FROST_RANGE)
+      .sort((a, b) => b.level - a.level)[0];
+    // Lv1 降低 45% 移速；每级增强，Lv5 封顶降低 80%。
+    const slow = activeFrost ? Math.max(0.2, 0.55 - (activeFrost.level - 1) * 0.09) : 1;
     if (free.length > 0) {
       advance(g, free[0], g.speed * slow);
     } else if (!isDoor(cx, cy)) {
@@ -526,6 +527,20 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
       pushLog(s, `双人床升级到 ${s.bedLevel} 级`);
       break;
     }
+    case "upgrade-building": {
+      const building = s.buildings.find((b) => b.x === a.x && b.y === a.y);
+      if (!building) throw new Error("这里没有建筑");
+      if (building.level >= MAX_BUILDING_LEVEL) throw new Error("建筑已达到最高等级");
+      const cost = buildingUpgradeCost(building.kind, building.level);
+      if (s.coins < cost) throw new Error("金币不足");
+      const hpIncrease = buildingBaseHp(building.kind);
+      s.coins -= cost;
+      building.level++;
+      building.maxHp += hpIncrease;
+      building.hp = Math.min(building.maxHp, building.hp + hpIncrease);
+      pushLog(s, `${buildingInfo[building.kind].name}升级到 Lv${building.level}`);
+      break;
+    }
     case "build": {
       if (s.coins < buildingInfo[a.kind].cost) throw new Error("金币不足");
       if (s.buildings.length >= MAX_BUILDINGS) throw new Error("建筑位已满");
@@ -542,7 +557,7 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
         if (s.buildings.some((b) => b.x === x && b.y === y)) throw new Error("该位置已有建筑");
       }
       s.coins -= buildingInfo[a.kind].cost;
-      const maxHp = a.kind === "wall" ? 160 : 100;
+      const maxHp = buildingBaseHp(a.kind);
       s.buildings.push({ id: `${a.kind}-${Math.floor(nextRand(s) * 1679616).toString(36)}`, kind: a.kind, level: 1, x, y, hp: maxHp, maxHp });
       pushLog(s, `${buildingInfo[a.kind].name}建造完成`);
       break;
@@ -574,7 +589,12 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
     case "use-item": {
       const i = s.inventory.findIndex((x) => x.id === a.itemId);
       if (i < 0) throw new Error("道具不存在");
-      const x = s.inventory.splice(i, 1)[0];
+      const x = s.inventory[i];
+      // 先校验使用条件，再消耗道具；无目标时不能吞掉玩家的道具。
+      if ((x.id.startsWith("frost-bomb") || x.id.startsWith("pulse")) && s.ghost.hp <= 0) {
+        throw new Error("当前没有猛鬼");
+      }
+      s.inventory.splice(i, 1);
       if (x.id.startsWith("repair-kit")) {
         s.doorHp = Math.min(s.doorMaxHp, s.doorHp + x.value);
         pushLog(s, "使用维修包，房门修复 120 点");

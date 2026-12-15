@@ -35,11 +35,23 @@ export const buildingInfo: Record<
   { name: string; cost: number; desc: string }
 > = {
   turret: { name: "自动炮塔", cost: 80, desc: "每秒对 3.5 格内猛鬼造成 12×等级 伤害" },
-  frost: { name: "寒冰装置", cost: 110, desc: "2.5 格内猛鬼移速降低 45%" },
+  frost: { name: "寒冰装置", cost: 110, desc: "2.5 格内减速 45%；升级可持续增强，最高 80%" },
   repair: { name: "维修站", cost: 100, desc: "每秒修复房门 2×等级 点" },
   generator: { name: "金币发生器", cost: 120, desc: "每秒额外产出 2×等级 金币" },
   wall: { name: "强化屏障", cost: 90, desc: "阻挡猛鬼路线，耐久 160×等级" },
 };
+
+export const MAX_BUILDING_LEVEL = 5;
+
+/** 建筑升级费用：当前等级 × 初始造价。 */
+export function buildingUpgradeCost(kind: BuildingKind, currentLevel: number): number {
+  return buildingInfo[kind].cost * currentLevel;
+}
+
+/** 建筑每级增加的耐久；屏障比普通建筑更坚固。 */
+export function buildingBaseHp(kind: BuildingKind): number {
+  return kind === "wall" ? 160 : 100;
+}
 
 export const boxInfo: Record<
   BoxKind,

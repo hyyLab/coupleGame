@@ -288,3 +288,14 @@ footer { text-align: center; color: #647891; font-size: 11px; padding: 22px 0; }
   .head-right { justify-items: stretch; }
   .drop-card { min-width: 46vw; }
 }
+
+
+/* 建筑升级操作 */
+button.upgrade-building {
+  background: linear-gradient(135deg, #8a6b2f, #6e5123);
+  border-color: #c99c45;
+  color: #fff1c8;
+}
+button.upgrade-building:disabled {
+  opacity: 0.48;
+}
