@@ -227,7 +227,7 @@ describe("建造系统（六宿舍）", () => {
 });
 
 describe("房门升级与门未破阻挡", () => {
-  it("房门可升级：消耗金币、等级与耐久上限提升并回复耐久", () => {
+  it("房门可升级：消耗金币、等级与耐久上限提升并回满耐久", () => {
     const s = makePlaying();
     const d = dorm(s);
     d.doorHp = 500;
@@ -235,12 +235,12 @@ describe("房门升级与门未破阻挡", () => {
     applyAction(s, "a", { type: "upgrade-door" });
     expect(d.doorLevel).toBe(2);
     expect(d.doorMaxHp).toBe(1000 + DOOR_UPGRADE_HP);
-    expect(d.doorHp).toBe(500 + DOOR_UPGRADE_HP);
+    expect(d.doorHp).toBe(d.doorMaxHp);
     expect(d.coins).toBe(before - doorUpgradeCost(1));
 
-    // 满耐久升级不会溢出上限
+    // 再次受损后升级同样回满
     d.coins = 10000;
-    d.doorHp = d.doorMaxHp;
+    d.doorHp = 321;
     applyAction(s, "a", { type: "upgrade-door" });
     expect(d.doorLevel).toBe(3);
     expect(d.doorMaxHp).toBe(1000 + DOOR_UPGRADE_HP * 2);

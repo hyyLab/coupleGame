@@ -1532,8 +1532,9 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
       dorm.coins -= cost;
       dorm.doorLevel++;
       dorm.doorMaxHp += DOOR_UPGRADE_HP;
-      dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + DOOR_UPGRADE_HP);
-      pushLog(s, `${dorm.name} 房门升级到 Lv${dorm.doorLevel}（耐久上限 +${DOOR_UPGRADE_HP}）`);
+      // 每次升级回满房门耐久
+      dorm.doorHp = dorm.doorMaxHp;
+      pushLog(s, `${dorm.name} 房门升级到 Lv${dorm.doorLevel}（耐久上限 +${DOOR_UPGRADE_HP}，耐久回满）`);
       break;
     }
     case "upgrade-bed": {

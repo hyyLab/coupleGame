@@ -793,7 +793,7 @@ export default function App() {
                     myDorm && myDorm.doorHp <= 0
                       ? "房门已被撞破，本关无法升级；下关重置后恢复"
                       : myDorm
-                        ? `升级房门：耐久上限 +${DOOR_UPGRADE_HP} 并回复 ${DOOR_UPGRADE_HP} 点，需 ${doorUpgradeCost(myDorm.doorLevel)} 金币；房门未破前猛鬼无法进入宿舍`
+                        ? `升级房门：耐久上限 +${DOOR_UPGRADE_HP} 并回满耐久，需 ${doorUpgradeCost(myDorm.doorLevel)} 金币；房门未破前猛鬼无法进入宿舍`
                         : ""
                   }
                   onClick={() => act({ type: "upgrade-door" })}
