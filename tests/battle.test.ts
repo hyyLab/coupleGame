@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeDorms,
   applyAction,
   bfs,
   buildStructure,
   checkMatchEnd,
   createMatch,
+  evolveGhost,
   failDorm,
   pickupLoot,
   setSeed,
@@ -352,7 +354,16 @@ describe("波次、宿舍失守与对局结束", () => {
     s.wave = 10;
     spawnWave(s);
     const door = dormLayout("dorm-1").door;
-    placeGhost(s, "dorm-1", door.x, door.y, { hp: 1 });
+    for (const g of s.ghosts) {
+      g.hp = 1;
+      g.targetDormId = "dorm-1";
+      g.x = door.x;
+      g.y = door.y;
+      g.path = "brute";
+      g.rage = 0;
+      g.stun = 0;
+      g.retargetCd = 99;
+    }
     tick(s);
     expect(s.wave).toBe(11);
     expect(s.status).toBe("playing");
@@ -603,5 +614,220 @@ describe("六宿舍隔离与共享", () => {
     expect(s.pity.epic).toBe(5);
     expect(s.dorms.every((d) => d.status === "active" && d.buildings.length === 0 && d.coins === 300)).toBe(true);
     expect(s.ghosts).toHaveLength(0);
+  });
+});
+
+describe("多鬼战斗系统", () => {
+  it("高关卡生成多只猛鬼：数量不固定、ID 唯一、目标均为存活宿舍", () => {
+    const s = makePlaying();
+    const counts = new Set<number>();
+    let sample: GhostState[] = [];
+    for (let seed = 1; seed <= 40; seed++) {
+      s.wave = 5;
+      setSeed(s, seed);
+      spawnWave(s);
+      counts.add(s.ghosts.length);
+      if (s.ghosts.length >= 3) sample = s.ghosts;
+    }
+    expect(counts.size).toBeGreaterThan(1);
+    expect(Math.max(...counts)).toBeGreaterThanOrEqual(3);
+    expect(sample.length).toBeGreaterThanOrEqual(3);
+    const ids = new Set(sample.map((g) => g.id));
+    expect(ids.size).toBe(sample.length);
+    const activeIds = activeDorms(s).map((d) => d.id);
+    for (const g of sample) {
+      expect(activeIds).toContain(g.targetDormId);
+      expect(g.maxHp).toBeGreaterThan(0);
+      expect(g.attack).toBeGreaterThan(0);
+      expect(g.level).toBe(5);
+    }
+  });
+
+  it("多鬼同时移动：同一 tick 内每只鬼都朝自己的目标宿舍前进", () => {
+    const s = makePlaying();
+    s.wave = 5;
+    let seed = 1;
+    setSeed(s, seed);
+    spawnWave(s);
+    while (s.ghosts.length < 2 && seed < 60) {
+      seed++;
+      setSeed(s, seed);
+      spawnWave(s);
+    }
+    expect(s.ghosts.length).toBeGreaterThanOrEqual(2);
+    const before = s.ghosts.map((g) => ({ x: g.x, y: g.y }));
+    tick(s);
+    s.ghosts.forEach((g, i) => {
+      const moved = Math.abs(g.x - before[i].x) + Math.abs(g.y - before[i].y);
+      expect(moved).toBeGreaterThan(0);
+    });
+  });
+
+  it("多鬼同时攻击同一扇门：伤害累积", () => {
+    const s = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    const g1 = placeGhost(s, "dorm-1", door.x, door.y, { attack: 20, retargetCd: 99 });
+    s.ghosts.push({ ...g1, id: "ghost-extra-2", attack: 30 });
+    tick(s);
+    expect(dorm(s).doorHp).toBe(1000 - 20 - 30);
+  });
+
+  it("多鬼同时攻击同一间宿舍的床铺：伤害累积", () => {
+    const s = makePlaying();
+    const bed = dormLayout("dorm-1").bed[0];
+    const g1 = placeGhost(s, "dorm-1", bed.x, bed.y, { attack: 10, retargetCd: 99, killCd: 99 });
+    s.ghosts.push({ ...g1, id: "ghost-extra-2" });
+    tick(s);
+    // 每只 10 攻击 ×1.2 = 12，两只共 24
+    expect(dorm(s).bedHp).toBe(400 - 24);
+  });
+
+  it("鬼被击杀后正确移除；同 tick 不会重复结算死亡，部分死亡不进入下一关", () => {
+    const s = makePlaying();
+    const turretSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: turretSlot.x, y: turretSlot.y });
+    const door = dormLayout("dorm-1").door;
+    const g1 = placeGhost(s, "dorm-1", door.x, door.y, { hp: 5, maxHp: 100, attack: 10, retargetCd: 99 });
+    s.ghosts.push({ ...g1, id: "ghost-extra-2", hp: 500, maxHp: 500, x: 12, y: 0 });
+    tick(s);
+    expect(s.ghosts.map((g) => g.id)).toEqual(["ghost-extra-2"]);
+    expect(s.wave).toBe(1);
+    expect(s.log.filter((l) => l.includes("被击退")).length).toBe(1);
+    tick(s);
+    // 已移除的鬼不会再次结算死亡
+    expect(s.log.filter((l) => l.includes("被击退")).length).toBe(1);
+  });
+
+  it("所有猛鬼死亡后进入下一关，且不会重复触发", () => {
+    const s = makePlaying();
+    const turretSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: turretSlot.x, y: turretSlot.y });
+    const door = dormLayout("dorm-1").door;
+    const g1 = placeGhost(s, "dorm-1", door.x, door.y, { hp: 5, maxHp: 100, attack: 10, retargetCd: 99 });
+    s.ghosts.push({ ...g1, id: "ghost-extra-2", hp: 5, maxHp: 100 });
+    tick(s);
+    expect(s.ghosts).toHaveLength(0);
+    expect(s.wave).toBe(2);
+    expect(s.interLeft).toBe(3);
+    expect(s.log.filter((l) => l.includes("被击退")).length).toBe(2);
+    tick(s);
+    expect(s.wave).toBe(2);
+    expect(s.interLeft).toBe(2);
+  });
+
+  it("猛鬼会随机切换攻击目标宿舍", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const g = ghost(s);
+    const start = g.targetDormId;
+    let changed = false;
+    for (let i = 0; i < 80 && !changed; i++) {
+      g.retargetCd = 1;
+      g.stun = 5;
+      g.rage = 0;
+      tick(s);
+      changed = g.targetDormId !== start;
+    }
+    expect(changed).toBe(true);
+  });
+
+  it("目标宿舍失守后，攻击它的猛鬼立即重新选择目标", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const g = ghost(s);
+    g.targetDormId = "dorm-1";
+    failDorm(s, dorm(s, "dorm-1"), "bed");
+    expect(g.targetDormId).not.toBe("dorm-1");
+    expect(activeDorms(s).map((d) => d.id)).toContain(g.targetDormId);
+  });
+
+  it("猛鬼技能：狂怒（力量路线）", () => {
+    const s = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y, { path: "brute", rage: 100, retargetCd: 99 });
+    tick(s);
+    expect(g.boost).toBe(3);
+    expect(g.rage).toBe(0);
+  });
+
+  it("猛鬼技能：寒潮冻结目标宿舍的炮塔", () => {
+    const s = makePlaying();
+    const turretSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: turretSlot.x, y: turretSlot.y });
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y, {
+      path: "frost",
+      rage: 100,
+      hp: 1000,
+      maxHp: 1000,
+      retargetCd: 99,
+    });
+    tick(s); // 炮塔先开火 12 伤害；随后释放寒潮
+    expect(dorm(s).frozen).toBe(2);
+    const hp1 = g.hp;
+    expect(hp1).toBe(1000 - 12);
+    tick(s); // 冻结期间炮塔不工作
+    expect(g.hp).toBe(hp1);
+    tick(s); // 冻结结束，炮塔恢复
+    expect(g.hp).toBe(hp1 - 12);
+  });
+
+  it("猛鬼技能：诡影步无视屏障闪现", () => {
+    const s = makePlaying();
+    for (const idx of [0, 1, 3]) {
+      const sl = slot("dorm-1", idx);
+      applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    }
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y, { path: "shade", rage: 100, retargetCd: 99 });
+    tick(s);
+    // 闪现越过封门的屏障进入宿舍内部（门在 x=8，封门墙在 x=6..7）
+    expect(g.x).toBeLessThan(6);
+    expect(Math.round(g.y)).toBe(door.y);
+  });
+
+  it("猛鬼技能：腐蚀喷涌损伤屏障与房门", () => {
+    const s = makePlaying();
+    const wallSlot = slot("dorm-1", 7); // (4,2)
+    applyAction(s, "a", { type: "build", kind: "wall", x: wallSlot.x, y: wallSlot.y });
+    placeGhost(s, "dorm-1", 4, 3, { path: "corrosive", rage: 100, retargetCd: 99 });
+    tick(s);
+    const wall = dorm(s).buildings.find((b) => b.kind === "wall")!;
+    expect(wall.hp).toBe(160 - 45);
+
+    const s2 = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    placeGhost(s2, "dorm-1", door.x, door.y, {
+      path: "corrosive",
+      rage: 100,
+      attack: 20,
+      retargetCd: 99,
+    });
+    tick(s2);
+    // 腐蚀鬼在门口：撞击 20×1.25=25，技能再侵蚀房门 30
+    expect(dorm(s2).doorHp).toBe(1000 - 25 - 30);
+  });
+
+  it("鬼强度随关卡提升：总生命与攻击成长", () => {
+    const s = makePlaying();
+    setSeed(s, 11);
+    spawnWave(s);
+    const wave1Total = s.ghosts.reduce((n, g) => n + g.maxHp, 0);
+    s.wave = 5;
+    setSeed(s, 11);
+    spawnWave(s);
+    const wave5Total = s.ghosts.reduce((n, g) => n + g.maxHp, 0);
+    expect(wave5Total).toBeGreaterThan(wave1Total);
+    expect(Math.max(...s.ghosts.map((g) => g.attack))).toBeGreaterThan(16);
+  });
+
+  it("evolveGhost 可提升指定猛鬼的路线与成长", () => {
+    const s = makePlaying();
+    const g = ghost(s);
+    const hp = g.maxHp;
+    const atk = g.attack;
+    evolveGhost(s, g.id, "corrosive");
+    expect(g.path).toBe("corrosive");
+    expect(g.evolution).toBe(1);
+    expect(g.maxHp).toBeGreaterThan(hp);
+    expect(g.attack).toBe(atk + 5);
   });
 });

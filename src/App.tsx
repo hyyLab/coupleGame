@@ -638,13 +638,16 @@ export default function App() {
               <div className="ghost-list">
                 {s.ghosts.map((g) => (
                   <div key={g.id} className="ghost-row">
-                    <b style={{ color: pathHex(g.path) }}>{pathNames[g.path]}猛鬼</b>
+                    <b style={{ color: pathHex(g.path) }}>
+                      {pathNames[g.path]}猛鬼 · Lv{g.level}
+                    </b>
                     <span>目标 {s.dorms.find((d) => d.id === g.targetDormId)?.name ?? "?"}</span>
                     <span>
                       生命 {Math.ceil(g.hp)}/{g.maxHp}
                     </span>
                     <span>攻击 {g.attack}</span>
                     <span>怒气 {Math.round(g.rage)}%</span>
+                    <span>进化 {g.evolution}</span>
                     {g.stun > 0 && <em>冻结 {g.stun}s</em>}
                     {g.boost > 0 && <em>狂怒 {g.boost}s</em>}
                     <span className="hpbar">

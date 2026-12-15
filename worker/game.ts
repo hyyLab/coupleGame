@@ -20,6 +20,7 @@ import {
   dormFreeCells,
   dormLayout,
   dupeCoins,
+  isDormInterior,
   isWalkableCell,
   pickupLimit,
   type Cell,
@@ -564,6 +565,13 @@ function pickRoute(s: MatchState, target: DormState): GhostPath {
   return pool[Math.floor(nextRand(s) * pool.length)];
 }
 
+/** 本关猛鬼数量：随关卡增长且带随机波动，上限 8 只。 */
+export function ghostCountFor(s: MatchState): number {
+  const base = 1 + Math.floor((s.wave - 1) / 2);
+  const bonus = nextRand(s) < 0.35 ? 1 : 0;
+  return Math.min(8, base + bonus);
+}
+
 /** 生成当前关卡的猛鬼与地面奖励（每关开局调用一次） */
 export function spawnWave(s: MatchState): void {
   s.interLeft = 0;
@@ -577,32 +585,50 @@ export function spawnWave(s: MatchState): void {
 
   const power = active.reduce((n, d) => n + dormPower(d), 0) / active.length;
   const ratio = Math.min(1.8, Math.max(0.6, power / (900 + 450 * s.wave)));
-  const target = active[Math.floor(nextRand(s) * active.length)];
-  const hp = Math.max(1, Math.round(500 * Math.pow(1.25, s.wave - 1) * (0.75 + 0.45 * ratio)));
-  const attack = Math.max(1, Math.round((16 + 4 * (s.wave - 1)) * (0.85 + 0.25 * ratio)));
-  const spawn = GHOST_SPAWNS[0];
-  s.ghosts = [
-    {
-      id: `ghost-${s.wave}-0-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
+  const count = ghostCountFor(s);
+  const baseTotal = 500 * Math.pow(1.25, s.wave - 1) * (0.75 + 0.45 * ratio);
+  // 多鬼分摊总生命预算，避免多鬼成为纯粹的数值翻倍
+  const totalHp = baseTotal * (1 + 0.4 * (count - 1));
+  const ghosts: GhostState[] = [];
+  const targetNames: string[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const target = active[Math.floor(nextRand(s) * active.length)];
+    const route = pickRoute(s, target);
+    const spawn = GHOST_SPAWNS[i % GHOST_SPAWNS.length];
+    const hp = Math.max(
+      1,
+      Math.round((totalHp / count) * (0.85 + 0.3 * nextRand(s)) * (route === "brute" ? 1.15 : 1)),
+    );
+    const attack = Math.max(
+      1,
+      Math.round(
+        (16 + 4 * (s.wave - 1)) * (0.85 + 0.25 * ratio) * (0.85 + 0.25 * nextRand(s)) * (route === "brute" ? 1.1 : 1),
+      ),
+    );
+    ghosts.push({
+      id: `ghost-${s.wave}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
       hp,
       maxHp: hp,
       attack,
-      path: pickRoute(s, target),
+      path: route,
       evolution: Math.floor((s.wave - 1) / 2),
       rage: 0,
       x: spawn.x,
       y: spawn.y,
-      speed: s.wave >= 6 ? 1.15 : 1,
+      speed: (s.wave >= 6 ? 1.15 : 1) * (route === "shade" ? 1.2 : 1),
       stun: 0,
       boost: 0,
       targetDormId: target.id,
-      retargetCd: 8,
+      retargetCd: 6 + Math.floor(nextRand(s) * 6),
       killCd: 8,
       level: s.wave,
-    },
-  ];
+    });
+    targetNames.push(target.name);
+  }
+  s.ghosts = ghosts;
   s.highestWave = Math.max(s.highestWave, s.wave);
-  pushLog(s, `第 ${s.wave} 关：猛鬼逼近 ${target.name}，地面奖励已刷新`);
+  pushLog(s, `第 ${s.wave} 关：${count} 只猛鬼来袭（目标：${[...new Set(targetNames)].join("、")}），地面奖励已刷新`);
 }
 
 /** 击退本关全部猛鬼：进入下一关，重置所有宿舍局内资源并发放击退奖励。 */
@@ -637,19 +663,81 @@ function removeDeadGhosts(s: MatchState): void {
 /* ------------------------------------------------------------------ */
 /* 猛鬼行动                                                            */
 /* ------------------------------------------------------------------ */
+/** 猛鬼技能：四条进化路线各有不同的技能与效果，按各自目标宿舍结算。 */
+function castSkill(s: MatchState, ghost: GhostState, dorm: DormState): void {
+  const layout = dormLayout(dorm.id);
+  const cx = Math.round(ghost.x);
+  const cy = Math.round(ghost.y);
+  if (ghost.path === "brute") {
+    ghost.boost = 3;
+    pushLog(s, `一只力量猛鬼在 ${dorm.name} 发动【狂怒】：攻击提升 50%，持续 3 秒`);
+  } else if (ghost.path === "shade") {
+    const path = bfs(s, { x: cx, y: cy }, dorm.id, true);
+    for (let i = 0; i < 3; i++) {
+      const c = path.shift();
+      if (!c) break;
+      ghost.x = c.x;
+      ghost.y = c.y;
+    }
+    pushLog(s, `一只诡影猛鬼在 ${dorm.name} 发动【诡影步】：无视屏障闪现 3 格`);
+  } else if (ghost.path === "corrosive") {
+    let target: Building | undefined;
+    let bestD = Infinity;
+    for (const b of dorm.buildings) {
+      if (b.kind !== "wall" || b.hp <= 0) continue;
+      const d = Math.hypot(b.x - ghost.x, b.y - ghost.y);
+      if (d < bestD) {
+        bestD = d;
+        target = b;
+      }
+    }
+    if (target && bestD <= 4) {
+      target.hp -= 45;
+      pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：屏障受损`);
+      if (target.hp <= 0) destroyBuilding(s, dorm, target);
+    } else if (isDormInterior(layout, cx, cy) || (cx === layout.door.x && cy === layout.door.y)) {
+      damageDormDoor(s, dorm, 30);
+      pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：房门被侵蚀 30 点`);
+    }
+  } else {
+    dorm.frozen = 2;
+    pushLog(s, `一只寒冰猛鬼在 ${dorm.name} 发动【寒潮】：炮塔被冻结 2 秒`);
+  }
+}
+
 function updateGhost(s: MatchState, ghost: GhostState): void {
   let target = s.dorms.find((d) => d.id === ghost.targetDormId);
   if (!target || target.status !== "active") {
-    retargetGhost(s, ghost);
+    retargetGhost(s, ghost, ghost.targetDormId);
     target = s.dorms.find((d) => d.id === ghost.targetDormId);
   }
   if (!target || target.status !== "active") return;
+
+  // 定期随机切换攻击目标宿舍（只会在仍在守夜的宿舍之间切换）
+  if (ghost.retargetCd > 0) ghost.retargetCd--;
+  if (ghost.retargetCd <= 0) {
+    ghost.retargetCd = 8 + Math.floor(nextRand(s) * 8);
+    if (activeDorms(s).length > 1 && nextRand(s) < 0.6) {
+      retargetGhost(s, ghost, ghost.targetDormId);
+      target = s.dorms.find((d) => d.id === ghost.targetDormId);
+      if (!target || target.status !== "active") return;
+    }
+  }
 
   if (ghost.stun > 0) {
     ghost.stun--;
     return;
   }
   if (ghost.boost > 0) ghost.boost--;
+
+  // 怒气：每秒 +6，满 100 释放对应路线技能
+  ghost.rage = Math.min(100, ghost.rage + 6);
+  if (ghost.rage >= 100) {
+    ghost.rage = 0;
+    castSkill(s, ghost, target);
+    if (ghost.hp <= 0) return;
+    if (target.status !== "active") return;
+  }
 
   const atk = ghost.attack * (ghost.boost > 0 ? 1.5 : 1);
   const cx = Math.round(ghost.x);
@@ -684,6 +772,18 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   if (target.status === "active" && isAtBed(target, ghost.x, ghost.y)) {
     damageDormBed(s, target, atk * 1.2);
   }
+}
+
+/** 提升某只猛鬼的进化路线与成长（测试与扩展接口） */
+export function evolveGhost(s: MatchState, ghostId: string, path: GhostPath): void {
+  const g = s.ghosts.find((x) => x.id === ghostId);
+  if (!g) throw new Error("猛鬼不存在");
+  g.path = path;
+  g.evolution++;
+  g.maxHp = Math.round(g.maxHp * 1.12);
+  g.hp = Math.min(g.maxHp, g.hp + Math.round(g.maxHp * 0.12));
+  g.attack += path === "brute" ? 8 : path === "corrosive" ? 5 : 3;
+  pushLog(s, `猛鬼进化：${pathNames[path]}`);
 }
 
 /* ------------------------------------------------------------------ */
