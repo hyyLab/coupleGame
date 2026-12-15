@@ -338,6 +338,44 @@ button.upgrade-building:disabled {
 .dorm-card small { font-size: 11px; line-height: 1.5; }
 .dorm-card button { padding: 7px 10px; font-size: 12px; }
 .mini-bars { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: #8fb0d4; }
+.bar-pair { display: grid; gap: 4px; }
+.bar {
+  height: 5px;
+  background: #0a1220;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.bar i { display: block; height: 100%; border-radius: 99px; }
+
+.stage-hint {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #101d30;
+  border: 1px solid #2e4057;
+  border-radius: 10px;
+  font-size: 12px;
+  color: #a9bdd4;
+}
+.stage-hint b { color: #ffd98a; }
+
+.sel-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+  padding: 8px 12px;
+  border: 1px solid #8a6b2f;
+  border-radius: 10px;
+  background: #2a2416;
+  color: #ffe6ad;
+  font-size: 12px;
+  line-height: 1.5;
+}
 
 .spectator-banner {
   display: grid;

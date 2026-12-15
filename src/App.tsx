@@ -35,6 +35,17 @@ const QUALITY_ORDER = ["common", "rare", "epic", "legendary"] as const;
 
 const pathHex = (p: GhostPath) => `#${pathColor[p].toString(16).padStart(6, "0")}`;
 
+function difficultyLabel(wave: number): string {
+  if (wave <= 2) return "轻松";
+  if (wave <= 5) return "紧张";
+  if (wave <= 9) return "危险";
+  return "噩梦";
+}
+
+function barColor(ratio: number): string {
+  return ratio > 0.5 ? "#7ac74f" : ratio > 0.25 ? "#ffd36a" : "#e66b75";
+}
+
 interface Toast {
   id: number;
   text: string;
@@ -470,6 +481,27 @@ export default function App() {
               </span>
             </div>
             <div className="canvas" ref={mountRef} />
+            <div className="stage-hint">
+              <span>
+                第 {s.wave} 关 · 难度 <b>{difficultyLabel(s.wave)}</b>
+              </span>
+              <span>
+                猛鬼 <b>{ghostCount}</b> 只{s.interLeft > 0 ? `（下一关 ${s.interLeft}s 后来袭）` : ""}
+              </span>
+              <span>击退全部猛鬼：每间宿舍团队能量 +1、深渊碎片 +1，并重置局内资源</span>
+            </div>
+            {canAct && selectedSlot && (
+              <div className="sel-bar">
+                <span>
+                  {selectedBuilding
+                    ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp} · 可在下方升级或拆除`
+                    : `已选中空位 (${selectedSlot.x},${selectedSlot.y}) · 请在下方「建造与升级」选择要建造的建筑`}
+                </span>
+                <button className="secondary small" onClick={() => setSelectedSlot(null)}>
+                  取消选择
+                </button>
+              </div>
+            )}
             <p className="map-hint">
               {alive
                 ? "点击自己宿舍（金色边框）的空心圆选择建筑位，再点击下方建筑按钮建造；点击地面奖励标记直接拾取；点击已有建筑可升级或拆除。"
@@ -725,6 +757,24 @@ export default function App() {
                       <span>
                         床 {Math.ceil(d.bedHp)}/{d.bedMaxHp} · Lv{d.bedLevel}
                       </span>
+                    </div>
+                    <div className="bar-pair">
+                      <div className="bar" title="房门耐久">
+                        <i
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (d.doorHp / d.doorMaxHp) * 100))}%`,
+                            background: barColor(d.doorHp / d.doorMaxHp),
+                          }}
+                        />
+                      </div>
+                      <div className="bar" title="床铺耐久">
+                        <i
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (d.bedHp / d.bedMaxHp) * 100))}%`,
+                            background: barColor(d.bedHp / d.bedMaxHp),
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 );
