@@ -159,7 +159,15 @@ export default function App() {
             加入房间
           </button>
           {lobbyError && <p className="error">{lobbyError}</p>}
-          <small>两人各开一个浏览器或手机，同一房间号即可异地联机。</small>
+          <div className="lobby-guide">
+            <b>第一次玩？按这三步来</b>
+            <ol>
+              <li>一人点击「创建双人房间」，把生成的 5 位房间号发给队友。</li>
+              <li>另一人输入房间号，点击「加入房间」。看到两位玩家都在线才算会合成功。</li>
+              <li>双方进入房间后分别点击「准备」，准备人数达到 2/2，开始按钮才会亮起。</li>
+            </ol>
+            <small>注意：同一浏览器的普通标签页会共用玩家身份。两人同一台电脑测试时，请使用 Chrome + Edge，或一个普通窗口加一个无痕窗口。</small>
+          </div>
         </section>
         <footer>双人躺平：猛鬼进化 · 服务端权威结算 · 不含任何付费抽奖</footer>
       </main>
@@ -171,7 +179,9 @@ export default function App() {
     : undefined;
   const pityEpicLeft = Math.max(0, 10 - s.pity.epic);
   const pityLegendaryLeft = Math.max(0, 30 - s.pity.legendary);
-  const bothReady = s.players.length === 2 && s.players.every((p) => p.ready);
+  const readyCount = s.players.filter((p) => p.ready).length;
+  const connectedCount = s.players.filter((p) => p.connected).length;
+  const bothReady = s.players.length === 2 && readyCount === 2;
 
   const build = (kind: BuildingKind) => {
     act({ type: "build", kind, x: selectedSlot?.x, y: selectedSlot?.y });
@@ -204,26 +214,49 @@ export default function App() {
             {s.status === "playing" ? "守夜中" : s.status === "won" ? "胜利" : s.status === "lost" ? "失败" : "等待开局"}
           </span>
         </div>
+        {s.status === "lobby" && (
+          <div className="how-to-play">
+            <b>守夜怎么玩？</b>
+            <ol>
+              <li>你和队友共用一张床、同一笔金币和建筑资源。</li>
+              <li>猛鬼从上方房门进入，沿地图向床铺移动；你们要在它到达前击退它。</li>
+              <li>开始后点击地图上的空心圆选择建筑位，再点击下方建筑按钮建造。</li>
+              <li>优先建造炮塔输出；金币发生器负责持续赚钱，寒冰装置减速，维修站修门，屏障可以改变鬼的路线。</li>
+            </ol>
+            <small>目标：守住 10 波。房门或床铺耐久归零就会失败。所有资源和建筑效果由两人共享。</small>
+          </div>
+        )}
         <div className="canvas" ref={mountRef} />
+        {s.status === "playing" && (
+          <p className="map-hint">操作提示：点地图上的空心圆选位置 → 点下方建筑按钮建造；点已有建筑可查看/拆除。猛鬼会从上方入口实时向床铺移动。</p>
+        )}
         <div className="players">
           {s.players.length > 0
             ? s.players.map((p) => (
                 <span key={p.id} className={p.connected ? "p-on" : "p-off"}>
-                  ● {p.name} {p.ready ? "（已准备）" : ""}
+                  ● {p.name} · {p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"}
                 </span>
               ))
             : "等待玩家加入…"}
         </div>
         {s.status === "lobby" && (
           <div className="actions">
-            <button onClick={() => act({ type: "ready" })}>准备 / 取消</button>
+            <button onClick={() => act({ type: "ready" })}>准备 / 取消准备</button>
             <button
               disabled={!bothReady}
-              title={bothReady ? "开始守夜" : "需要双方都准备"}
+              title={bothReady ? "双方已准备，可以开始" : "需要两位玩家都加入并准备"}
               onClick={() => act({ type: "start" })}
             >
-              开始守夜
+              {bothReady ? "开始守夜" : `等待准备 ${readyCount}/2`}
             </button>
+            <p className="ready-help">
+              当前在线 {connectedCount}/2 · 已准备 {readyCount}/2。
+              {s.players.length < 2
+                ? "还差一位队友加入；请把房间号分享给对方。"
+                : readyCount < 2
+                  ? "请双方都点击「准备 / 取消准备」，开始按钮随后自动解锁。"
+                  : "双方已就绪，可以开始守夜！"}
+            </p>
           </div>
         )}
         {(s.status === "won" || s.status === "lost") && (
