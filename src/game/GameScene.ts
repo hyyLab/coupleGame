@@ -26,6 +26,7 @@ export class GameScene extends Phaser.Scene {
   create(): void {
     this.layer = this.add.container(0, 0);
     this.scale.setGameSize(WIDTH, HEIGHT);
+    this.createGhostTextures();
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       const cx = Math.floor((pointer.x - OX) / CELL);
@@ -44,27 +45,68 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
-    // 猛鬼平滑移动 + 呼吸/受击闪烁
-    const g = this.ghostBody;
-    if (!g) return;
-    const near = Math.hypot(this.ghostTarget.x - g.x, this.ghostTarget.y - g.y) < 2;
-    if (near) {
-      g.x = this.ghostTarget.x;
-      g.y = this.ghostTarget.y + Math.sin(time / 160) * 2.5;
+    // 服务端每秒广播权威坐标；客户端在两次快照之间逐帧插值，避免一格一跳。
+    const ghost = this.ghostBody;
+    if (!ghost) return;
+    const distance = Math.hypot(this.ghostTarget.x - ghost.x, this.ghostTarget.y - ghost.y);
+    if (distance < 1.5) {
+      ghost.x = this.ghostTarget.x;
+      ghost.y = this.ghostTarget.y + Math.sin(time / 160) * 2.5;
     } else {
-      g.x += (this.ghostTarget.x - g.x) * Math.min(1, delta / 220);
-      g.y += (this.ghostTarget.y - g.y) * Math.min(1, delta / 220);
+      const blend = 1 - Math.exp(-delta / 180);
+      ghost.x += (this.ghostTarget.x - ghost.x) * blend;
+      ghost.y += (this.ghostTarget.y - ghost.y) * blend;
     }
-    const body = g.list[0] as Phaser.GameObjects.Arc | undefined;
-    if (body) body.setScale(1 + Math.sin(time / 260) * 0.06, 1 - Math.sin(time / 260) * 0.06);
-    if (this.ghostFlash > 0) {
-      this.flashTimer += delta;
-      const pupilL = g.list[3] as Phaser.GameObjects.Arc | undefined;
-      const pupilR = g.list[4] as Phaser.GameObjects.Arc | undefined;
-      const blink = Math.floor(this.flashTimer / 90) % 2 === 0;
-      pupilL?.setFillStyle(blink ? 0xff4d4d : 0x101827);
-      pupilR?.setFillStyle(blink ? 0xff4d4d : 0x101827);
-      this.ghostFlash = Math.max(0, this.ghostFlash - delta / 700);
+    const sprite = ghost.list[0] as Phaser.GameObjects.Image | undefined;
+    if (sprite) {
+      const pulse = Math.sin(time / 260) * 0.045;
+      sprite.setScale(1 + pulse, 1 - pulse);
+      if (this.ghostFlash > 0) {
+        this.flashTimer += delta;
+        sprite.setTint(Math.floor(this.flashTimer / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
+      } else {
+        sprite.clearTint();
+      }
+    }
+    this.ghostFlash = Math.max(0, this.ghostFlash - delta / 700);
+  }
+
+  /** 通过 Phaser Texture 生成像素风猛鬼贴图，不依赖外链图片或额外素材。 */
+  private createGhostTextures(): void {
+    const variants = [
+      ["brute", 0xe05a5a],
+      ["shade", 0xa86ee0],
+      ["corrosive", 0x7ac74f],
+      ["frost", 0x5fd4e8],
+    ] as const;
+    for (const [route, color] of variants) {
+      const key = `ghost-${route}`;
+      if (this.textures.exists(key)) continue;
+      const art = this.make.graphics({ x: 0, y: 0, add: false });
+      // 暗色描边 + 像素化身体轮廓
+      art.fillStyle(0x101827);
+      art.fillRect(5, 2, 22, 25);
+      art.fillRect(2, 8, 28, 17);
+      art.fillRect(5, 24, 6, 6);
+      art.fillRect(13, 24, 6, 7);
+      art.fillRect(22, 24, 5, 6);
+      art.fillStyle(color);
+      art.fillRect(7, 3, 18, 21);
+      art.fillRect(4, 9, 24, 13);
+      art.fillRect(7, 23, 4, 5);
+      art.fillRect(14, 23, 4, 6);
+      art.fillRect(22, 23, 3, 5);
+      // 眼睛与高光
+      art.fillStyle(0xffffff);
+      art.fillRect(9, 9, 5, 6);
+      art.fillRect(19, 9, 5, 6);
+      art.fillStyle(0x101827);
+      art.fillRect(11, 11, 2, 3);
+      art.fillRect(20, 11, 2, 3);
+      art.fillStyle(0xffffff, 0.65);
+      art.fillRect(8, 5, 5, 2);
+      art.generateTexture(key, 32, 32);
+      art.destroy();
     }
   }
 
@@ -74,6 +116,11 @@ export class GameScene extends Phaser.Scene {
 
   private paint(): void {
     if (!this.layer) return;
+    // 保留上一帧猛鬼的屏幕坐标。之前每次状态广播都会销毁并重建鬼，
+    // 导致插值起点丢失，视觉上像瞬移；现在新快照从旧位置平滑追到新位置。
+    const previousGhostPosition = this.ghostBody
+      ? { x: this.ghostBody.x, y: this.ghostBody.y }
+      : undefined;
     this.tweens.killAll();
     this.layer.removeAll(true);
     this.ghostBody = undefined;
@@ -189,7 +236,7 @@ export class GameScene extends Phaser.Scene {
 
     // 猛鬼
     if (s && s.status === "playing" && s.ghost.hp > 0) {
-      this.paintGhost(s);
+      this.paintGhost(s, previousGhostPosition);
     }
 
     // 波次文字
@@ -271,33 +318,38 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private paintGhost(s: GameState): void {
+  private paintGhost(
+    s: GameState,
+    previousPosition?: { x: number; y: number },
+  ): void {
     if (!this.layer) return;
     const ghost = s.ghost;
     const color = pathColor[ghost.path];
-    const c = this.cellCenter(ghost.x, ghost.y);
-    this.ghostTarget = { x: c.px, y: c.py };
+    const target = this.cellCenter(ghost.x, ghost.y);
+    this.ghostTarget = { x: target.px, y: target.py };
 
-    const body = this.add.container(c.px, c.py);
-    const circle = this.add.circle(0, 0, 17, color);
-    const eyeL = this.add.circle(-6, -4, 3.2, 0xffffff);
-    const eyeR = this.add.circle(6, -4, 3.2, 0xffffff);
-    const pupilL = this.add.circle(-6, -4, 1.5, 0x101827);
-    const pupilR = this.add.circle(6, -4, 1.5, 0x101827);
-    const skirt = this.add.graphics();
-    skirt.fillStyle(color);
-    skirt.fillTriangle(-14, 10, -7, 18, 0, 10);
-    skirt.fillTriangle(-7, 10, 0, 18, 7, 10);
-    skirt.fillTriangle(0, 10, 7, 18, 14, 10);
-    body.add([circle, eyeL, eyeR, pupilL, pupilR, skirt]);
+    // 四种进化路线使用不同颜色的像素风贴图。
+    const body = this.add.container(
+      previousPosition?.x ?? target.px,
+      previousPosition?.y ?? target.py,
+    );
+    const sprite = this.add.image(0, 0, `ghost-${ghost.path}`).setDisplaySize(42, 42);
+    body.add(sprite);
     if (ghost.rage > 70) {
-      const aura = this.add.circle(0, 0, 24, color, 0.25);
+      const aura = this.add.circle(0, 0, 25, color, 0.22);
       body.add(aura);
       body.sendToBack(aura);
-      this.tweens.add({ targets: aura, scale: { from: 1, to: 1.25 }, alpha: { from: 0.25, to: 0.05 }, yoyo: true, repeat: -1, duration: 420 });
+      this.tweens.add({
+        targets: aura,
+        scale: { from: 1, to: 1.28 },
+        alpha: { from: 0.25, to: 0.05 },
+        yoyo: true,
+        repeat: -1,
+        duration: 420,
+      });
     }
     if (ghost.stun > 0) {
-      const ice = this.add.circle(0, -2, 22, 0x8cecff, 0.35);
+      const ice = this.add.circle(0, -2, 24, 0x8cecff, 0.32);
       body.add(ice);
       body.sendToBack(ice);
     }
@@ -306,14 +358,15 @@ export class GameScene extends Phaser.Scene {
 
     const hp = this.add.graphics();
     const ratio = Math.max(0, ghost.hp / ghost.maxHp);
-    hp.fillStyle(0x000000, 0.55);
-    hp.fillRect(c.px - 24, c.py - 30, 48, 6);
-    hp.fillStyle(0xe05a5a);
-    hp.fillRect(c.px - 24, c.py - 30, 48 * ratio, 6);
+    hp.fillStyle(0x000000, 0.65);
+    hp.fillRoundedRect(target.px - 25, target.py - 31, 50, 7, 3);
+    hp.fillStyle(color);
+    hp.fillRoundedRect(target.px - 25, target.py - 31, 50 * ratio, 7, 3);
     this.layer.add(hp);
-    const label = this.add.text(c.px - 22, c.py - 46, `${Math.ceil(ghost.hp)}/${ghost.maxHp}`, {
+    const label = this.add.text(target.px - 22, target.py - 48, `${Math.ceil(ghost.hp)} HP`, {
       fontSize: "10px",
       color: "#e8eef8",
+      fontStyle: "bold",
     });
     this.layer.add(label);
   }
