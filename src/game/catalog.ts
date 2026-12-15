@@ -34,6 +34,35 @@ export const GHOST_SPAWNS: Cell[] = [
   { x: 13, y: 1 },
 ];
 
+/** 开局选房时长（秒）：开局后所有角色出生在走廊，限时走进想住的宿舍 */
+export const DORM_PICK_SECONDS = 30;
+
+/** 玩家（真人与 AI）出生点：走廊最下方，远离上方猛鬼入口 */
+export const CORRIDOR_PLAYER_SPAWNS: Cell[] = [
+  { x: 10, y: 17 },
+  { x: 11, y: 17 },
+  { x: 12, y: 17 },
+  { x: 13, y: 17 },
+  { x: 10, y: 16 },
+  { x: 11, y: 16 },
+  { x: 12, y: 16 },
+  { x: 13, y: 16 },
+];
+
+/** 走廊公共奖励可生成的格：避开顶部猛鬼入口（y<=1）与底部玩家出生区（y>=16） */
+export const CORRIDOR_LOOT_MIN_Y = 2;
+export const CORRIDOR_LOOT_MAX_Y = 15;
+
+export function corridorLootCells(): Cell[] {
+  const cells: Cell[] = [];
+  for (let y = CORRIDOR_LOOT_MIN_Y; y <= CORRIDOR_LOOT_MAX_Y; y++) {
+    for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
+      cells.push({ x, y });
+    }
+  }
+  return cells;
+}
+
 export interface DormLayout {
   id: string;
   name: string;

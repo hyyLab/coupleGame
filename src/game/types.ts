@@ -45,8 +45,10 @@ export interface PlayerState {
   isAI?: boolean;
   /** 本关已拾取的地面奖励数量（每关重置，额度随关卡提高）。 */
   pickupsThisWave?: number;
-  /** 所在宿舍 id：大厅选房后写入，开局锁定，重开清空。 */
+  /** 所在宿舍 id：开局选房阶段走进宿舍后写入，选房倒计时结束后锁定；未进入宿舍/大厅为 null。 */
   dormId?: string | null;
+  /** AI 选房目标宿舍（仅选房阶段使用，抵达后写入 dormId 并清空） */
+  aiTargetDormId?: string | null;
   /** 阵亡后正在观战的宿舍 id（服务端记录，重连可恢复视角）。 */
   spectatingDormId?: string | null;
   /** 全局地图格坐标（浮点，格中心为 +0.5，服务端权威；客户端只发方向意图） */
@@ -87,11 +89,10 @@ export interface GhostState {
 
 export interface GroundLoot {
   id: string;
-  dormId: string;
   kind: GroundLootKind;
   quality: LootQuality;
   amount: number;
-  /** 全局地图格坐标（落在所属宿舍的合法空地板上） */
+  /** 全局地图格坐标（落在走廊公共区域，房间外） */
   x: number;
   y: number;
   claimedBy?: string | null;
@@ -119,7 +120,6 @@ export interface DormState {
   /** 炮塔被冻结的剩余 tick（寒冰鬼技能） */
   frozen: number;
   buildings: Building[];
-  groundLoot: GroundLoot[];
   inventory: Loot[];
 }
 
@@ -138,7 +138,11 @@ export interface MatchState {
   elapsed: number;
   /** 下一关倒计时（秒）；0 表示战斗中 */
   interLeft: number;
+  /** 开局选房倒计时（秒）；>0 时处于 30 秒选房阶段（无猛鬼，可走进任意宿舍），0 表示已锁定 */
+  pickLeft: number;
   dorms: DormState[];
+  /** 走廊公共地面奖励（房间外，先到先得；拾取后计入拾取者所在宿舍） */
+  groundLoot: GroundLoot[];
   ghosts: GhostState[];
   players: PlayerState[];
   /** 永久图鉴：跨关、跨局保留 */
@@ -158,7 +162,6 @@ export type GameState = MatchState;
 export type ClientAction =
   | { type: "ready" }
   | { type: "start" }
-  | { type: "choose-dorm"; dormId: string }
   | { type: "spectate"; dormId: string | null }
   | { type: "upgrade-bed" }
   | { type: "upgrade-door" }

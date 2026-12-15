@@ -4,6 +4,7 @@ import {
   createMatch,
   normalizeMatchState,
   releaseExpiredSeats,
+  syncMovement,
   tick,
 } from "./game";
 import type { MatchState } from "../src/game/types";
@@ -14,7 +15,10 @@ export const GRACE_MS = 60_000;
 export const EMPTY_RESET_MS = 10 * 60_000;
 /** 游戏中但全员离线，暂停走秒前的检查间隔 */
 const PAUSE_CHECK_MS = 30_000;
-const TICK_MS = 1_000;
+/** 位置同步与广播间隔（毫秒）：更高频的位置广播让客户端移动插值更顺滑 */
+export const MOVE_SYNC_MS = 200;
+/** 逻辑 tick 间隔（毫秒）：经济、猛鬼、倒计时等每秒结算一次 */
+export const LOGIC_TICK_MS = 1_000;
 
 interface Attachment {
   id: string;
@@ -25,8 +29,10 @@ export class GameRoom {
   private state: DurableObjectState;
   private game: MatchState;
   private ready: Promise<void>;
-  /** 移动消息频率较高：位置持久化节流到约每 0.8 秒一次（tick 每秒也会持久化） */
+  /** 移动消息频率较高：位置持久化节流到约每 1 秒一次（逻辑 tick 每秒也会持久化） */
   private lastMovePersist = 0;
+  /** 上次逻辑 tick 的时间（毫秒）；0 表示下一轮闹钟立即执行一次逻辑 tick */
+  private lastLogicAt = 0;
 
   constructor(state: DurableObjectState) {
     this.state = state;
@@ -100,9 +106,9 @@ export class GameRoom {
         moveAt: Date.now(),
       };
       this.game.players.push(player);
-      // 对局进行中新加入的真人自动安排宿舍（不影响大厅选房）
+      // 对局进行中新加入的真人自动安排宿舍（从走廊出生后自行走进宿舍）
       if (this.game.status === "playing") autoAssignDorm(this.game, player);
-      this.game.log.unshift(`${player.name} 加入了宿舍`);
+      this.game.log.unshift(`${player.name} 加入了房间`);
     }
 
     player.connected = true;
@@ -154,7 +160,7 @@ export class GameRoom {
       applyAction(this.game, attachment.id, action as never);
       const isMove = Boolean(action && typeof action === "object" && (action as { type?: string }).type === "move");
       const now = Date.now();
-      if (!isMove || now - this.lastMovePersist >= 800) {
+      if (!isMove || now - this.lastMovePersist >= 1000) {
         await this.persist();
         if (isMove) this.lastMovePersist = now;
       }
@@ -200,8 +206,8 @@ export class GameRoom {
   }
 
   /**
-   * alarm 驱动的主循环：
-   * - 游戏中且有人在线：每秒 tick 并续约
+   * alarm 驱动的主循环（每 200ms 唤醒一次）：
+   * - 游戏中且有人在线：每秒执行一次完整逻辑 tick；其间每次唤醒只做位置同步（syncMovement）并广播，让移动更顺滑
    * - 游戏中全员离线：宽限期内暂停走秒，超时后保持暂停（重连即恢复）
    * - 大厅/已结束且无人在线：超时后清空房间释放资源
    */
@@ -214,11 +220,24 @@ export class GameRoom {
 
     if (this.game.status === "playing") {
       if (sockets.length > 0) {
-        tick(this.game);
-        await this.persist();
+        const shouldTick = this.lastLogicAt === 0 || now - this.lastLogicAt >= LOGIC_TICK_MS - 50;
+        if (shouldTick) {
+          this.lastLogicAt = now;
+          tick(this.game, now);
+          await this.persist();
+          this.lastMovePersist = now;
+        } else {
+          syncMovement(this.game, now);
+          if (now - this.lastMovePersist >= LOGIC_TICK_MS) {
+            await this.persist();
+            this.lastMovePersist = now;
+          }
+        }
         this.broadcast();
         if (this.game.status === "playing") {
-          await this.state.storage.setAlarm(now + TICK_MS);
+          await this.state.storage.setAlarm(now + MOVE_SYNC_MS);
+        } else {
+          this.lastLogicAt = 0;
         }
       } else {
         // 全员离线：暂停走秒；如有过期席位则先持久化释放结果。
@@ -231,6 +250,7 @@ export class GameRoom {
       return;
     }
 
+    this.lastLogicAt = 0;
     // 非游戏中：无人在线时安排清理
     if (sockets.length === 0) {
       const lastSeen = Math.max(0, ...this.game.players.map((p) => p.lastSeen ?? 0));
@@ -270,8 +290,8 @@ export class GameRoom {
     if (this.state.getWebSockets().length === 0) return;
     const current = await this.state.storage.getAlarm();
     const now = Date.now();
-    if (current === null || current > now + TICK_MS) {
-      await this.state.storage.setAlarm(now + TICK_MS);
+    if (current === null || current > now + MOVE_SYNC_MS) {
+      await this.state.storage.setAlarm(now + MOVE_SYNC_MS);
     }
   }
 

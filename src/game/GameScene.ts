@@ -100,8 +100,10 @@ export class GameScene extends Phaser.Scene {
   public cellClick?: (x: number, y: number) => void;
   /** React 注入：当前玩家 id（高亮自己） */
   public selfId?: string;
-  /** 当前选中建筑位（全局格坐标，用于高亮） */
-  public selectedSlot?: { x: number; y: number } | null;
+  /** 当前选中目标（建筑位 / 房门 / 双人床，用于高亮） */
+  public selection?: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null;
+  /** 上一次完整重绘时的“静态结构”签名：仅玩家坐标变化时跳过重建，直接更新插值目标 */
+  private staticSig = "";
 
   constructor(private renderScale = 1) {
     super("board");
@@ -123,12 +125,47 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.centerOn(WIDTH / 2, HEIGHT / 2);
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-      // 用相机逆变换取世界坐标，兼容 DPR、FIT 缩放与任意浏览器缩放
-      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-      const cx = Math.floor(world.x / CELL);
-      const cy = Math.floor(world.y / CELL);
-      if (cx >= 0 && cx < GRID_COLS && cy >= 0 && cy < GRID_ROWS) this.cellClick?.(cx, cy);
+      const cell = this.cellFromPointer(pointer);
+      if (cell) this.cellClick?.(cell.x, cell.y);
     });
+  }
+
+  /**
+   * 把指针事件换算成地图格坐标。
+   * 直接用浏览器实时 DOM 矩形与原始指针的 clientX/clientY 换算，避免页面布局变化（如横幅消失、提示出现）导致画布位移后，
+   * Phaser 缓存的画布边界尚未刷新而把点击算偏一格。
+   */
+  private cellFromPointer(pointer: Phaser.Input.Pointer): { x: number; y: number } | null {
+    const rect = this.game.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const native = pointer.event as MouseEvent | TouchEvent | undefined;
+    let clientX: number | undefined;
+    let clientY: number | undefined;
+    if (native) {
+      const touch =
+        "changedTouches" in native && native.changedTouches && native.changedTouches.length > 0
+          ? native.changedTouches[0]
+          : undefined;
+      const src = (touch ?? native) as { clientX?: number; clientY?: number };
+      if (typeof src.clientX === "number" && typeof src.clientY === "number") {
+        clientX = src.clientX;
+        clientY = src.clientY;
+      }
+    }
+    let gx: number;
+    let gy: number;
+    if (clientX !== undefined && clientY !== undefined) {
+      gx = ((clientX - rect.left) / rect.width) * WIDTH;
+      gy = ((clientY - rect.top) / rect.height) * HEIGHT;
+    } else {
+      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      gx = world.x;
+      gy = world.y;
+    }
+    const cx = Math.floor(gx / CELL);
+    const cy = Math.floor(gy / CELL);
+    if (cx < 0 || cx >= GRID_COLS || cy < 0 || cy >= GRID_ROWS) return null;
+    return { x: cx, y: cy };
   }
 
   /** 按 DPR 栅格化文本，避免高分屏下文字被相机放大后发虚 */
@@ -141,7 +178,11 @@ export class GameScene extends Phaser.Scene {
     return this.add.text(x, y, text, { resolution: this.renderScale, ...style });
   }
 
-  setState(s: MatchState, viewDormId: string, selectedSlot?: { x: number; y: number } | null): void {
+  setState(
+    s: MatchState,
+    viewDormId: string,
+    selection?: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null,
+  ): void {
     // 检测猛鬼掉血用于受击闪白
     for (const g of s.ghosts) {
       const prev = this.ghostPrevHp.get(g.id);
@@ -151,8 +192,68 @@ export class GameScene extends Phaser.Scene {
     this.emitStateFx(s);
     this.snapshot = s;
     this.viewDormId = viewDormId;
-    this.selectedSlot = selectedSlot ?? null;
-    if (this.sys.isActive()) this.paint();
+    this.selection = selection ?? null;
+    if (!this.sys.isActive()) return;
+    const sig = this.computeStaticSig(s, viewDormId, selection ?? null);
+    if (this.layer && sig === this.staticSig) {
+      // 高频位置同步广播：只有玩家坐标变化，跳过全量重绘，仅更新插值目标
+      this.syncPlayerTargets(s);
+      return;
+    }
+    this.staticSig = sig;
+    this.paint();
+  }
+
+  /** 计算不包含玩家瞬时坐标的状态签名（位置变化不触发重绘） */
+  private computeStaticSig(
+    s: MatchState,
+    viewDormId: string,
+    selection: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null,
+  ): string {
+    const players = s.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      alive: p.alive,
+      inBed: p.inBed,
+      isAI: p.isAI,
+      dormId: p.dormId ?? null,
+    }));
+    return JSON.stringify({
+      status: s.status,
+      wave: s.wave,
+      highestWave: s.highestWave,
+      interLeft: s.interLeft,
+      pickLeft: s.pickLeft,
+      viewDormId,
+      selection,
+      selfId: this.selfId ?? null,
+      players,
+      dorms: s.dorms,
+      groundLoot: s.groundLoot,
+      ghosts: s.ghosts,
+    });
+  }
+
+  /** 仅位置变化时：把每个玩家角色的插值起点设为当前渲染位置，终点设为最新权威坐标 */
+  private syncPlayerTargets(s: MatchState): void {
+    const now = this.time.now;
+    for (const p of s.players) {
+      const v = this.playerVisuals.get(p.id);
+      if (!v || typeof p.x !== "number" || typeof p.y !== "number") continue;
+      const px = p.x * CELL;
+      const py = p.y * CELL;
+      if (Math.hypot(px - v.toX, py - v.toY) < 0.01) continue;
+      const t = v.moving ? Math.min(1, Math.max(0, (now - v.startTime) / v.duration)) : 1;
+      const curX = v.fromX + (v.toX - v.fromX) * t;
+      const curY = v.fromY + (v.toY - v.fromY) * t;
+      v.fromX = curX;
+      v.fromY = curY;
+      v.toX = px;
+      v.toY = py;
+      v.startTime = now;
+      v.duration = 200;
+      v.moving = Math.hypot(px - curX, py - curY) > 0.5;
+    }
   }
 
   update(time: number): void {
@@ -308,14 +409,10 @@ export class GameScene extends Phaser.Scene {
       this.paintDorm(g, layout, dorm, s, layout.id === this.viewDormId);
     }
 
-    // 地面奖励标记
+    // 地面奖励标记（走廊公共区域）
     if (s) {
-      for (const layout of DORM_LAYOUTS) {
-        const dorm = s.dorms.find((d) => d.id === layout.id);
-        if (!dorm) continue;
-        for (const loot of dorm.groundLoot) {
-          if (!loot.claimedBy) this.paintLoot(loot);
-        }
+      for (const loot of s.groundLoot ?? []) {
+        if (!loot.claimedBy) this.paintLoot(loot);
       }
     }
 
@@ -362,9 +459,11 @@ export class GameScene extends Phaser.Scene {
           ? "等待开局"
           : s.status === "ended"
             ? `守夜结束 · 最高第 ${s.highestWave} 关`
-            : s.interLeft > 0
-              ? `第 ${s.wave} 关 · 下一关 ${s.interLeft}s`
-              : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
+            : s.pickLeft > 0
+              ? `第 ${s.wave} 关 · 选房倒计时 ${s.pickLeft}s（走进宿舍即可入住）`
+              : s.interLeft > 0
+                ? `第 ${s.wave} 关 · 下一关 ${s.interLeft}s`
+                : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
       const txt = this.label(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
       this.layer.add(txt);
     }
@@ -465,7 +564,8 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(bedRatio > 0.5 ? 0x7ac74f : bedRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(bedX, bedY + bedH + 1, bedW * bedRatio, 4);
 
-      // 建筑位标记（空位画空心圆）
+      // 建筑位标记（空位画空心圆）；选中建筑位/房门/双人床时金色高亮
+      const sel = this.selection;
       for (const sl of layout.slots) {
         const c = this.cellCenter(sl.x, sl.y);
         const occupied = dorm.buildings.some((b) => b.x === sl.x && b.y === sl.y);
@@ -473,9 +573,19 @@ export class GameScene extends Phaser.Scene {
           g.lineStyle(1, 0x3a506b, 0.85);
           g.strokeCircle(c.px, c.py, 6);
         }
-        if (this.selectedSlot && this.selectedSlot.x === sl.x && this.selectedSlot.y === sl.y) {
+        if (sel && sel.kind === "slot" && sel.x === sl.x && sel.y === sl.y) {
           g.lineStyle(2, 0xffd36a, 1);
           g.strokeRect(sl.x * CELL + 2, sl.y * CELL + 2, CELL - 4, CELL - 4);
+        }
+      }
+      if (sel && sel.kind === "door") {
+        g.lineStyle(2.5, 0xffd36a, 1);
+        g.strokeRect(door.x * CELL + 2, door.y * CELL + 2, CELL - 4, CELL - 4);
+      }
+      if (sel && sel.kind === "bed") {
+        g.lineStyle(2.5, 0xffd36a, 1);
+        for (const bed of layout.bed) {
+          g.strokeRect(bed.x * CELL + 2, bed.y * CELL + 2, CELL - 4, CELL - 4);
         }
       }
 
@@ -781,7 +891,7 @@ export class GameScene extends Phaser.Scene {
       toX: px,
       toY: py,
       startTime: this.time.now,
-      duration: 260,
+      duration: 200,
       moving,
       phase: (px * 0.05 + py * 0.03) % Math.PI,
       inBed,
@@ -808,9 +918,9 @@ export class GameScene extends Phaser.Scene {
     const nextLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
     for (const dorm of s.dorms) {
       for (const b of dorm.buildings) nextBuildings.set(b.id, { x: b.x, y: b.y });
-      for (const l of dorm.groundLoot) {
-        nextLoot.set(l.id, { x: l.x, y: l.y, claimed: Boolean(l.claimedBy), color: lootQualityColor[l.quality] });
-      }
+    }
+    for (const l of s.groundLoot ?? []) {
+      nextLoot.set(l.id, { x: l.x, y: l.y, claimed: Boolean(l.claimedBy), color: lootQualityColor[l.quality] });
     }
     const hasPrev = this.prevBuildings.size + this.prevLoot.size + this.prevGhosts.size > 0;
     if (s.status === "playing" && hasPrev) {

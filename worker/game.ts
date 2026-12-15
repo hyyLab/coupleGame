@@ -1,9 +1,16 @@
 import {
   BED_REACH,
   BED_UPGRADE_HP,
+  CORRIDOR_LOOT_MAX_Y,
+  CORRIDOR_LOOT_MIN_Y,
+  CORRIDOR_MAX_X,
+  CORRIDOR_MIN_X,
+  CORRIDOR_PLAYER_SPAWNS,
   DORM_BASE_BED_HP,
   DORM_BASE_COINS,
   DORM_BASE_DOOR_HP,
+  DORM_INTERIOR_W,
+  DORM_PICK_SECONDS,
   DOOR_UPGRADE_HP,
   DORM_CAPACITY,
   DORM_LAYOUTS,
@@ -22,6 +29,7 @@ import {
   buildingInfo,
   buildingUpgradeCost,
   boxInfo,
+  corridorLootCells,
   doorUpgradeCost,
   dormAtCell,
   dormFreeCells,
@@ -96,7 +104,6 @@ export function createDorm(layout: DormLayout): DormState {
     bedLevel: 1,
     frozen: 0,
     buildings: [],
-    groundLoot: [],
     inventory: [],
   };
 }
@@ -110,7 +117,9 @@ export function createMatch(roomId: string): MatchState {
     highestWave: 1,
     elapsed: 0,
     interLeft: 0,
+    pickLeft: 0,
     dorms: DORM_LAYOUTS.map(createDorm),
+    groundLoot: [],
     ghosts: [],
     players: [],
     collection: {},
@@ -119,7 +128,7 @@ export function createMatch(roomId: string): MatchState {
     dropSeq: 0,
     lastDrops: [],
     boxesOpened: 0,
-    log: ["六间宿舍已生成，等待两位真人玩家选择宿舍。"],
+    log: ["六间宿舍已生成，等待两位真人玩家准备开局。"],
   };
 }
 
@@ -163,17 +172,18 @@ function clamp(n: number, lo: number, hi: number): number {
 
 /**
  * 指定玩家能否站在某格：
- * - 只能在自己宿舍内部、自己宿舍的房门格与走廊活动；其他宿舍（含房门）不可进入
+ * - 走廊与房门始终可通行；选房阶段（pickLeft>0）或尚未入住宿舍时可进入任意宿舍
+ * - 选房结束并入住后只能在自己宿舍内部、自己宿舍的房门格与走廊活动；其他宿舍不可进入
  * - 床铺格不可站立（走到床边通过「上床」交互进入床上状态）
  * - 墙体与地图外不可通行；建筑不阻挡玩家（避免在脚下建造时把玩家卡死）
  */
-export function playerCanStandAt(p: PlayerState, cx: number, cy: number): boolean {
+export function playerCanStandAt(p: PlayerState, cx: number, cy: number, allowAnyDorm = false): boolean {
   if (!Number.isFinite(cx) || !Number.isFinite(cy)) return false;
   if (cx < 0 || cy < 0 || cx >= GRID_COLS || cy >= GRID_ROWS) return false;
   if (!isWalkableCell(cx, cy)) return false;
   if (isBedCell(cx, cy)) return false;
   const layout = dormAtCell(cx, cy);
-  if (layout && layout.id !== p.dormId) return false;
+  if (layout && !allowAnyDorm && p.dormId && layout.id !== p.dormId) return false;
   return true;
 }
 
@@ -186,8 +196,14 @@ export function placePlayerAtCell(p: PlayerState, cx: number, cy: number): void 
   p.moveAt = Date.now();
 }
 
-/** 玩家在所属宿舍的出生点（宿舍内前两个空地格，按同宿舍顺序分配） */
-export function spawnCellFor(s: MatchState, p: PlayerState): Cell {
+/** 走廊出生点：按玩家在列表中的顺序分配，互不重叠 */
+export function corridorSpawnCell(s: MatchState, p: PlayerState): Cell {
+  const idx = Math.max(0, s.players.findIndex((o) => o.id === p.id));
+  return CORRIDOR_PLAYER_SPAWNS[idx % CORRIDOR_PLAYER_SPAWNS.length];
+}
+
+/** 宿舍内出生点（过关重置/迁移兜底用）：宿舍内前几个空地格，按同宿舍顺序分配 */
+export function dormSpawnCell(s: MatchState, p: PlayerState): Cell {
   if (p.dormId) {
     const cells = dormFreeCells(p.dormId);
     if (cells.length > 0) {
@@ -196,12 +212,28 @@ export function spawnCellFor(s: MatchState, p: PlayerState): Cell {
       return cells[idx % cells.length];
     }
   }
-  return { x: 12, y: 1 };
+  return corridorSpawnCell(s, p);
 }
 
-/** 把玩家安置到所属宿舍的出生点并解除上床状态（开局/过关重置时调用） */
+/** 玩家出生点：未入住宿舍（走廊）时在走廊出生，已入住时在宿舍内 */
+export function spawnCellFor(s: MatchState, p: PlayerState): Cell {
+  return p.dormId ? dormSpawnCell(s, p) : corridorSpawnCell(s, p);
+}
+
+/** 把玩家安置到出生点并解除上床状态（过关重置/迁移补齐时调用） */
 export function respawnPlayer(s: MatchState, p: PlayerState): void {
   const cell = spawnCellFor(s, p);
+  p.x = cell.x + 0.5;
+  p.y = cell.y + 0.5;
+  p.inBed = false;
+  p.moveDx = 0;
+  p.moveDy = 0;
+  p.moveAt = Date.now();
+}
+
+/** 把玩家安置到走廊出生点（开局时所有角色都在房间外） */
+export function spawnPlayerInCorridor(s: MatchState, p: PlayerState): void {
+  const cell = corridorSpawnCell(s, p);
   p.x = cell.x + 0.5;
   p.y = cell.y + 0.5;
   p.inBed = false;
@@ -227,7 +259,7 @@ function ensurePlayerMovement(p: PlayerState): void {
     p.y < GRID_ROWS;
   if (!valid) {
     const cells = p.dormId ? dormFreeCells(p.dormId) : [];
-    const cell = cells.length > 0 ? cells[0] : { x: 12, y: 1 };
+    const cell = cells.length > 0 ? cells[0] : CORRIDOR_PLAYER_SPAWNS[0];
     p.x = cell.x + 0.5;
     p.y = cell.y + 0.5;
   }
@@ -255,14 +287,16 @@ export function advancePlayer(s: MatchState, p: PlayerState, dtSec: number): boo
   const y0 = typeof p.y === "number" ? p.y : 0;
   let x = x0;
   let y = y0;
+  // 选房阶段或尚未入住宿舍时，可以走进任意宿舍；入住且选房结束后只能进自己宿舍
+  const allowAnyDorm = s.pickLeft > 0 || !p.dormId;
   const STEP = 0.1;
   while (remaining > 1e-6) {
     const step = Math.min(STEP, remaining);
     remaining -= step;
     const nx = x + ndx * step;
-    if (playerCanStandAt(p, Math.floor(nx), Math.floor(y))) x = nx;
+    if (playerCanStandAt(p, Math.floor(nx), Math.floor(y), allowAnyDorm)) x = nx;
     const ny = y + ndy * step;
-    if (playerCanStandAt(p, Math.floor(x), Math.floor(ny))) y = ny;
+    if (playerCanStandAt(p, Math.floor(x), Math.floor(ny), allowAnyDorm)) y = ny;
   }
   p.x = x;
   p.y = y;
@@ -275,6 +309,111 @@ function integratePlayer(s: MatchState, p: PlayerState, now: number): void {
   const dt = Math.max(0, Math.min(2, (now - last) / 1000));
   if (dt > 0 && typeof p.x === "number" && typeof p.y === "number") advancePlayer(s, p, dt);
   p.moveAt = now;
+}
+
+/**
+ * 选房阶段：真人走进某间宿舍内部即入住该宿舍，走回走廊则恢复未入住（可重新选择）。
+ * 选房结束且已入住后归属锁定，不再改变。
+ */
+function updateDormClaim(s: MatchState, p: PlayerState): void {
+  if (p.isAI || !p.alive || p.inBed) return;
+  if (s.pickLeft <= 0 && p.dormId) return;
+  if (typeof p.x !== "number" || typeof p.y !== "number") return;
+  const cx = Math.floor(p.x);
+  const cy = Math.floor(p.y);
+  const layout = dormAtCell(cx, cy);
+  const inside = layout && isDormInterior(layout, cx, cy) ? layout : undefined;
+  const nextId = inside ? inside.id : null;
+  if (nextId === (p.dormId ?? null)) return;
+  if (s.pickLeft > 0) {
+    p.dormId = nextId;
+    if (inside) pushLog(s, `${p.name} 走进了 ${inside.name}`);
+  }
+}
+
+/** 选房阶段 AI 沿走廊走向目标宿舍的路径点：走廊入口 → 房门 → 门内第一格 */
+function aiPickWaypoints(layout: DormLayout): Cell[] {
+  const midY = layout.oy + 2;
+  const inside =
+    layout.door.x < layout.ox
+      ? { x: layout.ox, y: midY }
+      : { x: layout.ox + DORM_INTERIOR_W - 1, y: midY };
+  return [layout.entry, layout.door, inside];
+}
+
+/** 选房阶段 AI 走向目标宿舍；抵达后入住（若目标宿舍已满则留在走廊，等倒计时结束统一分配） */
+function advanceAiPick(s: MatchState, ai: PlayerState, dt: number): void {
+  const targetId = ai.aiTargetDormId;
+  if (!targetId || ai.dormId) return;
+  const layout = DORM_LAYOUTS.find((d) => d.id === targetId);
+  if (!layout) {
+    ai.aiTargetDormId = null;
+    return;
+  }
+  const waypoints = aiPickWaypoints(layout).map((c) => ({ x: c.x + 0.5, y: c.y + 0.5 }));
+  let x = ai.x as number;
+  let y = ai.y as number;
+  let remaining = PLAYER_SPEED * 0.85 * Math.max(0, Math.min(0.5, dt));
+  // 每次同步都从“当前最近的路径点”继续前进（距离相同时取更靠后的路径点），避免越过路径点后来回折返
+  let idx = 0;
+  for (let i = 1; i < waypoints.length; i++) {
+    const di = Math.hypot(waypoints[i].x - x, waypoints[i].y - y);
+    const db = Math.hypot(waypoints[idx].x - x, waypoints[idx].y - y);
+    if (di <= db + 1e-9) idx = i;
+  }
+  while (idx < waypoints.length && Math.hypot(waypoints[idx].x - x, waypoints[idx].y - y) < 0.05) idx++;
+  while (remaining > 1e-6 && idx < waypoints.length) {
+    const wp = waypoints[idx];
+    const dx = wp.x - x;
+    const dy = wp.y - y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= remaining) {
+      x = wp.x;
+      y = wp.y;
+      remaining -= dist;
+      idx++;
+    } else {
+      x += (dx / dist) * remaining;
+      y += (dy / dist) * remaining;
+      remaining = 0;
+    }
+  }
+  ai.x = x;
+  ai.y = y;
+  if (idx >= waypoints.length) {
+    const occupied = s.players.filter((o) => o.dormId === layout.id && o.id !== ai.id).length;
+    if (occupied < DORM_CAPACITY) {
+      ai.dormId = layout.id;
+      pushLog(s, `${ai.name} 住进了 ${layout.name}`);
+    }
+    ai.aiTargetDormId = null;
+  }
+}
+
+/**
+ * 位置同步：只结算所有存活玩家的移动（含选房归属与 AI 选房行走），不推进关卡逻辑。
+ * 房间每秒执行一次完整 tick，其间以更高频率调用本函数做位置广播，让移动更顺滑。
+ */
+export function syncMovement(s: MatchState, now: number = Date.now()): void {
+  if (s.status !== "playing") return;
+  for (const p of s.players) {
+    if (!p.alive || p.inBed) continue;
+    if (p.dormId) {
+      const dorm = s.dorms.find((d) => d.id === p.dormId);
+      if (!dorm || dorm.status !== "active") continue;
+    }
+    if (typeof p.x !== "number" || typeof p.y !== "number") {
+      respawnPlayer(s, p);
+      continue;
+    }
+    const last = typeof p.moveAt === "number" ? p.moveAt : now;
+    const dt = Math.max(0, Math.min(2, (now - last) / 1000));
+    integratePlayer(s, p, now);
+    updateDormClaim(s, p);
+    if (s.pickLeft > 0 && p.isAI && !p.dormId && p.aiTargetDormId) {
+      advanceAiPick(s, p, dt);
+    }
+  }
 }
 
 /** 到本宿舍最近床格中心的距离（上床交互校验用） */
@@ -303,7 +442,6 @@ export function resetDormForLevel(dorm: DormState): void {
   dorm.bedLevel = 1;
   dorm.frozen = 0;
   dorm.buildings = [];
-  dorm.groundLoot = [];
   dorm.inventory = [];
 }
 
@@ -318,21 +456,48 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
   // 新结构：补齐可能缺失的字段，保证 DO 持久化恢复后结构完整
   if (Array.isArray(r.dorms)) {
     const fresh = createMatch(roomId);
-    const rawDorms = r.dorms as Partial<DormState>[];
+    const rawDorms = r.dorms as (Partial<DormState> & { groundLoot?: Partial<GroundLoot>[] })[];
     const dorms = DORM_LAYOUTS.map((layout, i) => {
       const stored = rawDorms.find((d) => d && d.id === layout.id) ?? rawDorms[i];
+      // 旧版存档的宿舍内奖励字段不再属于宿舍，迁移到走廊公共奖励
+      const { groundLoot: _legacyLoot, ...rest } = (stored ?? {}) as Partial<DormState> & {
+        groundLoot?: Partial<GroundLoot>[];
+      };
       return {
         ...createDorm(layout),
-        ...(stored ?? {}),
+        ...rest,
         id: layout.id,
         name: layout.name,
         index: layout.index,
         buildings: stored?.buildings ?? [],
-        groundLoot: stored?.groundLoot ?? [],
         inventory: stored?.inventory ?? [],
         doorLevel: typeof stored?.doorLevel === "number" && stored.doorLevel >= 1 ? stored.doorLevel : 1,
       } as DormState;
     });
+    const normalizeLoot = (l: Partial<GroundLoot>, index: number): GroundLoot => ({
+      id: l.id ?? `loot-restored-${index}`,
+      kind: l.kind ?? "coins",
+      quality: l.quality ?? "common",
+      amount: typeof l.amount === "number" ? l.amount : 30,
+      // 走廊公共区域坐标（旧存档奖励原本在宿舍内，迁移到走廊）
+      x: clamp(Math.round(typeof l.x === "number" ? l.x : 12), CORRIDOR_MIN_X, CORRIDOR_MAX_X),
+      y: clamp(Math.round(typeof l.y === "number" ? l.y : 8), CORRIDOR_LOOT_MIN_Y, CORRIDOR_LOOT_MAX_Y),
+      claimedBy: l.claimedBy ?? null,
+      itemBaseId: l.itemBaseId,
+    });
+    const migratedLoot: GroundLoot[] = [];
+    if (Array.isArray(r.groundLoot)) {
+      for (const l of r.groundLoot as Partial<GroundLoot>[]) {
+        if (l && typeof l === "object") migratedLoot.push(normalizeLoot(l, migratedLoot.length));
+      }
+    } else {
+      for (const stored of rawDorms) {
+        if (!stored || !Array.isArray(stored.groundLoot)) continue;
+        for (const l of stored.groundLoot) {
+          if (l && typeof l === "object") migratedLoot.push(normalizeLoot(l, migratedLoot.length));
+        }
+      }
+    }
     const rawGhosts = Array.isArray(r.ghosts) ? (r.ghosts as Partial<GhostState>[]) : [];
     const ghosts: GhostState[] = rawGhosts
       .filter((g) => g && typeof g.hp === "number" && g.hp > 0)
@@ -369,7 +534,9 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
       highestWave: typeof r.highestWave === "number" ? r.highestWave : typeof r.wave === "number" ? r.wave : 1,
       elapsed: typeof r.elapsed === "number" ? r.elapsed : 0,
       interLeft: typeof r.interLeft === "number" ? r.interLeft : 0,
+      pickLeft: typeof r.pickLeft === "number" && r.pickLeft > 0 ? r.pickLeft : 0,
       dorms,
+      groundLoot: migratedLoot,
       ghosts,
       players,
       collection: (r.collection as Record<string, number>) ?? {},
@@ -400,19 +567,19 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     bedLevel: typeof r.bedLevel === "number" ? r.bedLevel : 1,
     buildings: Array.isArray(r.buildings) ? (r.buildings as Building[]) : [],
     inventory: Array.isArray(r.inventory) ? (r.inventory as Loot[]) : [],
-    groundLoot: Array.isArray(r.groundLoot)
-      ? (r.groundLoot as Partial<GroundLoot>[]).map((l, i) => ({
-          id: l.id ?? `loot-legacy-${i}`,
-          dormId: DORM_LAYOUTS[0].id,
-          kind: l.kind ?? "coins",
-          quality: l.quality ?? "common",
-          amount: l.amount ?? 30,
-          x: l.x ?? 1,
-          y: l.y ?? 1,
-          claimedBy: l.claimedBy ?? null,
-        }))
-      : [],
   };
+  const legacyLoot: GroundLoot[] = Array.isArray(r.groundLoot)
+    ? (r.groundLoot as Partial<GroundLoot>[]).map((l, i) => ({
+        id: l.id ?? `loot-legacy-${i}`,
+        kind: l.kind ?? "coins",
+        quality: l.quality ?? "common",
+        amount: l.amount ?? 30,
+        x: clamp(Math.round(typeof l.x === "number" ? l.x : 12), CORRIDOR_MIN_X, CORRIDOR_MAX_X),
+        y: clamp(Math.round(typeof l.y === "number" ? l.y : 8), CORRIDOR_LOOT_MIN_Y, CORRIDOR_LOOT_MAX_Y),
+        claimedBy: l.claimedBy ?? null,
+        itemBaseId: l.itemBaseId,
+      }))
+    : [];
   const rawPlayers = r.players as PlayerState[];
   const humans = rawPlayers.filter((p) => !p.isAI);
   const ais = rawPlayers.filter((p) => p.isAI);
@@ -453,7 +620,9 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     highestWave: typeof r.wave === "number" ? r.wave : 1,
     elapsed: typeof r.elapsed === "number" ? r.elapsed : 0,
     interLeft: typeof r.interLeft === "number" ? r.interLeft : 0,
+    pickLeft: 0,
     dorms: [legacyDorm, ...DORM_LAYOUTS.slice(1).map(createDorm)],
+    groundLoot: legacyLoot,
     ghosts,
     players,
     collection: (r.collection as Record<string, number>) ?? {},
@@ -585,10 +754,12 @@ function rollLootQuality(s: MatchState, wave: number): LootQuality {
   return "common";
 }
 
-function spawnDormLoot(s: MatchState, dorm: DormState): void {
-  dorm.groundLoot = [];
-  const cells = dormFreeCells(dorm.id);
-  const count = Math.min(3 + (nextRand(s) < 0.5 ? 1 : 0), cells.length);
+/** 在走廊公共区域刷新本关地面奖励（房间外，所有玩家都能看到并竞争拾取） */
+function spawnCorridorLoot(s: MatchState): void {
+  s.groundLoot = [];
+  const cells = corridorLootCells();
+  const activeCount = Math.max(1, activeDorms(s).length);
+  const count = Math.min(cells.length, 4 + activeCount * 2);
   for (let i = 0; i < count; i++) {
     const cell = cells.splice(Math.floor(nextRand(s) * cells.length), 1)[0];
     const quality = rollLootQuality(s, s.wave);
@@ -615,9 +786,8 @@ function spawnDormLoot(s: MatchState, dorm: DormState): void {
       itemBaseId = quality === "common" ? "repair-kit" : quality === "rare" ? "frost-bomb" : "pulse";
       amount = 1;
     }
-    dorm.groundLoot.push({
-      id: `loot-${s.wave}-${dorm.id}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
-      dormId: dorm.id,
+    s.groundLoot.push({
+      id: `loot-${s.wave}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
       kind,
       quality,
       amount,
@@ -629,12 +799,8 @@ function spawnDormLoot(s: MatchState, dorm: DormState): void {
   }
 }
 
-function findLoot(s: MatchState, lootId: string): { dorm: DormState; loot: GroundLoot } | undefined {
-  for (const dorm of s.dorms) {
-    const loot = dorm.groundLoot.find((l) => l.id === lootId);
-    if (loot) return { dorm, loot };
-  }
-  return undefined;
+function findLoot(s: MatchState, lootId: string): GroundLoot | undefined {
+  return s.groundLoot.find((l) => l.id === lootId);
 }
 
 function applyLoot(s: MatchState, dorm: DormState, loot: GroundLoot, p: PlayerState): void {
@@ -687,13 +853,13 @@ function applyLoot(s: MatchState, dorm: DormState, loot: GroundLoot, p: PlayerSt
   );
 }
 
-/** 服务端权威拾取校验：先到先得、仅限本宿舍、存活、每关额度。 */
+/** 服务端权威拾取校验：走廊公共奖励先到先得、存活、已入住宿舍、每关额度；奖励计入拾取者所在宿舍。 */
 export function pickupLoot(s: MatchState, p: PlayerState, lootId: string): void {
-  const found = findLoot(s, lootId);
-  if (!found) throw new Error("地面奖励不存在");
-  const { dorm, loot } = found;
+  const loot = findLoot(s, lootId);
+  if (!loot) throw new Error("地面奖励不存在");
   if (loot.claimedBy) throw new Error("奖励已被其他玩家拾取");
-  if (!p.dormId || p.dormId !== dorm.id) throw new Error("只能拾取本宿舍的地面奖励");
+  const dorm = dormOfPlayer(s, p);
+  if (!dorm) throw new Error("请先进入宿舍再拾取奖励");
   if (dorm.status !== "active") throw new Error("本宿舍已失守，无法拾取");
   const limit = pickupLimit(s.wave);
   if ((p.pickupsThisWave ?? 0) >= limit) throw new Error(`本关拾取额度已用完（${limit} 件）`);
@@ -749,7 +915,6 @@ export function failDorm(
   if (dorm.status === "failed") return;
   dorm.status = "failed";
   dorm.frozen = 0;
-  dorm.groundLoot = [];
   const victims = s.players.filter((p) => p.dormId === dorm.id && p.alive);
   for (const v of victims) v.alive = false;
   // 宿舍失守时阵亡的 AI 伙伴同样会让击杀者（或正在攻击该宿舍的猛鬼）获得强化
@@ -856,7 +1021,7 @@ export function spawnWave(s: MatchState): void {
     checkMatchEnd(s);
     return;
   }
-  for (const dorm of active) spawnDormLoot(s, dorm);
+  spawnCorridorLoot(s);
   for (const p of s.players) p.pickupsThisWave = 0;
 
   const power = active.reduce((n, d) => n + dormPower(d), 0) / active.length;
@@ -913,6 +1078,7 @@ function onWaveCleared(s: MatchState): void {
   s.wave++;
   s.highestWave = Math.max(s.highestWave, s.wave);
   s.ghosts = [];
+  s.groundLoot = [];
   for (const dorm of s.dorms) {
     resetDormForLevel(dorm);
     dorm.teamEnergy += 1;
@@ -1097,11 +1263,11 @@ export function evolveGhost(s: MatchState, ghostId: string, path: GhostPath): vo
 function aiAct(s: MatchState, dorm: DormState): void {
   const ais = s.players.filter((p) => p.isAI && p.alive && p.dormId === dorm.id);
   if (ais.length === 0) return;
-  // 拾取本宿舍地面奖励（随机挑一件，受每人每关额度限制，不绕过资源校验）
+  // 拾取走廊公共地面奖励（随机挑一件，受每人每关额度限制，不绕过资源校验；奖励计入 AI 所在宿舍）
   if (s.elapsed % 4 === 0) {
     for (const ai of ais) {
       if ((ai.pickupsThisWave ?? 0) >= pickupLimit(s.wave)) continue;
-      const remaining = dorm.groundLoot.filter((l) => !l.claimedBy);
+      const remaining = s.groundLoot.filter((l) => !l.claimedBy);
       if (remaining.length === 0) break;
       const loot = remaining[Math.floor(nextRand(s) * remaining.length)];
       pickupLoot(s, ai, loot.id);
@@ -1119,22 +1285,20 @@ function aiAct(s: MatchState, dorm: DormState): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* 主循环 tick（服务端 alarm 每秒调用一次）                             */
+/* 主循环 tick（房间每秒调用一次；高频位置同步见 syncMovement）          */
 /* ------------------------------------------------------------------ */
 export function tick(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
   s.elapsed++;
 
   // 0) 玩家移动积分：按真实经过时间推进（上床/阵亡/失守/无方向不移动）
-  for (const p of s.players) {
-    if (!p.alive || p.inBed || !p.dormId) continue;
-    const dorm = s.dorms.find((d) => d.id === p.dormId);
-    if (!dorm || dorm.status !== "active") continue;
-    if (typeof p.x !== "number" || typeof p.y !== "number") {
-      respawnPlayer(s, p);
-      continue;
-    }
-    integratePlayer(s, p, now);
+  syncMovement(s, now);
+
+  // 0.5) 开局选房阶段：30 秒内可自由走进任意宿舍，期间不刷怪、不结算经济
+  if (s.pickLeft > 0) {
+    s.pickLeft--;
+    if (s.pickLeft <= 0) finishDormPick(s);
+    return;
   }
 
   // 1) 各宿舍独立经济 / 维修 / 冻结恢复 / AI 行为
@@ -1316,7 +1480,10 @@ export function buildStructure(
   return building;
 }
 
-/** 未选宿舍的真人自动分房：优先与其他真人同宿舍，其次选人数最少的宿舍。 */
+/**
+ * 未入住宿舍的真人自动分房：优先与其他真人同宿舍，其次选人数最少的宿舍。
+ * 游戏中新加入的真人会从走廊出生，再自行走进宿舍。
+ */
 export function autoAssignDorm(s: MatchState, p: PlayerState): void {
   const count = (dormId: string) => s.players.filter((x) => x.dormId === dormId && x.id !== p.id).length;
   const candidates = s.dorms.filter((d) => count(d.id) < DORM_CAPACITY);
@@ -1324,7 +1491,13 @@ export function autoAssignDorm(s: MatchState, p: PlayerState): void {
   const humanDorm = candidates.find((d) => s.players.some((x) => !x.isAI && x.dormId === d.id));
   const target = humanDorm ?? [...candidates].sort((a, b) => count(a.id) - count(b.id))[0];
   p.dormId = target.id;
-  if (s.status === "playing") respawnPlayer(s, p);
+  if (s.status === "playing") {
+    const valid =
+      typeof p.x === "number" &&
+      typeof p.y === "number" &&
+      playerCanStandAt(p, Math.floor(p.x), Math.floor(p.y));
+    if (!valid) spawnPlayerInCorridor(s, p);
+  }
 }
 
 /** AI 选宿舍：优先陪伴落单的真人，其次分散到空宿舍，绝不占满所有可选宿舍。 */
@@ -1347,24 +1520,73 @@ function assignDormToAI(s: MatchState, ai: PlayerState): void {
   ai.dormId = pool[Math.floor(nextRand(s) * pool.length)].id;
 }
 
-function startMatch(s: MatchState): void {
+/**
+ * 选房倒计时结束：未入住的真人自动分配（优先同住）、AI 补位入住并保持容量 ≤2；
+ * 随后刷新走廊公共奖励并生成第 1 关猛鬼。真人位置不变（在走廊的玩家需自己走进宿舍）。
+ */
+export function finishDormPick(s: MatchState): void {
+  if (s.status !== "playing") return;
+  s.pickLeft = 0;
+  // 已有猛鬼/奖励说明选房阶段已经结算过，避免重复触发
+  if (s.ghosts.length > 0 || s.groundLoot.length > 0) return;
   const humans = s.players.filter((p) => !p.isAI);
-  // 1) 未选宿舍的真人：优先与另一位真人同宿舍，保证两名真人始终有机会住在一起
   for (const h of humans) {
     if (h.dormId && s.dorms.some((d) => d.id === h.dormId)) continue;
     h.dormId = null;
     const other = humans.find((o) => o.id !== h.id && o.dormId);
-    const otherDorm = other ? s.dorms.find((d) => d.id === other.dormId) : undefined;
-    if (otherDorm && s.players.filter((x) => x.dormId === otherDorm.id).length < DORM_CAPACITY) {
-      h.dormId = otherDorm.id;
+    if (other && s.players.filter((x) => x.dormId === other.dormId && !x.isAI).length < DORM_CAPACITY) {
+      h.dormId = other.dormId;
       continue;
     }
-    const target = [...s.dorms].sort(
-      (a, b) => s.players.filter((x) => x.dormId === a.id).length - s.players.filter((x) => x.dormId === b.id).length,
-    )[0];
+    const target = [...s.dorms].sort((a, b) => {
+      const ca = s.players.filter((x) => x.dormId === a.id && !x.isAI).length;
+      const cb = s.players.filter((x) => x.dormId === b.id && !x.isAI).length;
+      return ca - cb;
+    })[0];
     h.dormId = target.id;
   }
-  // 2) 四名 AI 伙伴入住（不占真人席位）
+  // 超出容量的 AI 先让位（真人优先），再统一补位
+  for (const d of s.dorms) {
+    const occ = s.players.filter((p) => p.dormId === d.id);
+    if (occ.length > DORM_CAPACITY) {
+      for (const ai of occ.filter((p) => p.isAI).slice(0, occ.length - DORM_CAPACITY)) {
+        ai.dormId = null;
+        ai.aiTargetDormId = null;
+      }
+    }
+  }
+  for (const ai of s.players.filter((p) => p.isAI)) {
+    if (!ai.dormId) {
+      assignDormToAI(s, ai);
+      if (ai.dormId) {
+        const cells = dormFreeCells(ai.dormId);
+        const taken = new Set(
+          s.players
+            .filter((o) => o.id !== ai.id && o.dormId === ai.dormId)
+            .map((o) => `${Math.floor(o.x ?? -1)},${Math.floor(o.y ?? -1)}`),
+        );
+        const cell = cells.find((c) => !taken.has(`${c.x},${c.y}`)) ?? cells[0];
+        placePlayerAtCell(ai, cell.x, cell.y);
+      }
+    }
+    ai.aiTargetDormId = null;
+  }
+  spawnWave(s);
+  pushLog(s, "选房时间结束，宿舍已锁定！");
+}
+
+function startMatch(s: MatchState): void {
+  // 1) 大厅不再选房：真人统一从走廊出生，开局 30 秒内走进想住的宿舍
+  for (const h of s.players.filter((p) => !p.isAI)) {
+    h.dormId = null;
+    h.aiTargetDormId = null;
+  }
+  // 2) 四名 AI 伙伴也从走廊出生，各自走向预先分配的目标宿舍（尽量分散）
+  const pool = [...s.dorms];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand(s) * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
   for (let i = 0; i < AI_NAMES.length; i++) {
     const ai: PlayerState = {
       id: `ai-${i + 1}`,
@@ -1374,29 +1596,30 @@ function startMatch(s: MatchState): void {
       connected: false,
       isAI: true,
       dormId: null,
+      aiTargetDormId: pool[i % pool.length]?.id ?? null,
       pickupsThisWave: 0,
       spectatingDormId: null,
     };
     s.players.push(ai);
-    assignDormToAI(s, ai);
   }
-  // 3) 重置全部宿舍并开始第 1 关
+  // 3) 重置全部宿舍并进入 30 秒选房阶段（期间不刷怪）
   s.status = "playing";
   s.endReason = null;
   s.wave = 1;
   s.highestWave = 1;
   s.elapsed = 0;
   s.interLeft = 0;
+  s.pickLeft = DORM_PICK_SECONDS;
   s.ghosts = [];
+  s.groundLoot = [];
   for (const dorm of s.dorms) resetDormForLevel(dorm);
   for (const p of s.players) {
     p.alive = true;
     p.pickupsThisWave = 0;
     p.spectatingDormId = null;
-    respawnPlayer(s, p);
+    spawnPlayerInCorridor(s, p);
   }
-  spawnWave(s);
-  pushLog(s, "双人守夜开始！四名 AI 伙伴已入住各自宿舍");
+  pushLog(s, `守夜开始！${DORM_PICK_SECONDS} 秒内走进想住的宿舍（四名 AI 伙伴也从走廊出发）`);
 }
 
 function resetMatch(s: MatchState): void {
@@ -1419,7 +1642,7 @@ function resetMatch(s: MatchState): void {
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
   const fresh = createMatch(s.roomId);
   Object.assign(s, fresh, keep, { players: humans });
-  s.log.unshift("宿舍已重置，请重新选择宿舍并准备后开始守夜");
+  s.log.unshift("宿舍已重置，请准备后开始守夜（开局 30 秒内走进想住的宿舍）");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1438,15 +1661,6 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
   if (a.type === "ready") {
     if (s.status !== "lobby") throw new Error("游戏已开始，无法切换准备");
     p.ready = !p.ready;
-    return;
-  }
-  if (a.type === "choose-dorm") {
-    if (s.status !== "lobby") throw new Error("开局后宿舍已锁定，不能换房");
-    const dorm = s.dorms.find((d) => d.id === a.dormId);
-    if (!dorm) throw new Error("宿舍不存在");
-    const occupied = s.players.filter((x) => x.dormId === dorm.id && x.id !== p.id).length;
-    if (occupied >= DORM_CAPACITY) throw new Error("该宿舍已满");
-    p.dormId = dorm.id;
     return;
   }
   if (a.type === "start") {
@@ -1473,39 +1687,41 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
 
   if (s.status !== "playing") throw new Error("当前不在游戏中");
   if (!p.alive) throw new Error("你已阵亡，只能观战");
-  const dorm = dormOfPlayer(s, p);
-  if (!dorm) throw new Error("尚未选择宿舍");
-  if (dorm.status !== "active") throw new Error("本宿舍已失守，只能观战");
   // 先把上一段移动按真实时间结算到当前时刻，再做距离/位置相关校验
   if (typeof p.x !== "number" || typeof p.y !== "number") respawnPlayer(s, p);
   integratePlayer(s, p, Date.now());
+  updateDormClaim(s, p);
+  // 移动不要求已入住宿舍：开局选房阶段所有角色都在走廊，走进宿舍后才算入住
+  if (a.type === "move") {
+    if (p.inBed) throw new Error("已上床，本关内不能再移动");
+    let dx = Number(a.dx);
+    let dy = Number(a.dy);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      dx = 0;
+      dy = 0;
+    }
+    // 服务端限幅：每轴 [-1,1]，总长 ≤1（斜向不超速），极小输入视为停止
+    dx = clamp(dx, -1, 1);
+    dy = clamp(dy, -1, 1);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) {
+      dx /= len;
+      dy /= len;
+    }
+    if (Math.hypot(dx, dy) < 0.05) {
+      dx = 0;
+      dy = 0;
+    }
+    p.moveDx = dx;
+    p.moveDy = dy;
+    p.moveAt = Date.now();
+    return;
+  }
+  const dorm = dormOfPlayer(s, p);
+  if (!dorm) throw new Error("尚未进入宿舍");
+  if (dorm.status !== "active") throw new Error("本宿舍已失守，只能观战");
 
   switch (a.type) {
-    case "move": {
-      if (p.inBed) throw new Error("已上床，本关内不能再移动");
-      let dx = Number(a.dx);
-      let dy = Number(a.dy);
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        dx = 0;
-        dy = 0;
-      }
-      // 服务端限幅：每轴 [-1,1]，总长 ≤1（斜向不超速），极小输入视为停止
-      dx = clamp(dx, -1, 1);
-      dy = clamp(dy, -1, 1);
-      const len = Math.hypot(dx, dy);
-      if (len > 1) {
-        dx /= len;
-        dy /= len;
-      }
-      if (Math.hypot(dx, dy) < 0.05) {
-        dx = 0;
-        dy = 0;
-      }
-      p.moveDx = dx;
-      p.moveDy = dy;
-      p.moveAt = Date.now();
-      break;
-    }
     case "bed": {
       if (p.inBed) throw new Error("你已经在床上了");
       const px = p.x as number;

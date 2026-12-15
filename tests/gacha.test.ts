@@ -1,18 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createMatch, drawLoot, nextRand, setSeed, tick } from "../worker/game";
+import { applyAction, createMatch, drawLoot, finishDormPick, nextRand, respawnPlayer, setSeed, tick } from "../worker/game";
 import { boxInfo, dupeCoins, LOOT_POOL } from "../src/game/catalog";
 import type { BoxKind, DormState, MatchState, Rarity } from "../src/game/types";
 
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 
+/** 开局并跳过 30 秒选房：两名真人同住 dorm-1 */
 function playing(seed = 20261215): MatchState {
   const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
-    { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-1" },
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
   ];
   setSeed(s, seed);
   applyAction(s, "a", { type: "start" });
+  for (const p of s.players.filter((x) => !x.isAI)) {
+    p.dormId = "dorm-1";
+    respawnPlayer(s, p);
+  }
+  finishDormPick(s);
   return s;
 }
 

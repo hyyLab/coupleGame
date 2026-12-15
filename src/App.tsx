@@ -40,6 +40,17 @@ const QUALITY_ORDER = ["common", "rare", "epic", "legendary"] as const;
 
 const pathHex = (p: GhostPath) => `#${pathColor[p].toString(16).padStart(6, "0")}`;
 
+/** 地图选中目标：空/已有建筑位、自己宿舍的房门或双人床 */
+type Selection = { kind: "slot"; x: number; y: number } | { kind: "door" } | { kind: "bed" };
+
+function isNarrowViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 760px)").matches
+  );
+}
+
 function difficultyLabel(wave: number): string {
   if (wave <= 2) return "轻松";
   if (wave <= 5) return "紧张";
@@ -76,16 +87,23 @@ export default function App() {
   const [name, setName] = useState("玩家");
   const [busy, setBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState("");
-  const [selectedSlot, setSelectedSlot] = useState<{ x: number; y: number } | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
   const [spectateDormId, setSpectateDormId] = useState<string | null>(null);
   const [modal, setModal] = useState<null | "shop" | "bag" | "book">(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [drop, setDrop] = useState<{ seq: number; drops: Loot[] } | null>(null);
   const [isTouch, setIsTouch] = useState(false);
+  const [narrow, setNarrow] = useState(isNarrowViewport);
+  const [folded, setFolded] = useState<Record<"threat" | "overview" | "logs", boolean>>(() => {
+    const n = isNarrowViewport();
+    return { threat: n, overview: n, logs: n };
+  });
 
   const pushToast = (text: string) => {
     const id = ++toastSeq.current;
-    setToasts((list) => [...list.slice(-3), { id, text }]);
+    // 窄屏最多同时叠 2 条提示，避免遮挡下方操作区
+    const max = isNarrowViewport() ? 2 : 4;
+    setToasts((list) => [...list.slice(-(max - 1)), { id, text }]);
     setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3600);
   };
 
@@ -97,7 +115,12 @@ export default function App() {
   };
   const [renderScale, setRenderScale] = useState(() => readScale(null));
   useEffect(() => {
-    const onResize = () => setRenderScale(readScale(mountRef.current));
+    const onResize = () => {
+      setRenderScale(readScale(mountRef.current));
+      const n = isNarrowViewport();
+      setNarrow(n);
+      if (!n) setFolded({ threat: false, overview: false, logs: false });
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -149,10 +172,14 @@ export default function App() {
   const me = humans.find((p) => p.token === myToken) ?? humans[0];
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
+  const inPickPhase = Boolean(s && s.status === "playing" && (s.pickLeft ?? 0) > 0);
   const canAct = Boolean(s && s.status === "playing" && alive && myDorm?.status === "active");
   /** 是否已上床：上床后本关内不可自由移动（仍可建造/升级/使用道具），过关后恢复 */
   const myInBed = Boolean(me?.inBed);
-  const canMove = canAct && !myInBed;
+  /** 可移动：存活且未上床；开局选房阶段（走廊、未入住）也可自由移动 */
+  const canMove = Boolean(
+    s && s.status === "playing" && alive && !myInBed && (!myDorm || myDorm.status === "active"),
+  );
   canMoveRef.current = canMove;
   /** 是否已走到自己宿舍的床边（与床格中心距离 ≤ BED_REACH） */
   const nearBed = Boolean(
@@ -166,8 +193,9 @@ export default function App() {
   );
   let viewDormId = "";
   if (s) {
-    if (s.status === "playing" && alive && myDorm) {
-      viewDormId = myDorm.id;
+    if (s.status === "playing" && alive) {
+      // 存活时视角跟随自己：尚未入住宿舍时处于走廊（无宿舍视角高亮）
+      viewDormId = myDorm?.id ?? "";
     } else {
       const chosen = spectateDormId ? s.dorms.find((d) => d.id === spectateDormId) : undefined;
       if (chosen) viewDormId = chosen.id;
@@ -175,15 +203,15 @@ export default function App() {
       else viewDormId = (s.dorms.find((d) => d.status === "active") ?? myDorm ?? s.dorms[0]).id;
     }
   }
-  const viewDorm: DormState | undefined = s ? (s.dorms.find((d) => d.id === viewDormId) ?? s.dorms[0]) : undefined;
+  const viewDorm: DormState | undefined = s && viewDormId ? (s.dorms.find((d) => d.id === viewDormId) ?? undefined) : undefined;
 
   // 状态同步到场景；新日志转提示；新掉落转开盒动画
   useEffect(() => {
     if (!s) return;
     const scene = sceneRef.current;
-    if (scene && viewDormId) {
+    if (scene) {
       scene.selfId = me?.id;
-      scene.setState(s, viewDormId, selectedSlot);
+      scene.setState(s, viewDormId, selection);
     }
     const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
     fresh.forEach((l) => seenLogs.current.add(l));
@@ -195,12 +223,22 @@ export default function App() {
       setTimeout(() => setDrop((cur) => (cur?.seq === seq ? null : cur)), 2600);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, viewDormId, selectedSlot, renderScale]);
+  }, [s, viewDormId, selection, renderScale]);
 
-  // 切换视角时清空选址
+  // 切换视角时清空选中目标
   useEffect(() => {
-    setSelectedSlot(null);
+    setSelection(null);
   }, [viewDormId]);
+
+  // 点选房门 / 双人床 / 建筑位后，把上下文操作面板滚入可视区域（避免面板落在首屏下方看不到）
+  const contextRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selection) return;
+    const el = contextRef.current;
+    if (!el) return;
+    const id = requestAnimationFrame(() => el.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(id);
+  }, [selection]);
 
   useEffect(() => () => clientRef.current?.close(), []);
 
@@ -213,10 +251,19 @@ export default function App() {
   };
   sendMoveRef.current = sendMove;
 
-  // 触屏设备检测（粗指针或无悬停且支持多点触控）：只在触屏设备显示虚拟摇杆
+  // 触屏设备检测（粗指针 / 无悬停 / 支持多点触控 / 支持触摸事件）：只在触屏设备显示虚拟摇杆；
+  // 首次触摸后也会强制启用，避免个别浏览器媒体查询不准确导致摇杆不出现
   useEffect(() => {
     const mq = (q: string) => typeof window.matchMedia === "function" && window.matchMedia(q).matches;
-    setIsTouch(mq("(pointer: coarse)") || (mq("(hover: none)") && navigator.maxTouchPoints > 0));
+    const touchCapable =
+      mq("(pointer: coarse)") ||
+      mq("(hover: none)") ||
+      (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0) ||
+      "ontouchstart" in window;
+    setIsTouch(touchCapable);
+    const enable = () => setIsTouch(true);
+    window.addEventListener("touchstart", enable, { passive: true, once: true });
+    return () => window.removeEventListener("touchstart", enable);
   }, []);
 
   // 键盘移动：WASD / 方向键；输入框、弹窗打开或不可移动时不响应，窗口失焦自动停下
@@ -340,42 +387,26 @@ export default function App() {
     seenLogs.current = new Set();
     lastDropSeq.current = 0;
     setModal(null);
-    setSelectedSlot(null);
+    setSelection(null);
     setSpectateDormId(null);
   }
 
-  /* ---------------- 地图点击：选建筑位 / 拾取地面奖励 / 切换观战 ---------------- */
+  /* ---------------- 地图点击：拾取走廊奖励 / 选中房门·床·建筑位 / 切换观战 ---------------- */
   function handleCellClick(x: number, y: number) {
     if (!s || s.status !== "playing") return;
     const layout = dormAtCell(x, y);
     if (!alive) {
       // 阵亡后点击任意宿舍切换观战视角
-      if (layout) {
-        setSpectateDormId(layout.id);
-        act({ type: "spectate", dormId: layout.id });
-      }
+      if (layout) switchSpectate(layout.id);
       return;
     }
-    if (!myDorm || !layout || layout.id !== myDorm.id) {
-      if (layout && myDorm && layout.id !== myDorm.id) pushToast("只能操作自己宿舍的建筑与奖励");
-      return;
-    }
-    // 0) 点击自己宿舍的床：需先走到床边；上床后本关内不可再自由移动
-    if (layout.bed.some((b) => b.x === x && b.y === y)) {
-      if (myInBed) {
-        pushToast("你已经在床上了（本关内不可自由移动，仍可建造/升级/使用道具）");
-        return;
-      }
-      if (!nearBed) {
-        pushToast("请先走到床边再上床（WASD / 方向键 / 摇杆移动）");
-        return;
-      }
-      act({ type: "bed" });
-      return;
-    }
-    // 1) 点击地面奖励：先走到奖励旁再拾取（服务端校验距离、额度与归属）
-    const loot = myDorm.groundLoot.find((l) => l.x === x && l.y === y && !l.claimedBy);
+    // 0) 走廊公共奖励：走到奖励旁后点击拾取（奖励计入自己所在宿舍）
+    const loot = (s.groundLoot ?? []).find((l) => l.x === x && l.y === y && !l.claimedBy);
     if (loot) {
+      if (!myDorm) {
+        pushToast("请先走进一间宿舍入住，再拾取奖励");
+        return;
+      }
       if (myInBed) {
         pushToast("已上床，本关内无法移动拾取，请在上床前拾取");
         return;
@@ -395,12 +426,37 @@ export default function App() {
       act({ type: "pickup-loot", lootId: loot.id });
       return;
     }
-    // 2) 点击建筑位：选中/取消选中
-    if (layout.slots.some((sl) => sl.x === x && sl.y === y)) {
-      setSelectedSlot((prev) => (prev && prev.x === x && prev.y === y ? null : { x, y }));
+    if (!layout) {
+      setSelection(null);
       return;
     }
-    setSelectedSlot(null);
+    if (!myDorm) {
+      if (inPickPhase) pushToast("走进任意一间宿舍即可入住（30 秒内可换房）");
+      else pushToast("你尚未入住宿舍，请走进你的宿舍");
+      return;
+    }
+    if (layout.id !== myDorm.id) {
+      pushToast("只能操作自己宿舍的建筑与设施");
+      return;
+    }
+    // 1) 点击自己宿舍的房门：选中后显示升级房门
+    if (layout.door.x === x && layout.door.y === y) {
+      setSelection((prev) => (prev?.kind === "door" ? null : { kind: "door" }));
+      return;
+    }
+    // 2) 点击自己宿舍的双人床：选中后显示升级床铺 / 上床休息
+    if (layout.bed.some((b) => b.x === x && b.y === y)) {
+      setSelection((prev) => (prev?.kind === "bed" ? null : { kind: "bed" }));
+      return;
+    }
+    // 3) 点击建筑位：选中/取消选中
+    if (layout.slots.some((sl) => sl.x === x && sl.y === y)) {
+      setSelection((prev) =>
+        prev && prev.kind === "slot" && prev.x === x && prev.y === y ? null : { kind: "slot", x, y },
+      );
+      return;
+    }
+    setSelection(null);
   }
   clickRef.current = handleCellClick;
 
@@ -447,9 +503,9 @@ export default function App() {
             <ol>
               <li>一人点击「创建双人房间」，把生成的 5 位房间号发给队友。</li>
               <li>另一人输入房间号，点击「加入房间」。看到两位真人都在线才算会合成功。</li>
-              <li>双方各自选择想住的宿舍（可选同一间），准备后由一人点击「开始守夜」。</li>
+              <li>双方准备后由一人点击「开始守夜」：所有角色从走廊出生，30 秒内走进想住的宿舍即可入住。</li>
             </ol>
-            <small>六间宿舍每间最多住 2 人；四名 AI 伙伴会在开局时自动入住其余空位，不会占满所有可选宿舍。</small>
+            <small>大厅不再选宿舍；六间宿舍每间最多住 2 人，四名 AI 伙伴也会从走廊出发各自找宿舍入住。</small>
           </div>
         </section>
         <footer>双人躺平：猛鬼进化 · 六宿舍守夜 · 服务端权威结算 · 不含任何付费抽奖</footer>
@@ -457,13 +513,11 @@ export default function App() {
     );
   }
 
+  const selectionSlot = selection?.kind === "slot" ? selection : null;
   const selectedBuilding =
-    selectedSlot && myDorm
-      ? myDorm.buildings.find((b) => b.x === selectedSlot.x && b.y === selectedSlot.y)
+    selectionSlot && myDorm
+      ? myDorm.buildings.find((b) => b.x === selectionSlot.x && b.y === selectionSlot.y)
       : undefined;
-  const selectedIsOwnSlot = Boolean(
-    selectedSlot && myDorm && DORM_LAYOUTS.some((l) => l.id === myDorm.id && l.slots.some((sl) => sl.x === selectedSlot.x && sl.y === selectedSlot.y)),
-  );
   const pityEpicLeft = Math.max(0, 10 - s.pity.epic);
   const pityLegendaryLeft = Math.max(0, 30 - s.pity.legendary);
   const readyCount = humans.filter((p) => p.ready).length;
@@ -472,29 +526,25 @@ export default function App() {
   const boxRes = myDorm ?? { coins: 0, tech: 0, teamEnergy: 0, abyssShards: 0 };
   const ghostCount = s.ghosts.length;
   const myQuota = pickupLimit(s.wave);
+  const corridorLoot = s.groundLoot ?? [];
+  const unclaimedLoot = corridorLoot.filter((l) => !l.claimedBy);
 
   const buildAt = (kind: BuildingKind) => {
-    if (!selectedSlot || !myDorm) return;
-    act({ type: "build", kind, x: selectedSlot.x, y: selectedSlot.y });
-    setSelectedSlot(null);
+    if (!selectionSlot || !myDorm) return;
+    act({ type: "build", kind, x: selectionSlot.x, y: selectionSlot.y });
+    setSelection(null);
   };
   const openBox = (box: BoxKind) => act({ type: "open-box", box });
   const switchSpectate = (dormId: string) => {
     setSpectateDormId(dormId);
     act({ type: "spectate", dormId });
   };
+  const toggleFold = (key: "threat" | "overview" | "logs", open: boolean) => {
+    setFolded((prev) => ({ ...prev, [key]: !open }));
+  };
 
-  const buildHint = !myDorm
-    ? "尚未选择宿舍"
-    : !canAct
-      ? alive
-        ? "等待开局后即可建造"
-        : "你已阵亡，无法操作；可点击其他宿舍切换观战视角。"
-      : selectedSlot && selectedBuilding
-        ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} · Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp}；可升级或拆除`
-        : selectedSlot && selectedIsOwnSlot
-          ? `已选中空位 (${selectedSlot.x},${selectedSlot.y})，点击下方建筑按钮在此建造`
-          : "先点击地图上自己宿舍的空心圆选择空位，再点击下方建筑按钮建造";
+  const doorUpgradeBlocked = !myDorm || myDorm.doorHp <= 0 || myDorm.coins < doorUpgradeCost(myDorm.doorLevel);
+  const bedUpgradeBlocked = !myDorm || myDorm.coins < bedUpgradeCost(myDorm.bedLevel);
 
   return (
     <main className="shell match-shell">
@@ -504,39 +554,15 @@ export default function App() {
         <section className="panel lobby-panel lobby-screen">
           <div className="game-title lobby-title">
             <div>
-              <h2>选择宿舍 · 房间 #{s.roomId}</h2>
-              <span>六间宿舍每间最多 2 人；两名真人可以选择同一间。AI 伙伴将在开局时自动入住空位。</span>
+              <h2>准备守夜 · 房间 #{s.roomId}</h2>
+              <span>大厅不再选宿舍：开局后所有角色（含 AI）都出生在走廊，30 秒内走进想住的宿舍即可入住；倒计时结束未入住会自动分配。</span>
             </div>
             <span className="tag lobby">等待开局</span>
-          </div>
-          <div className="dorm-grid">
-            {s.dorms.map((d) => {
-              const occupants = s.players.filter((p) => p.dormId === d.id);
-              const mine = me?.dormId === d.id;
-              const full = occupants.length >= 2 && !mine;
-              return (
-                <div key={d.id} className={`dorm-card ${mine ? "mine" : ""}`}>
-                  <div className="dorm-head">
-                    <b>{d.name}</b>
-                    {mine && <span className="tag playing">我的宿舍</span>}
-                  </div>
-                  <small>{occupants.length === 0 ? "空置" : occupants.map((p) => p.name).join("、")}</small>
-                  <button
-                    className={mine ? "" : "secondary"}
-                    disabled={mine || full}
-                    onClick={() => act({ type: "choose-dorm", dormId: d.id })}
-                  >
-                    {mine ? "已选择" : full ? "已满" : "选择此宿舍"}
-                  </button>
-                </div>
-              );
-            })}
           </div>
           <div className="players">
             {s.players.map((p) => (
               <span key={p.id} className={p.connected ? "p-on" : "p-off"}>
-                ● {p.name} · {p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"} ·{" "}
-                {s.dorms.find((d) => d.id === p.dormId)?.name ?? "未选宿舍"}
+                ● {p.name} · {p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"}
               </span>
             ))}
           </div>
@@ -562,10 +588,10 @@ export default function App() {
             <b>六宿舍守夜怎么玩？</b>
             <ol>
               <li>六间宿舍各自拥有独立的金币、科技、房门、床铺与建筑；同宿舍的两个人共享全部资源。</li>
-              <li>大厅里可以自由选择宿舍（每间最多 2 人），开局后宿舍锁定、不能换房。</li>
-              <li>每关会有多只猛鬼从上方走廊入侵并随机选择宿舍；它们会改变目标、拆墙、撞门、啃床，还会逐个击倒角色。</li>
-              <li>房门未破前猛鬼只能停在门口撞门，无法进入宿舍；房门被撞破后猛鬼会闯入啃咬床铺。房门与床铺都可以用金币升级。</li>
-              <li>开局后先点地图上的空心圆选择建筑位，再点下方建筑按钮建造；走到地面奖励旁再点击奖励标记拾取。</li>
+              <li>开局后所有角色都出生在走廊（房间外）：30 秒选房倒计时内走进想住的宿舍即可入住；倒计时结束宿舍锁定，未入住者自动分配。</li>
+              <li>地面奖励刷新在走廊公共区域，先到先得；走到奖励旁点击奖励标记拾取，奖励计入你所在宿舍。</li>
+              <li>每关猛鬼从上方走廊入侵并随机选择宿舍：房门未破前只能撞门，门破后闯入啃床；房门与床铺可以升级。</li>
+              <li>点击地图上的房门、双人床、空建筑位或已有建筑，下方才会显示对应的升级 / 建造 / 拆除操作。</li>
               <li>床铺被摧毁或宿舍全员阵亡，该宿舍失守；所有真人阵亡后整局结束并记录最高关卡。</li>
             </ol>
             <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色恢复状态，并发放击退奖励。</small>
@@ -577,7 +603,7 @@ export default function App() {
             <div>
               <small>当前视角</small>
               <b>
-                {viewDorm?.name}
+                {viewDorm?.name ?? (inPickPhase ? "走廊 · 选房中" : "走廊（未入住）")}
                 {myDorm && viewDorm?.id === myDorm.id ? " · 你的宿舍" : ""}
               </b>
             </div>
@@ -649,53 +675,213 @@ export default function App() {
             <div className="game-title">
               <div>
                 <h2>
-                  {viewDorm?.name} · 房间 #{s.roomId}
+                  {viewDorm ? `${viewDorm.name} · 房间 #${s.roomId}` : `走廊 · 房间 #${s.roomId}`}
                 </h2>
                 <span>
-                  同宿舍共享资源 · 建筑位 {viewDorm?.buildings.length ?? 0}/{MAX_BUILDINGS} · 本宿舍被{" "}
-                  {s.ghosts.filter((g) => g.targetDormId === viewDormId && g.hp > 0).length} 只猛鬼锁定
+                  {inPickPhase
+                    ? `30 秒选房倒计时：走进想住的宿舍即可入住${myDorm ? `（已入住 ${myDorm.name}，可继续换房）` : "（当前在走廊）"}`
+                    : myDorm
+                      ? `同宿舍共享资源 · 建筑位 ${myDorm.buildings.length}/${MAX_BUILDINGS} · 本宿舍被 ${s.ghosts.filter((g) => g.targetDormId === myDorm.id && g.hp > 0).length} 只猛鬼锁定`
+                      : "你尚未入住宿舍，请走进你的宿舍"}
                 </span>
               </div>
               <span className={`tag ${s.status}`}>
                 {s.status === "playing"
-                  ? s.interLeft > 0
-                    ? `下一关 ${s.interLeft}s`
-                    : !alive
-                      ? "观战中"
-                      : "守夜中"
+                  ? inPickPhase
+                    ? `选房 ${s.pickLeft}s`
+                    : s.interLeft > 0
+                      ? `下一关 ${s.interLeft}s`
+                      : !alive
+                        ? "观战中"
+                        : "守夜中"
                   : s.status === "ended"
                     ? "守夜结束"
                     : "等待开局"}
               </span>
             </div>
+            {inPickPhase && (
+              <div className="pick-banner" role="status">
+                <b>选房倒计时 {s.pickLeft} 秒</b>
+                <span>
+                  {myDorm
+                    ? `你已走进 ${myDorm.name}${isTouch ? "，拖动摇杆走出房门可重新选择" : "，用 WASD / 方向键走出房门可重新选择"}`
+                    : `${isTouch ? "拖动摇杆" : "用 WASD / 方向键"} 从走廊走进任意一间宿舍即可入住，超时自动分配`}
+                </span>
+              </div>
+            )}
             <div className="canvas" ref={mountRef} />
-            {s.status === "playing" && alive && myDorm && (
+            {s.status === "playing" && alive && (
               <div className={`move-bar ${myInBed ? "locked" : ""}`}>
                 {myInBed ? (
                   <span className="bed-lock">
-                    已上床 · 本关内不可自由移动，仍可用下方界面建造 / 升级 / 使用道具（过关后恢复自由移动）
+                    已上床 · 本关内不可自由移动，仍可点击房门 / 双人床 / 建筑位升级或建造、使用道具（过关后恢复自由移动）
                   </span>
                 ) : (
                   <>
                     {isTouch && <Joystick onMove={sendMove} />}
                     <div className="move-text">
                       <span className="move-hint">
-                        {isTouch
-                          ? "拖动左侧摇杆自由移动；走到床边后点右侧「上床休息」或直接点击床铺；走到奖励旁再点击奖励拾取"
-                          : "WASD / 方向键自由移动；走到床边后点右侧「上床休息」或直接点击床铺；走到奖励旁再点击奖励拾取"}
+                        {isTouch ? "拖动摇杆移动" : "WASD / 方向键移动"}
+                        {inPickPhase
+                          ? " · 走进想住的宿舍"
+                          : !myDorm
+                            ? " · 走进你的宿舍"
+                            : " · 走到床边可上床，靠近走廊奖励后点击拾取"}
                       </span>
+                      {myDorm && (
+                        <button
+                          className="bed-btn"
+                          disabled={!canAct || !nearBed}
+                          title={
+                            nearBed
+                              ? "上床后本关内不可自由移动，仍可建造/升级/使用道具"
+                              : "请先走到床边（床铺所在的两格）再上床"
+                          }
+                          onClick={() => act({ type: "bed" })}
+                        >
+                          {nearBed ? "上床休息（已到床边）" : "上床休息（请先走到床边）"}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {selection && canAct && myDorm && (
+              <div className="context-actions panel" role="region" aria-label="选中目标操作" ref={contextRef}>
+                {selection.kind === "door" && (
+                  <>
+                    <div className="context-head">
+                      <div>
+                        <b>房门 · Lv{myDorm.doorLevel}</b>
+                        <small>
+                          {myDorm.doorHp <= 0
+                            ? "房门已被撞破，本关无法升级；下一关重置后恢复"
+                            : `耐久 ${Math.ceil(myDorm.doorHp)}/${myDorm.doorMaxHp} · 升级后上限 +${DOOR_UPGRADE_HP} 并回满耐久`}
+                        </small>
+                      </div>
+                      <button className="secondary small" onClick={() => setSelection(null)}>
+                        关闭
+                      </button>
+                    </div>
+                    <div className="actions">
                       <button
-                        className="bed-btn"
-                        disabled={!canAct || !nearBed}
+                        disabled={doorUpgradeBlocked}
                         title={
-                          nearBed
-                            ? "上床后本关内不可自由移动，仍可建造/升级/使用道具"
-                            : "请先走到床边（床铺所在的两格）再上床"
+                          myDorm.doorHp <= 0
+                            ? "房门已被撞破，本关无法升级"
+                            : `升级房门：耐久上限 +${DOOR_UPGRADE_HP} 并回满耐久，需 ${doorUpgradeCost(myDorm.doorLevel)} 金币`
                         }
+                        onClick={() => act({ type: "upgrade-door" })}
+                      >
+                        {myDorm.doorHp <= 0
+                          ? `房门已破 · Lv${myDorm.doorLevel}`
+                          : `升级房门 Lv${myDorm.doorLevel} · ${doorUpgradeCost(myDorm.doorLevel)} 金币`}
+                      </button>
+                    </div>
+                  </>
+                )}
+                {selection.kind === "bed" && (
+                  <>
+                    <div className="context-head">
+                      <div>
+                        <b>双人床 · Lv{myDorm.bedLevel}</b>
+                        <small>
+                          耐久 {Math.ceil(myDorm.bedHp)}/{myDorm.bedMaxHp} · 升级 +150 床耐久（需 {bedUpgradeCost(myDorm.bedLevel)} 金币）
+                        </small>
+                      </div>
+                      <button className="secondary small" onClick={() => setSelection(null)}>
+                        关闭
+                      </button>
+                    </div>
+                    <div className="actions">
+                      <button
+                        disabled={bedUpgradeBlocked}
+                        title={`升级床铺：+150 床耐久，需 ${bedUpgradeCost(myDorm.bedLevel)} 金币`}
+                        onClick={() => act({ type: "upgrade-bed" })}
+                      >
+                        升级双人床 Lv{myDorm.bedLevel} · {bedUpgradeCost(myDorm.bedLevel)} 金币
+                      </button>
+                      <button
+                        className="secondary"
+                        disabled={!canAct || !nearBed || myInBed}
+                        title={nearBed ? "上床后本关内不可自由移动" : "请先走到床边（床铺所在的两格）再上床"}
                         onClick={() => act({ type: "bed" })}
                       >
                         {nearBed ? "上床休息（已到床边）" : "上床休息（请先走到床边）"}
                       </button>
+                    </div>
+                  </>
+                )}
+                {selection.kind === "slot" && (
+                  <>
+                    <div className="context-head">
+                      <div>
+                        <b>
+                          {selectedBuilding
+                            ? `${buildingInfo[selectedBuilding.kind].name} · Lv${selectedBuilding.level}`
+                            : `空建筑位 (${selection.x},${selection.y})`}
+                        </b>
+                        <small>
+                          {selectedBuilding
+                            ? `耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp} · 可升级或拆除返还一半造价`
+                            : `选择要建造的建筑（建筑位 ${myDorm.buildings.length}/${MAX_BUILDINGS}，金币 ${myDorm.coins}）`}
+                        </small>
+                      </div>
+                      <button className="secondary small" onClick={() => setSelection(null)}>
+                        关闭
+                      </button>
+                    </div>
+                    <div className="actions context-build">
+                      {!selectedBuilding &&
+                        (Object.keys(buildingInfo) as BuildingKind[]).map((k) => {
+                          const disabled =
+                            !canAct ||
+                            !myDorm ||
+                            myDorm.coins < buildingInfo[k].cost ||
+                            myDorm.buildings.length >= MAX_BUILDINGS;
+                          return (
+                            <button
+                              className={`secondary build-option build-option-${k}`}
+                              key={k}
+                              disabled={disabled}
+                              title={buildingInfo[k].desc}
+                              onClick={() => buildAt(k)}
+                            >
+                              {buildingInfo[k].name} · {buildingInfo[k].cost}
+                            </button>
+                          );
+                        })}
+                      {selectedBuilding && (
+                        <>
+                          <button
+                            className="upgrade-building"
+                            disabled={
+                              selectedBuilding.level >= MAX_BUILDING_LEVEL ||
+                              myDorm.coins < buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)
+                            }
+                            title={
+                              selectedBuilding.level >= MAX_BUILDING_LEVEL
+                                ? "该建筑已达到最高等级"
+                                : `升级后效果增强并恢复耐久，需要 ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`
+                            }
+                            onClick={() => act({ type: "upgrade-building", x: selectedBuilding.x, y: selectedBuilding.y })}
+                          >
+                            {selectedBuilding.level >= MAX_BUILDING_LEVEL
+                              ? `${buildingInfo[selectedBuilding.kind].name} 已满级`
+                              : `升级 Lv${selectedBuilding.level} → Lv${selectedBuilding.level + 1} · ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`}
+                          </button>
+                          <button
+                            className="danger"
+                            onClick={() => {
+                              act({ type: "sell", x: selectedBuilding.x, y: selectedBuilding.y });
+                              setSelection(null);
+                            }}
+                          >
+                            拆除（返还 {Math.floor(buildingInfo[selectedBuilding.kind].cost * 0.5)}）
+                          </button>
+                        </>
+                      )}
                     </div>
                   </>
                 )}
@@ -706,35 +892,24 @@ export default function App() {
                 第 {s.wave} 关 · 难度 <b>{difficultyLabel(s.wave)}</b>
               </span>
               <span>
-                猛鬼 <b>{ghostCount}</b> 只{s.interLeft > 0 ? `（下一关 ${s.interLeft}s 后来袭）` : ""}
+                猛鬼 <b>{ghostCount}</b> 只
+                {inPickPhase ? "（选房结束后来袭）" : s.interLeft > 0 ? `（下一关 ${s.interLeft}s 后来袭）` : ""}
               </span>
               <span>击退全部猛鬼：每间宿舍团队能量 +1、深渊碎片 +1，并重置局内资源</span>
             </div>
-            {canAct && selectedSlot && (
-              <div className="sel-bar">
-                <span>
-                  {selectedBuilding
-                    ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp} · 可在下方升级或拆除`
-                    : `已选中空位 (${selectedSlot.x},${selectedSlot.y}) · 请在下方「建造与升级」选择要建造的建筑`}
-                </span>
-                <button className="secondary small" onClick={() => setSelectedSlot(null)}>
-                  取消选择
-                </button>
-              </div>
-            )}
             <p className="map-hint">
               {alive
                 ? myInBed
-                  ? "你已上床：本关内不可自由移动，可继续点击空位建造/升级建筑、使用道具；过关后恢复自由移动。"
-                  : "WASD / 方向键（手机用操作栏摇杆）自由移动；走到奖励旁再点击奖励标记拾取；走到床边后点击床铺或「上床休息」按钮（上床后本关内不可自由移动）；点击自己宿舍（金色边框）的空心圆选择建筑位后建造，点击已有建筑可升级或拆除。"
+                  ? "你已上床：本关内不可自由移动，可继续点击房门 / 双人床 / 建筑位升级或建造、使用道具；过关后恢复自由移动。"
+                  : `${isTouch ? "拖动摇杆" : "WASD / 方向键"}移动${inPickPhase ? "，走进想住的宿舍" : ""}；靠近走廊奖励后点击奖励标记拾取；点击自己宿舍的房门、双人床、空建筑位或已有建筑，下方会显示对应操作。`
                 : "你已阵亡，点击地图上任意宿舍（或下方总览卡片）可切换观战视角。"}
             </p>
 
             <section className="ground-loot panel">
               <div className="game-title">
-                <h3>地面奖励 · {viewDorm?.name}</h3>
+                <h3>走廊公共奖励</h3>
                 <small>
-                  每人每关最多拾取 {myQuota} 件（每 3 关 +1），先到先得；先走到奖励旁再点击地图上的奖励标记拾取，AI 伙伴也会竞争。
+                  奖励刷新在房间外走廊，先到先得；走到奖励旁点击地图标记拾取，奖励计入你所在宿舍。每人每关最多 {myQuota} 件（每 3 关 +1），AI 伙伴也会竞争。
                 </small>
               </div>
               <div className="loot-legend">
@@ -743,15 +918,15 @@ export default function App() {
                     ◆ {lootQualityNames[q]}
                   </span>
                 ))}
-                <span>本宿舍剩余 {viewDorm?.groundLoot.filter((l) => !l.claimedBy).length ?? 0} 件</span>
-                {myDorm && viewDorm?.id === myDorm.id && (
+                <span>走廊剩余 {unclaimedLoot.length} 件</span>
+                {myDorm && (
                   <span className={canAct ? "quota" : "quota spent"}>
                     你的额度 {me?.pickupsThisWave ?? 0}/{myQuota}
                   </span>
                 )}
               </div>
               <div className="loot-list">
-                {viewDorm?.groundLoot.map((l) => {
+                {corridorLoot.map((l) => {
                   const claimer = l.claimedBy ? s.players.find((p) => p.id === l.claimedBy) : null;
                   return (
                     <span
@@ -765,18 +940,20 @@ export default function App() {
                     </span>
                   );
                 })}
-                {viewDorm && viewDorm.groundLoot.length === 0 && <small>本宿舍本关没有可拾取的地面奖励。</small>}
+                {corridorLoot.length === 0 && (
+                  <small>{inPickPhase ? "选房结束后走廊会刷新本关奖励。" : "本关走廊没有可拾取的地面奖励。"}</small>
+                )}
               </div>
             </section>
 
-            <div className="players">
+            <div className="players stage-players">
               {s.players.map((p) => {
                 const dorm = s.dorms.find((d) => d.id === p.dormId);
                 const cls = !p.alive ? "p-dead" : p.connected || p.isAI ? "p-on" : "p-off";
                 return (
                   <span key={p.id} className={cls}>
-                    ● {p.name} · {dorm ? dorm.name : "未选宿舍"} · {p.isAI ? "AI 伙伴" : p.connected ? "在线" : "掉线"} ·{" "}
-                    {p.alive ? (p.inBed ? "已上床" : p.ready ? "已准备" : "未准备") : "阵亡"}
+                    ● {p.name} · {dorm ? dorm.name : "走廊"} · {p.isAI ? "AI 伙伴" : p.connected ? "在线" : "掉线"} ·{" "}
+                    {p.alive ? (p.inBed ? "已上床" : "存活") : "阵亡"}
                   </span>
                 );
               })}
@@ -797,88 +974,9 @@ export default function App() {
         <>
           <aside className="side-column">
           <section className="columns action-columns">
-            <div className="panel build-panel">
-              <h2>建造与升级 · {myDorm ? myDorm.name : "未选宿舍"}</h2>
-              <p className="muted">{buildHint}</p>
-              <div className="actions">
-                <button
-                  disabled={!canAct || !myDorm || myDorm.doorHp <= 0 || myDorm.coins < doorUpgradeCost(myDorm.doorLevel)}
-                  title={
-                    myDorm && myDorm.doorHp <= 0
-                      ? "房门已被撞破，本关无法升级；下关重置后恢复"
-                      : myDorm
-                        ? `升级房门：耐久上限 +${DOOR_UPGRADE_HP} 并回满耐久，需 ${doorUpgradeCost(myDorm.doorLevel)} 金币；房门未破前猛鬼无法进入宿舍`
-                        : ""
-                  }
-                  onClick={() => act({ type: "upgrade-door" })}
-                >
-                  {myDorm && myDorm.doorHp <= 0
-                    ? `房门已破 · Lv${myDorm.doorLevel}`
-                    : `升级房门 Lv${myDorm?.doorLevel ?? 1} · ${doorUpgradeCost(myDorm?.doorLevel ?? 1)} 金币`}
-                </button>
-                <button
-                  disabled={!canAct || !myDorm || myDorm.coins < bedUpgradeCost(myDorm.bedLevel)}
-                  title={myDorm ? `升级床铺：+150 床耐久，需 ${bedUpgradeCost(myDorm.bedLevel)} 金币` : ""}
-                  onClick={() => act({ type: "upgrade-bed" })}
-                >
-                  升级双人床 Lv{myDorm?.bedLevel ?? 1} · {bedUpgradeCost(myDorm?.bedLevel ?? 1)} 金币
-                </button>
-                {(Object.keys(buildingInfo) as BuildingKind[]).map((k) => {
-                  const needSlot = !selectedSlot || Boolean(selectedBuilding);
-                  const disabled =
-                    !canAct ||
-                    needSlot ||
-                    !myDorm ||
-                    myDorm.coins < buildingInfo[k].cost ||
-                    myDorm.buildings.length >= MAX_BUILDINGS;
-                  return (
-                    <button
-                      className={`secondary build-option build-option-${k}`}
-                      key={k}
-                      disabled={disabled}
-                      title={needSlot ? "请先在地图上点击一个空建筑位" : buildingInfo[k].desc}
-                      onClick={() => buildAt(k)}
-                    >
-                      {buildingInfo[k].name} · {buildingInfo[k].cost}
-                    </button>
-                  );
-                })}
-                {selectedBuilding && canAct && myDorm && (
-                  <button
-                    className="upgrade-building"
-                    disabled={
-                      selectedBuilding.level >= MAX_BUILDING_LEVEL ||
-                      myDorm.coins < buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)
-                    }
-                    title={
-                      selectedBuilding.level >= MAX_BUILDING_LEVEL
-                        ? "该建筑已达到最高等级"
-                        : `升级后效果增强并恢复耐久，需要 ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`
-                    }
-                    onClick={() => act({ type: "upgrade-building", x: selectedBuilding.x, y: selectedBuilding.y })}
-                  >
-                    {selectedBuilding.level >= MAX_BUILDING_LEVEL
-                      ? `${buildingInfo[selectedBuilding.kind].name} 已满级`
-                      : `升级 Lv${selectedBuilding.level} → Lv${selectedBuilding.level + 1} · ${buildingUpgradeCost(selectedBuilding.kind, selectedBuilding.level)} 金币`}
-                  </button>
-                )}
-                {selectedBuilding && canAct && (
-                  <button
-                    className="danger"
-                    onClick={() => {
-                      act({ type: "sell", x: selectedBuilding.x, y: selectedBuilding.y });
-                      setSelectedSlot(null);
-                    }}
-                  >
-                    拆除（返还 {Math.floor(buildingInfo[selectedBuilding.kind].cost * 0.5)}）
-                  </button>
-                )}
-              </div>
-            </div>
-
             <div className="panel economy-panel">
               <div className="game-title">
-                <h2>梦境盲盒 · {myDorm ? myDorm.name : "未选宿舍"}</h2>
+                <h2>梦境盲盒 · {myDorm ? myDorm.name : "未入住宿舍"}</h2>
                 <div className="actions">
                   <button disabled={!canAct} onClick={() => setModal("shop")}>
                     开盒
@@ -914,51 +1012,64 @@ export default function App() {
             </div>
           </section>
 
-          <section className="panel ghost threat-panel">
-            <div className="game-title">
-              <h2>猛鬼情报（服务端 AI 控制）</h2>
+          <details
+            className="panel fold-panel ghost threat-panel"
+            open={!folded.threat}
+            onToggle={(e) => toggleFold("threat", (e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>
+              <span className="fold-title">猛鬼情报</span>
               <span className="tag">
-                {s.interLeft > 0 ? `下一关 ${s.interLeft} 秒后来袭` : `猛鬼 ${ghostCount} 只`}
+                {inPickPhase ? `选房 ${s.pickLeft}s` : s.interLeft > 0 ? `下一关 ${s.interLeft} 秒后来袭` : `猛鬼 ${ghostCount} 只`}
               </span>
+            </summary>
+            <div className="fold-body">
+              {s.ghosts.length === 0 ? (
+                <p>
+                  {s.status === "playing"
+                    ? inPickPhase
+                      ? `选房倒计时 ${s.pickLeft} 秒，结束后猛鬼来袭`
+                      : s.interLeft > 0
+                        ? `本关猛鬼已全部被击退，下一关 ${s.interLeft} 秒后来袭`
+                        : "等待猛鬼现身"
+                    : "对局已结束"}
+                </p>
+              ) : (
+                <div className="ghost-list">
+                  {s.ghosts.map((g) => (
+                    <div key={g.id} className="ghost-row">
+                      <b style={{ color: pathHex(g.path) }}>
+                        {pathNames[g.path]}猛鬼 · Lv{g.level}
+                      </b>
+                      <span>目标 {s.dorms.find((d) => d.id === g.targetDormId)?.name ?? "?"}</span>
+                      <span>
+                        生命 {Math.ceil(g.hp)}/{g.maxHp}
+                      </span>
+                      <span>攻击 {g.attack}</span>
+                      <span>怒气 {Math.round(g.rage)}%</span>
+                      <span>进化 {g.evolution}</span>
+                      {g.stun > 0 && <em>冻结 {g.stun}s</em>}
+                      {g.boost > 0 && <em>狂怒 {g.boost}s</em>}
+                      <span className="hpbar">
+                        <i style={{ width: `${Math.max(0, Math.min(100, (g.hp / g.maxHp) * 100))}%` }} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            {s.ghosts.length === 0 ? (
-              <p>
-                {s.status === "playing"
-                  ? s.interLeft > 0
-                    ? `本关猛鬼已全部被击退，下一关 ${s.interLeft} 秒后来袭`
-                    : "等待猛鬼现身"
-                  : "对局已结束"}
-              </p>
-            ) : (
-              <div className="ghost-list">
-                {s.ghosts.map((g) => (
-                  <div key={g.id} className="ghost-row">
-                    <b style={{ color: pathHex(g.path) }}>
-                      {pathNames[g.path]}猛鬼 · Lv{g.level}
-                    </b>
-                    <span>目标 {s.dorms.find((d) => d.id === g.targetDormId)?.name ?? "?"}</span>
-                    <span>
-                      生命 {Math.ceil(g.hp)}/{g.maxHp}
-                    </span>
-                    <span>攻击 {g.attack}</span>
-                    <span>怒气 {Math.round(g.rage)}%</span>
-                    <span>进化 {g.evolution}</span>
-                    {g.stun > 0 && <em>冻结 {g.stun}s</em>}
-                    {g.boost > 0 && <em>狂怒 {g.boost}s</em>}
-                    <span className="hpbar">
-                      <i style={{ width: `${Math.max(0, Math.min(100, (g.hp / g.maxHp) * 100))}%` }} />
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          </details>
 
-          <section className="panel dorm-overview">
-            <div className="game-title">
-              <h2>六宿舍总览</h2>
-              <small>金色边框为当前视角；阵亡后可点击任意宿舍切换观战</small>
-            </div>
+          <details
+            className="panel fold-panel dorm-overview"
+            open={!folded.overview}
+            onToggle={(e) => toggleFold("overview", (e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>
+              <span className="fold-title">六宿舍总览</span>
+              <span className="fold-sub">金色边框为当前视角</span>
+            </summary>
+            <div className="fold-body">
             <div className="dorm-grid">
               {s.dorms.map((d) => {
                 const occupants = s.players.filter((p) => p.dormId === d.id);
@@ -1033,19 +1144,26 @@ export default function App() {
                 );
               })}
             </div>
-          </section>
+            </div>
+          </details>
           </aside>
 
-          <section className="panel event-panel">
-            <div className="game-title">
-              <h2>守夜记录</h2>
+          <details
+            className="panel fold-panel event-panel"
+            open={!folded.logs}
+            onToggle={(e) => toggleFold("logs", (e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>
+              <span className="fold-title">守夜记录</span>
+            </summary>
+            <div className="fold-body">
+              <div className="logs">
+                {s.log.slice(0, 8).map((x, i) => (
+                  <p key={i}>{x}</p>
+                ))}
+              </div>
             </div>
-            <div className="logs">
-              {s.log.slice(0, 8).map((x, i) => (
-                <p key={i}>{x}</p>
-              ))}
-            </div>
-          </section>
+          </details>
         </>
       )}
 
@@ -1228,65 +1346,87 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
   );
 }
 
-/** 触屏虚拟摇杆：输出归一化方向 [-1,1]，拖动超过阈值才移动，松手/取消自动归零 */
+/**
+ * 触屏虚拟摇杆：输出归一化方向 [-1,1]，拖动超过阈值才移动，松手/取消自动归零。
+ * 使用原生 Pointer Events + 指针捕获（手指滑出摇杆范围仍可继续拖动），并阻止触摸滚动/缩放。
+ */
 function Joystick({ onMove }: { onMove: (dx: number, dy: number) => void }) {
   const baseRef = useRef<HTMLDivElement>(null);
-  const activeId = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const FULL = 44; // 达到满速的拖动半径（px）
-  const KNOB_MAX = 32; // 摇杆帽最大偏移（px），保证不超出底座
-  const DEAD = 0.18; // 死区
-
-  const update = (clientX: number, clientY: number) => {
-    const el = baseRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    let dx = (clientX - (r.left + r.width / 2)) / FULL;
-    let dy = (clientY - (r.top + r.height / 2)) / FULL;
-    const len = Math.hypot(dx, dy);
-    if (len > 1) {
-      dx /= len;
-      dy /= len;
-    }
-    setKnob({ x: dx * KNOB_MAX, y: dy * KNOB_MAX });
-    const mag = Math.hypot(dx, dy);
-    if (mag < DEAD) onMove(0, 0);
-    else onMove(dx, dy);
-  };
-  const end = (pointerId: number) => {
-    if (activeId.current !== pointerId) return;
-    activeId.current = null;
-    setKnob({ x: 0, y: 0 });
-    onMove(0, 0);
-  };
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
 
   useEffect(() => {
-    return () => onMove(0, 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const el = baseRef.current;
+    if (!el) return;
+    const FULL = 44; // 达到满速的拖动半径（px）
+    const KNOB_MAX = 32; // 摇杆帽最大偏移（px），保证不超出底座
+    const DEAD = 0.18; // 死区
+    let activeId: number | null = null;
+
+    const update = (clientX: number, clientY: number) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      let dx = (clientX - (r.left + r.width / 2)) / FULL;
+      let dy = (clientY - (r.top + r.height / 2)) / FULL;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        dx /= len;
+        dy /= len;
+      }
+      setKnob({ x: dx * KNOB_MAX, y: dy * KNOB_MAX });
+      const mag = Math.hypot(dx, dy);
+      if (mag < DEAD) onMoveRef.current(0, 0);
+      else onMoveRef.current(dx, dy);
+    };
+    const down = (e: PointerEvent) => {
+      if (activeId !== null) return;
+      activeId = e.pointerId;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* 某些浏览器不支持指针捕获 */
+      }
+      e.preventDefault();
+      update(e.clientX, e.clientY);
+    };
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      e.preventDefault();
+      update(e.clientX, e.clientY);
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      activeId = null;
+      setKnob({ x: 0, y: 0 });
+      onMoveRef.current(0, 0);
+    };
+    const block = (e: Event) => e.preventDefault();
+
+    el.addEventListener("pointerdown", down);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
+    el.addEventListener("touchstart", block, { passive: false });
+    el.addEventListener("touchmove", block, { passive: false });
+    el.addEventListener("contextmenu", block);
+    return () => {
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      el.removeEventListener("lostpointercapture", up);
+      el.removeEventListener("touchstart", block);
+      el.removeEventListener("touchmove", block);
+      el.removeEventListener("contextmenu", block);
+      onMoveRef.current(0, 0);
+    };
   }, []);
 
   return (
     <div className="joystick-wrap" aria-label="移动摇杆">
-      <div
-        ref={baseRef}
-        className="joystick"
-        onPointerDown={(e) => {
-          activeId.current = e.pointerId;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            /* 某些浏览器不支持捕获 */
-          }
-          e.preventDefault();
-          update(e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => {
-          if (activeId.current === e.pointerId) update(e.clientX, e.clientY);
-        }}
-        onPointerUp={(e) => end(e.pointerId)}
-        onPointerCancel={(e) => end(e.pointerId)}
-        onLostPointerCapture={(e) => end(e.pointerId)}
-      >
+      <div ref={baseRef} className="joystick" role="slider" aria-label="移动摇杆" aria-valuetext="拖动移动">
         <div className="joystick-knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
       </div>
     </div>

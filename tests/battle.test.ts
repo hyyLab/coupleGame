@@ -8,12 +8,15 @@ import {
   createMatch,
   evolveGhost,
   failDorm,
+  finishDormPick,
   pickupLoot,
+  respawnPlayer,
   setSeed,
   spawnWave,
   tick,
 } from "../worker/game";
 import {
+  DORM_PICK_SECONDS,
   DOOR_UPGRADE_HP,
   MAX_BUILDING_LEVEL,
   buildingInfo,
@@ -21,18 +24,29 @@ import {
   doorUpgradeCost,
   dormFreeCells,
   dormLayout,
+  isCorridorCell,
   pickupLimit,
 } from "../src/game/catalog";
 import type { DormState, GhostState, GroundLoot, Loot, MatchState, PlayerState } from "../src/game/types";
 
+/** 开局并跳过 30 秒选房阶段：两名真人分别入住指定宿舍，再结束选房刷新走廊奖励与猛鬼 */
 function makePlaying(seed = 1, dormA = "dorm-1", dormB = "dorm-1"): MatchState {
   const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true, dormId: dormA },
-    { id: "b", name: "B", ready: true, alive: true, dormId: dormB },
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
   ];
   setSeed(s, seed);
   applyAction(s, "a", { type: "start" });
+  for (const [id, dormId] of [
+    ["a", dormA],
+    ["b", dormB],
+  ] as const) {
+    const p = s.players.find((x) => x.id === id)!;
+    p.dormId = dormId;
+    respawnPlayer(s, p);
+  }
+  finishDormPick(s);
   return s;
 }
 
@@ -88,8 +102,8 @@ function item(baseId: string): Loot {
   };
 }
 
-function lootOf(s: MatchState, dormId: string, index = 0): GroundLoot {
-  return dorm(s, dormId).groundLoot[index];
+function lootOf(s: MatchState, index = 0): GroundLoot {
+  return s.groundLoot[index];
 }
 
 /** 把玩家放到奖励所在格中心（模拟玩家已走到奖励旁，满足真实位置拾取校验） */
@@ -528,42 +542,72 @@ describe("波次、宿舍失守与对局结束", () => {
   });
 });
 
-describe("地面奖励（六宿舍）", () => {
-  it("奖励落在所属宿舍的合法空地板上，不在床铺、建筑位、门或走廊上", () => {
+describe("走廊公共奖励（房间外）", () => {
+  it("奖励刷新在走廊公共区域（房间外），坐标合法且 ID 唯一", () => {
     const s = makePlaying(7);
-    const all: GroundLoot[] = [];
-    for (const d of s.dorms) {
-      for (const loot of d.groundLoot) {
-        expect(loot.dormId).toBe(d.id);
-        const free = dormFreeCells(d.id).some((c) => c.x === loot.x && c.y === loot.y);
-        expect(free).toBe(true);
-        all.push(loot);
-      }
+    expect(s.groundLoot.length).toBeGreaterThan(0);
+    expect(s.groundLoot.length).toBe(4 + activeDorms(s).length * 2);
+    for (const loot of s.groundLoot) {
+      // 在走廊（房间外），不在任何宿舍内部/门/床上
+      expect(isCorridorCell(loot.x, loot.y)).toBe(true);
+      expect(loot.y).toBeGreaterThanOrEqual(2);
+      expect(loot.y).toBeLessThanOrEqual(15);
+      expect(loot.x).toBeGreaterThanOrEqual(9);
+      expect(loot.x).toBeLessThanOrEqual(14);
+      expect("dormId" in loot).toBe(false);
+      expect(loot.claimedBy).toBeNull();
     }
-    expect(all.length).toBeGreaterThan(0);
-    const ids = new Set(all.map((l) => l.id));
-    expect(ids.size).toBe(all.length);
+    const ids = new Set(s.groundLoot.map((l) => l.id));
+    expect(ids.size).toBe(s.groundLoot.length);
+    // 坐标互不重叠
+    const cells = new Set(s.groundLoot.map((l) => `${l.x},${l.y}`));
+    expect(cells.size).toBe(s.groundLoot.length);
+    // 旧版宿舍上的 groundLoot 字段已移除
+    for (const d of s.dorms) expect((d as unknown as Record<string, unknown>).groundLoot).toBeUndefined();
   });
 
   it("先到先得：重复领取与他人领取同一奖励均被拒绝", () => {
     const s = makePlaying(7);
-    const loot = lootOf(s, "dorm-1", 0);
+    const loot = lootOf(s, 0);
     const before = { coins: dorm(s).coins, tech: dorm(s).tech, door: dorm(s).doorHp };
     standAt(s.players.find((p) => p.id === "a")!, loot);
     applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
-    expect(lootOf(s, "dorm-1", 0).claimedBy).toBe("a");
+    expect(lootOf(s, 0).claimedBy).toBe("a");
     if (loot.kind === "coins") expect(dorm(s).coins).toBe(before.coins + loot.amount);
     else if (loot.kind === "tech") expect(dorm(s).tech).toBe(before.tech + loot.amount);
-    else expect(dorm(s).doorHp).toBe(Math.min(dorm(s).doorMaxHp, before.door + loot.amount));
+    else if (loot.kind === "repair") expect(dorm(s).doorHp).toBe(Math.min(dorm(s).doorMaxHp, before.door + loot.amount));
     expect(() => applyAction(s, "b", { type: "pickup-loot", lootId: loot.id })).toThrow("奖励已被其他玩家拾取");
   });
 
-  it("只能拾取本宿舍的地面奖励，伪造 ID 被拒绝", () => {
+  it("走廊奖励所有已入住玩家都能拾取（计入自己宿舍），伪造 ID 被拒绝", () => {
     const s = makePlaying(7, "dorm-1", "dorm-2");
-    // dorm-2 有真人 B 与 AI，奖励必然存在
-    const otherLoot = lootOf(s, "dorm-2", 0);
-    expect(otherLoot).toBeTruthy();
-    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: otherLoot.id })).toThrow("只能拾取本宿舍");
+    const loot = lootOf(s, 0);
+    expect(loot).toBeTruthy();
+    const pa = s.players.find((p) => p.id === "a")!;
+    const d1 = dorm(s, "dorm-1");
+    const d2 = dorm(s, "dorm-2");
+    const before = {
+      coins1: d1.coins,
+      tech1: d1.tech,
+      door1: d1.doorHp,
+      coins2: d2.coins,
+      tech2: d2.tech,
+      door2: d2.doorHp,
+    };
+    // A 属于 dorm-1，走到走廊奖励旁拾取 → 奖励计入 dorm-1，dorm-2 不受影响
+    standAt(pa, loot);
+    applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
+    expect(loot.claimedBy).toBe("a");
+    if (loot.kind === "coins") expect(d1.coins).toBe(before.coins1 + loot.amount);
+    else if (loot.kind === "tech") expect(d1.tech).toBe(before.tech1 + loot.amount);
+    else if (loot.kind === "repair") expect(d1.doorHp).toBe(Math.min(d1.doorMaxHp, before.door1 + loot.amount));
+    else if (loot.kind === "tower") expect(d1.buildings).toHaveLength(1);
+    else expect(d1.inventory).toHaveLength(1);
+    expect(d2.coins).toBe(before.coins2);
+    expect(d2.tech).toBe(before.tech2);
+    expect(d2.doorHp).toBe(before.door2);
+    expect(d2.buildings).toHaveLength(0);
+    expect(d2.inventory).toHaveLength(0);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: "loot-fake-999" })).toThrow("地面奖励不存在");
   });
 
@@ -574,8 +618,8 @@ describe("地面奖励（六宿舍）", () => {
     expect(pickupLimit(7)).toBe(3);
 
     const s = makePlaying(7);
-    const first = lootOf(s, "dorm-1", 0);
-    const second = lootOf(s, "dorm-1", 1);
+    const first = lootOf(s, 0);
+    const second = lootOf(s, 1);
     const pa = s.players.find((p) => p.id === "a")!;
     const pb = s.players.find((p) => p.id === "b")!;
     standAt(pa, first);
@@ -592,14 +636,14 @@ describe("地面奖励（六宿舍）", () => {
     const s = makePlaying(7);
     s.wave = 4;
     spawnWave(s);
-    const first = lootOf(s, "dorm-1", 0);
-    const second = lootOf(s, "dorm-1", 1);
+    const first = lootOf(s, 0);
+    const second = lootOf(s, 1);
     const pa = s.players.find((p) => p.id === "a")!;
     standAt(pa, first);
     applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
     standAt(pa, second);
     applyAction(s, "a", { type: "pickup-loot", lootId: second.id });
-    expect(dorm(s).groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
+    expect(s.groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
   });
 
   it("阵亡玩家不能建造、升级、领取奖励或使用道具", () => {
@@ -608,25 +652,22 @@ describe("地面奖励（六宿舍）", () => {
     const sl = slot("dorm-1", 0);
     expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y })).toThrow("你已阵亡");
     expect(() => applyAction(s, "a", { type: "upgrade-bed" })).toThrow("你已阵亡");
-    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: lootOf(s, "dorm-1", 0).id })).toThrow("你已阵亡");
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: lootOf(s, 0).id })).toThrow("你已阵亡");
     dorm(s).inventory.push(item("repair-kit"));
     expect(() => applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id })).toThrow("你已阵亡");
   });
 
-  it("AI 会拾取本宿舍地面奖励且受额度限制，不会重复领取", () => {
+  it("AI 会拾取走廊公共奖励且受额度限制，不会重复领取", () => {
     const s = makePlaying(7);
-    // dorm-2 是 AI 宿舍（真人都在 dorm-1）
-    const aiDorm = s.players.find((p) => p.isAI && p.dormId === "dorm-2") ? "dorm-2" : s.players.find((p) => p.isAI)!.dormId!;
-    const ai = s.players.find((p) => p.isAI && p.dormId === aiDorm)!;
-    const d = dorm(s, aiDorm);
+    const ai = s.players.find((p) => p.isAI)!;
     // 推进 4 秒触发 AI 拾取
     for (let i = 0; i < 4; i++) tick(s);
-    const claimed = d.groundLoot.filter((l) => l.claimedBy === ai.id);
+    const claimed = s.groundLoot.filter((l) => l.claimedBy === ai.id);
     expect(claimed.length).toBe(pickupLimit(s.wave));
     expect(ai.pickupsThisWave).toBe(pickupLimit(s.wave));
     // 再推进 4 秒，额度已用完，不会继续领取
     for (let i = 0; i < 4; i++) tick(s);
-    expect(d.groundLoot.filter((l) => l.claimedBy === ai.id).length).toBe(pickupLimit(s.wave));
+    expect(s.groundLoot.filter((l) => l.claimedBy === ai.id).length).toBe(pickupLimit(s.wave));
   });
 });
 
@@ -660,29 +701,44 @@ describe("六宿舍隔离与共享", () => {
     expect(dorm(s, "dorm-1").coins).toBe(300 - buildingInfo.turret.cost);
   });
 
-  it("宿舍选择：两名真人可选同一间，第三人超过容量被拒绝", () => {
+  it("选房阶段：走进宿舍内部即入住，选房结束后归属锁定不能再换房", () => {
     const s = createMatch("ROOM3");
     s.players = [
-      { id: "a", name: "A", ready: false, alive: true, dormId: null },
-      { id: "b", name: "B", ready: false, alive: true, dormId: null },
-      { id: "c", name: "C", ready: false, alive: true, dormId: null },
+      { id: "a", name: "A", ready: true, alive: true, dormId: null },
+      { id: "b", name: "B", ready: true, alive: true, dormId: null },
     ];
-    applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-4" });
-    applyAction(s, "b", { type: "choose-dorm", dormId: "dorm-4" });
-    expect(s.players.find((p) => p.id === "a")!.dormId).toBe("dorm-4");
-    expect(s.players.find((p) => p.id === "b")!.dormId).toBe("dorm-4");
-    expect(() => applyAction(s, "c", { type: "choose-dorm", dormId: "dorm-4" })).toThrow("该宿舍已满");
-    // 未满的宿舍可以选
-    applyAction(s, "c", { type: "choose-dorm", dormId: "dorm-5" });
-    expect(s.players.find((p) => p.id === "c")!.dormId).toBe("dorm-5");
+    setSeed(s, 1);
+    applyAction(s, "a", { type: "start" });
+    expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
+    expect(s.players.every((p) => p.dormId === null)).toBe(true);
+    const pa = s.players.find((p) => p.id === "a")!;
+    const pb = s.players.find((p) => p.id === "b")!;
+    const l4 = dormLayout("dorm-4");
+    // A 走进 dorm-4 内部 → 入住
+    pa.x = l4.ox + 0.5;
+    pa.y = l4.oy + 0.5;
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(pa.dormId).toBe("dorm-4");
+    // B 走进同一间（选房阶段可自由进入任意宿舍）
+    pb.x = l4.ox + 1.5;
+    pb.y = l4.oy + 0.5;
+    applyAction(s, "b", { type: "move", dx: 0, dy: 0 });
+    expect(pb.dormId).toBe("dorm-4");
+    // 倒计时结束锁定
+    const base = Date.now();
+    for (let i = 0; i < DORM_PICK_SECONDS; i++) tick(s, base + (i + 1) * 1000);
+    expect(s.pickLeft).toBe(0);
+    expect(pa.dormId).toBe("dorm-4");
+    expect(pb.dormId).toBe("dorm-4");
+    // 锁定后 A 走到其他宿舍内部也不会改归属
+    const l5 = dormLayout("dorm-5");
+    pa.x = l5.ox + 0.5;
+    pa.y = l5.oy + 0.5;
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(pa.dormId).toBe("dorm-4");
   });
 
-  it("开局后宿舍锁定，不能换房", () => {
-    const s = makePlaying();
-    expect(() => applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-2" })).toThrow("开局后宿舍已锁定");
-  });
-
-  it("AI 不会占满所有可选宿舍：两名未选房真人自动同住，AI 分住其余宿舍", () => {
+  it("选房结束：未选房的两名真人自动同住，AI 分住其余宿舍并留 1 间空宿舍", () => {
     const s = createMatch("ROOM4");
     s.players = [
       { id: "a", name: "A", ready: true, alive: true, dormId: null },
@@ -690,7 +746,10 @@ describe("六宿舍隔离与共享", () => {
     ];
     setSeed(s, 3);
     applyAction(s, "a", { type: "start" });
+    const base = Date.now();
+    for (let i = 0; i < DORM_PICK_SECONDS; i++) tick(s, base + (i + 1) * 1000);
     const humans = s.players.filter((p) => !p.isAI);
+    expect(humans[0].dormId).toBeTruthy();
     expect(humans[0].dormId).toBe(humans[1].dormId);
     // 每间宿舍最多 2 人
     for (const d of s.dorms) {
@@ -705,11 +764,25 @@ describe("六宿舍隔离与共享", () => {
   it("落单的真人会与 AI 同宿舍，宿舍容量始终不超过 2", () => {
     const s = createMatch("ROOM5");
     s.players = [
-      { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
-      { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-2" },
+      { id: "a", name: "A", ready: true, alive: true, dormId: null },
+      { id: "b", name: "B", ready: true, alive: true, dormId: null },
     ];
     setSeed(s, 5);
     applyAction(s, "a", { type: "start" });
+    // 选房阶段 A 走进 dorm-1、B 走进 dorm-2（各自单独入住）
+    for (const [id, dormId] of [
+      ["a", "dorm-1"],
+      ["b", "dorm-2"],
+    ] as const) {
+      const p = s.players.find((x) => x.id === id)!;
+      const layout = dormLayout(dormId);
+      p.x = layout.ox + 0.5;
+      p.y = layout.oy + 0.5;
+      applyAction(s, id, { type: "move", dx: 0, dy: 0 });
+      expect(p.dormId).toBe(dormId);
+    }
+    // 选房结束：AI 自动补位，落单的真人各配 1 名 AI 同住
+    finishDormPick(s);
     const d1 = s.players.filter((p) => p.dormId === "dorm-1");
     const d2 = s.players.filter((p) => p.dormId === "dorm-2");
     expect(d1).toHaveLength(2);
@@ -1083,7 +1156,7 @@ describe("地面奖励品质与类型", () => {
       s.wave = wave;
       setSeed(s, seed);
       spawnWave(s);
-      all.push(...dorm(s, "dorm-1").groundLoot);
+      all.push(...s.groundLoot);
     }
     return all;
   }
@@ -1109,12 +1182,13 @@ describe("地面奖励品质与类型", () => {
 
   it("领取免费炮塔奖励会在本宿舍空位建造对应等级炮塔", () => {
     const s = makePlaying();
-    const cell = dormFreeCells("dorm-1")[0];
     const d = dorm(s);
-    d.groundLoot = [
-      { id: "loot-tower-1", dormId: "dorm-1", kind: "tower", quality: "epic", amount: 2, x: cell.x, y: cell.y, claimedBy: null },
+    const cell = { x: 12, y: 8 };
+    s.groundLoot = [
+      { id: "loot-tower-1", kind: "tower", quality: "epic", amount: 2, x: cell.x, y: cell.y, claimedBy: null },
     ];
     const coinsBefore = d.coins;
+    standAt(s.players.find((p) => p.id === "a")!, s.groundLoot[0]);
     applyAction(s, "a", { type: "pickup-loot", lootId: "loot-tower-1" });
     expect(d.buildings).toHaveLength(1);
     expect(d.buildings[0]).toMatchObject({ kind: "turret", level: 2, maxHp: 200, hp: 200 });
@@ -1128,11 +1202,12 @@ describe("地面奖励品质与类型", () => {
     for (const sl of dormLayout("dorm-1").slots.slice(0, 6)) {
       applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
     }
-    const cell = dormFreeCells("dorm-1")[0];
-    d.groundLoot = [
-      { id: "loot-tower-2", dormId: "dorm-1", kind: "tower", quality: "common", amount: 1, x: cell.x, y: cell.y, claimedBy: null },
+    const cell = { x: 12, y: 8 };
+    s.groundLoot = [
+      { id: "loot-tower-2", kind: "tower", quality: "common", amount: 1, x: cell.x, y: cell.y, claimedBy: null },
     ];
     const coinsBefore = d.coins;
+    standAt(s.players.find((p) => p.id === "a")!, s.groundLoot[0]);
     applyAction(s, "a", { type: "pickup-loot", lootId: "loot-tower-2" });
     expect(d.buildings).toHaveLength(6);
     expect(d.coins).toBe(coinsBefore + 60);
@@ -1141,11 +1216,10 @@ describe("地面奖励品质与类型", () => {
   it("领取道具奖励会进入同宿舍共享背包，队友可以使用", () => {
     const s = makePlaying();
     const d = dorm(s);
-    const cell = dormFreeCells("dorm-1")[0];
-    d.groundLoot = [
+    const cell = { x: 12, y: 8 };
+    s.groundLoot = [
       {
         id: "loot-item-1",
-        dormId: "dorm-1",
         kind: "item",
         quality: "epic",
         amount: 1,
@@ -1155,6 +1229,7 @@ describe("地面奖励品质与类型", () => {
         itemBaseId: "pulse",
       },
     ];
+    standAt(s.players.find((p) => p.id === "a")!, s.groundLoot[0]);
     applyAction(s, "a", { type: "pickup-loot", lootId: "loot-item-1" });
     expect(d.inventory).toHaveLength(1);
     expect(d.inventory[0].baseId).toBe("pulse");
@@ -1179,7 +1254,7 @@ describe("AI 伙伴行为", () => {
   it("AI 会在自己的宿舍定期建造基础炮塔，并扣除本宿舍共享金币", () => {
     const s = makePlaying(1, "dorm-1", "dorm-2");
     const { d: aiDorm } = aiOnlyDorm(s);
-    aiDorm.groundLoot = [];
+    s.groundLoot = [];
     aiDorm.buildings = [];
     aiDorm.coins = 300;
     for (let i = 0; i < 18; i++) tick(s);
@@ -1193,7 +1268,7 @@ describe("AI 伙伴行为", () => {
     const s = makePlaying();
     const ai = s.players.find((p) => p.isAI)!;
     const aiDorm = dorm(s, ai.dormId!);
-    aiDorm.groundLoot = [];
+    s.groundLoot = [];
     aiDorm.buildings = [];
     aiDorm.coins = 0;
     for (let i = 0; i < 18; i++) tick(s);
@@ -1206,7 +1281,7 @@ describe("AI 伙伴行为", () => {
     const s = makePlaying();
     const ai = s.players.find((p) => p.isAI)!;
     const aiDorm = dorm(s, ai.dormId!);
-    aiDorm.groundLoot = [];
+    s.groundLoot = [];
     aiDorm.buildings = [];
     aiDorm.coins = 0;
     for (let i = 0; i < 10; i++) tick(s);
@@ -1225,7 +1300,7 @@ describe("AI 伙伴行为", () => {
     expect(d1.status).toBe("active");
     // 移走猛鬼干扰，重置宿舍后继续推进 18 秒：阵亡 AI 不会建造
     s.ghosts = [];
-    d1.groundLoot = [];
+    s.groundLoot = [];
     d1.buildings = [];
     d1.coins = 300;
     for (let i = 0; i < 18; i++) tick(s);
@@ -1234,15 +1309,14 @@ describe("AI 伙伴行为", () => {
     expect(s.players.find((p) => p.id === "a")!.alive).toBe(true);
   });
 
-  it("AI 与真人同宿舍时参与地面奖励竞争，真人仍可拾取其他奖励", () => {
+  it("AI 与真人同宿舍时参与走廊奖励竞争，真人仍可拾取其他奖励", () => {
     const s = makePlaying(1, "dorm-1", "dorm-2");
     const ai = s.players.find((p) => p.isAI && p.dormId === "dorm-1")!;
-    const d = dorm(s, "dorm-1");
     for (let i = 0; i < 4; i++) tick(s);
-    const aiClaimed = d.groundLoot.filter((l) => l.claimedBy === ai.id);
+    const aiClaimed = s.groundLoot.filter((l) => l.claimedBy === ai.id);
     expect(aiClaimed).toHaveLength(1);
     expect(ai.pickupsThisWave).toBe(1);
-    const humanLoot = d.groundLoot.find((l) => !l.claimedBy);
+    const humanLoot = s.groundLoot.find((l) => !l.claimedBy);
     expect(humanLoot).toBeTruthy();
     standAt(s.players.find((p) => p.id === "a")!, humanLoot!);
     applyAction(s, "a", { type: "pickup-loot", lootId: humanLoot!.id });

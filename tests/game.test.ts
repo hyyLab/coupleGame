@@ -1,21 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createMatch, drawLoot, setSeed, spawnWave, tick } from "../worker/game";
+import { applyAction, createMatch, drawLoot, finishDormPick, respawnPlayer, setSeed, spawnWave, tick } from "../worker/game";
 import { dormLayout } from "../src/game/catalog";
 import type { DormState, MatchState } from "../src/game/types";
 
 function lobby(): MatchState {
   const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
-    { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-1" },
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
   ];
   return s;
 }
 
+/** 开局并跳过 30 秒选房：两名真人同住 dorm-1 */
 function playing(): MatchState {
   const s = lobby();
   setSeed(s, 1);
   applyAction(s, "a", { type: "start" });
+  for (const p of s.players.filter((x) => !x.isAI)) {
+    p.dormId = "dorm-1";
+    respawnPlayer(s, p);
+  }
+  finishDormPick(s);
   return s;
 }
 

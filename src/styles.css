@@ -722,49 +722,6 @@ button.upgrade-building {
     radial-gradient(ellipse at 100% 0%, rgba(66, 112, 158, .1), transparent 50%),
     linear-gradient(150deg, rgba(27, 45, 66, .98), rgba(15, 27, 43, .98));
 }
-.columns > .panel:first-child .actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.columns > .panel:first-child .actions button {
-  min-height: 42px;
-  line-height: 1.35;
-  padding: 9px 10px;
-}
-.columns > .panel:first-child .actions button:nth-child(3) {
-  background: linear-gradient(145deg, #347fae, #1d4f76);
-  border-color: #62b9e8;
-}
-.columns > .panel:first-child .actions button:nth-child(4) {
-  background: linear-gradient(145deg, #287d91, #174d66);
-  border-color: #59c8d7;
-}
-.columns > .panel:first-child .actions button:nth-child(5) {
-  background: linear-gradient(145deg, #32865f, #1b553f);
-  border-color: #69d69b;
-}
-.columns > .panel:first-child .actions button:nth-child(6) {
-  background: linear-gradient(145deg, #9a762f, #61491e);
-  border-color: #d9b75d;
-}
-.columns > .panel:first-child .actions button:nth-child(7) {
-  background: linear-gradient(145deg, #66549d, #3f356e);
-  border-color: #aa98e8;
-}
-.columns > .panel:first-child .actions button.upgrade-building {
-  grid-column: 1 / -1;
-}
-.columns > .panel:first-child .actions button.danger {
-  grid-column: 1 / -1;
-}
-.columns > .panel:nth-child(2) .game-title {
-  align-items: flex-start;
-  flex-wrap: wrap;
-}
-.columns > .panel:nth-child(2) .actions {
-  margin-top: 0;
-}
 .inventory { gap: 9px; }
 .inventory .loot {
   min-height: 76px;
@@ -823,7 +780,6 @@ button.upgrade-building {
   .panel { padding: 14px; }
   .hud > div { min-height: 66px; padding: 9px 10px; }
   .columns > .panel { padding: 14px; }
-  .columns > .panel:first-child .actions { grid-template-columns: 1fr 1fr; }
   .stage-hint { gap: 7px 12px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -961,7 +917,9 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .move-bar .bed-btn{min-height:42px;padding:9px 14px;border-color:rgba(255,211,124,.55);background:linear-gradient(145deg,#967132,#60471f);color:#fff1cf}
 .move-bar.locked{border-color:rgba(255,207,118,.36);background:linear-gradient(105deg,rgba(55,43,22,.9),rgba(31,29,21,.94))}
 .bed-lock{color:#ffe3a8;font-size:12px;line-height:1.65}
-.sel-bar{border-radius:11px;padding:10px 12px;line-height:1.65}
+.pick-banner{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:11px;padding:10px 13px;border:1px solid rgba(255,211,119,.45);border-radius:12px;background:linear-gradient(100deg,rgba(64,49,22,.9),rgba(34,30,21,.95));box-shadow:inset 0 1px rgba(255,255,255,.04);color:#ffe7b0;font-size:12px;line-height:1.55}
+.pick-banner b{color:#ffdf94;font-size:13.5px;font-weight:850;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pick-banner span{min-width:0;color:#e9d4a6}
 .ground-loot.panel{margin-top:12px;padding:13px;border-radius:13px;background:rgba(5,15,26,.46)}
 .ground-loot .game-title{align-items:flex-start;flex-wrap:wrap}
 .ground-loot .game-title h3{color:#e3effd;font-size:14px}
@@ -977,21 +935,27 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 /* 建筑、商店、背包 */
 .action-columns>.panel{min-width:0;padding:16px;border-radius:16px;background:linear-gradient(150deg,rgba(22,40,61,.99),rgba(11,23,38,.99))}
 .action-columns h2{font-size:17px;line-height:1.35}
-.build-panel>.muted{min-height:42px;margin:7px 0 11px;font-size:11px;line-height:1.65}
-.build-panel .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:0}
-.build-panel .actions button{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:43px;padding:9px 10px;text-align:left;font-size:11px;line-height:1.45;border-radius:10px;white-space:normal}
-.build-panel .actions button:nth-child(-n+2){grid-column:1/-1;justify-content:center}
-.columns > .panel:first-child .actions button.build-option{position:relative;overflow:hidden;padding-left:36px}
-.columns > .panel:first-child .actions button.build-option-wall{grid-column:1/-1}
-.build-panel .build-option:before{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;text-align:center;color:var(--night-blue);font-size:16px;font-weight:900}
+/* 选中目标后的上下文操作面板：点房门 / 床 / 建筑位才出现，替代常驻建造栏 */
+.context-actions{margin-top:11px;padding:13px 14px;border-color:rgba(255,209,120,.4);border-radius:13px;background:linear-gradient(105deg,rgba(32,47,66,.98),rgba(13,25,41,.98));box-shadow:inset 0 1px rgba(255,255,255,.04),0 8px 22px rgba(0,0,0,.18)}
+.context-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.context-head>div{min-width:0}
+.context-head b{display:block;color:#f4f8ff;font-size:14.5px;font-weight:850;line-height:1.35}
+.context-head small{display:block;margin-top:3px;color:#96afc8;font-size:11.5px;line-height:1.55}
+.context-head button.small{flex:0 0 auto;min-height:34px;padding:5px 12px}
+.context-actions .actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:10px}
+.context-actions .actions button{display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;padding:9px 12px;border-radius:10px;font-size:12.5px;line-height:1.4;text-align:center;white-space:normal}
+.context-actions .actions.context-build{grid-template-columns:repeat(2,minmax(0,1fr))}
+.context-actions button.build-option{position:relative;overflow:hidden;justify-content:flex-start;padding:9px 10px 9px 36px;text-align:left;font-size:12px;line-height:1.4}
+.context-actions button.build-option-wall{grid-column:1/-1}
+.context-actions .build-option:before{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;text-align:center;color:var(--night-blue);font-size:16px;font-weight:900}
 .build-option-turret:before{content:"◉";color:#7ed2ff!important}
 .build-option-frost:before{content:"❄";color:#8eeaff!important}
 .build-option-repair:before{content:"✚";color:#8ce6b4!important}
 .build-option-generator:before{content:"ϟ";color:#ffdf8c!important}
 .build-option-wall:before{content:"⬡";color:#c9b4ff!important}
-.build-panel .build-option:hover:not(:disabled){border-color:rgba(158,215,255,.7)}
-.build-panel .actions button.upgrade-building,.build-panel .actions button.danger{grid-column:1/-1;justify-content:center}
-.build-panel .actions button.upgrade-building{color:#fff0c7;background:linear-gradient(145deg,#98702f,#5f451e);border-color:rgba(255,214,125,.46)}
+.context-actions .build-option:hover:not(:disabled){border-color:rgba(158,215,255,.7)}
+.context-actions .actions button.upgrade-building,.context-actions .actions button.danger{grid-column:1/-1}
+.context-actions .actions button.upgrade-building{color:#fff0c7;background:linear-gradient(145deg,#98702f,#5f451e);border-color:rgba(255,214,125,.46)}
 .economy-panel .game-title{align-items:flex-start;flex-wrap:wrap}
 .economy-panel .game-title .actions{margin-top:0;gap:6px}
 .economy-panel .game-title .actions button{min-height:34px;padding:6px 10px;font-size:11px}
@@ -1002,19 +966,25 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .inventory .loot b{font-size:12px}
 .inventory .loot small{color:#91a8c0;line-height:1.55}
 
-/* 威胁情报、宿舍总览、事件日志 */
-.threat-panel{display:block;padding:16px}
-.threat-panel .game-title{align-items:flex-start}
-.threat-panel .game-title h2{font-size:17px}
+/* 折叠面板（猛鬼情报、宿舍总览、守夜记录）与选中目标操作 */
+.fold-panel{display:block;padding:0;overflow:hidden}
+.fold-panel>summary{display:flex;align-items:center;gap:9px;min-height:50px;padding:12px 15px;cursor:pointer;list-style:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.fold-panel>summary::-webkit-details-marker{display:none}
+.fold-panel>summary:before{content:"";flex:0 0 auto;width:7px;height:7px;margin-right:2px;border-right:2px solid #8fb7da;border-bottom:2px solid #8fb7da;transform:rotate(-45deg);transition:transform .16s ease}
+.fold-panel[open]>summary:before{transform:rotate(45deg)}
+.fold-panel>summary:hover{background:rgba(105,160,210,.07)}
+.fold-panel>summary:focus-visible{outline:2px solid #9bdcff;outline-offset:-3px;border-radius:14px}
+.fold-title{color:#f0f6ff;font-size:16px;font-weight:850;letter-spacing:-.02em;line-height:1.3}
+.fold-sub{min-width:0;color:var(--night-muted);font-size:11px;line-height:1.4}
+.fold-panel>summary>.tag{flex:0 0 auto;margin-left:auto}
+.fold-body{padding:12px 15px 15px;border-top:1px solid rgba(139,177,218,.1)}
+.threat-panel{display:block;padding:0}
 .threat-panel .tag{padding:5px 9px;font-size:10px}
-.ghost-list{display:grid;gap:8px;margin-top:12px}
+.ghost-list{display:grid;gap:8px;margin-top:0}
 .ghost-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px 10px;padding:11px 12px;border:1px solid rgba(132,162,194,.14);border-radius:12px;background:linear-gradient(110deg,rgba(27,43,62,.85),rgba(10,23,37,.9));font-size:11px}
 .ghost-row b{font-size:12px}
 .ghost-row .hpbar{grid-column:1/-1;width:100%;height:7px}
 .ghost-row .hpbar i{background:linear-gradient(90deg,#e45b67,#ff9b78)}
-.dorm-overview .game-title{align-items:flex-start;flex-wrap:wrap}
-.dorm-overview .game-title h2{font-size:17px}
-.dorm-overview .game-title small{flex-basis:100%;font-size:11px;line-height:1.6}
 .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .dorm-overview .dorm-card{min-width:0;padding:10px;border-radius:11px;background:rgba(6,17,29,.58)}
 .dorm-overview .dorm-card.clickable{cursor:pointer;transition:border-color .14s ease,transform .14s ease}
@@ -1024,7 +994,6 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .dorm-overview .tag{white-space:normal;padding:3px 6px;font-size:10px}
 .dorm-overview .dorm-card small{color:#91a8c0;font-size:11px;overflow-wrap:anywhere}
 .mini-bars{gap:6px;font-size:10px}.bar-pair{gap:5px}.bar{height:5px;background:rgba(1,8,15,.72)}
-.event-panel .game-title h2{font-size:17px}
 .event-panel .logs{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .event-panel .logs p{padding:9px 11px;border:1px solid rgba(129,161,193,.1);border-radius:9px;background:rgba(5,15,26,.55);color:#9eb2c7;font-size:11px;line-height:1.6}
 .spectator-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-color:rgba(255,210,119,.32);background:linear-gradient(110deg,rgba(54,43,26,.82),rgba(25,31,41,.94))}
@@ -1050,7 +1019,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 @media(max-width:1120px){
  .shell{padding:18px 16px 32px}
  .match-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"header" "hud" "spectator" "stage" "side" "events" "footer"}
- .match-shell>.side-column>.action-columns{position:static;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .match-shell>.side-column>.action-columns{position:static;grid-template-columns:minmax(0,1fr)}
  .resource-hud{grid-template-columns:repeat(4,minmax(0,1fr))}
  .dorm-overview .dorm-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
@@ -1060,6 +1029,11 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  header>div:first-child{flex:1 1 220px;min-width:0}
  header h1{font-size:clamp(21px,6.4vw,29px);line-height:1.16}
  header p{font-size:11px}
+ /* 对局中窄屏收紧页头：隐藏副标题，把首屏空间留给地图与操作 */
+ .match-shell>header{padding-bottom:9px;gap:6px 10px}
+ .match-shell>header p{display:none}
+ .match-shell>header h1{font-size:clamp(19px,5.6vw,25px);margin:4px 0 0}
+ .match-shell>header .eyebrow{font-size:8.5px}
  .head-right{flex:0 0 auto;margin-left:auto}
  .head-right button.small{min-height:40px;white-space:nowrap}
  .economy-panel .game-title .actions button{min-height:40px}
@@ -1076,45 +1050,93 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  .connect-card>button:first-of-type{order:3}.connect-card>button:nth-of-type(2){order:4}
  .connect-card .lobby-guide{order:5;padding:11px 12px;font-size:11px}
  .lobby-screen{padding:14px}
- .lobby-screen .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
- .lobby-screen .dorm-card{min-height:124px;padding:10px}
- .lobby-screen .dorm-head b{font-size:12px}
  .lobby-screen .actions{grid-template-columns:1fr}
  .lobby-screen .ready-help{grid-column:1}
- .lobby-screen .how-to-play{padding:11px 12px;font-size:11px}
- .resource-hud{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
- .resource-hud>div{min-height:61px;padding:9px 10px;border-radius:10px}
- .resource-hud small{font-size:9px}.resource-hud b{font-size:13px}
- .game-stage{padding:11px;border-radius:15px}
- .game-stage>.game-title{gap:8px}
- .game-stage>.game-title h2{font-size:16px}
- .game-stage>.game-title>.tag{padding:6px 8px;font-size:10px}
- .canvas{width:100%;max-height:none;border-radius:10px}
- .stage-hint{gap:5px;padding:7px}.stage-hint span{padding:4px 6px;font-size:9px}
- .move-bar{align-items:stretch;flex-wrap:wrap;padding:9px}
- .move-text{flex-direction:column;align-items:stretch}
- .move-bar .bed-btn{width:100%;white-space:normal;min-height:43px}
- .joystick{width:104px;height:104px}.joystick-knob{width:42px;height:42px}
- .action-columns{grid-template-columns:1fr!important}
- .action-columns>.panel{padding:13px}
- .columns > .panel:first-child .actions button.build-option{font-size:10px;padding-left:31px}
- .build-panel .build-option:before{left:9px}
- .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
- .event-panel .logs{grid-template-columns:1fr}
- .ghost-row{grid-template-columns:minmax(0,1fr) auto;padding:9px}
+ .lobby-screen .how-to-play{padding:11px 12px;font-size:11px;line-height:1.7}
+ /* 紧凑 HUD：4 列 × 2 行，降低顶部占用 */
+ .resource-hud{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+ .resource-hud>div{min-height:52px;gap:3px;padding:7px 8px;border-radius:9px}
+ .resource-hud>div:after{left:8px;right:8px}
+ .resource-hud small{font-size:8.5px;letter-spacing:.01em;line-height:1.25}
+ .resource-hud b{font-size:11.5px;line-height:1.25;overflow-wrap:anywhere}
+ .game-stage{padding:10px;border-radius:14px}
+ .game-stage>.game-title{gap:6px 8px;align-items:center}
+ .game-stage>.game-title h2{font-size:15px;margin:0}
+ .game-stage>.game-title>div>span{display:none}
+ .game-stage>.game-title>.tag{padding:5px 8px;font-size:10px}
+ .pick-banner{gap:2px 8px;margin-top:9px;padding:8px 10px;border-radius:10px;font-size:11px;line-height:1.5}
+ .pick-banner b{font-size:12px}
+ .canvas{width:100%;max-height:none;margin-top:10px;border-radius:10px}
+ .move-bar{gap:9px;align-items:center;flex-wrap:nowrap;margin-top:9px;padding:8px;border-radius:11px}
+ .move-text{flex-direction:column;align-items:stretch;justify-content:center;gap:6px}
+ .move-bar .move-hint{flex:0 0 auto;font-size:10.5px;line-height:1.45}
+ .move-bar .bed-btn{width:100%;white-space:normal;min-height:42px;padding:8px 10px;font-size:12px}
+ .bed-lock{font-size:11px;line-height:1.55}
+ .joystick{width:96px;height:96px}.joystick-knob{width:40px;height:40px}
+ /* 选中目标后的上下文操作：保持在舞台内，2 列紧凑排列 */
+ .context-actions{margin-top:9px;padding:11px;border-radius:12px}
+ .context-head{gap:8px}
+ .context-head b{font-size:13.5px}
+ .context-head small{font-size:10.5px;line-height:1.5}
+ .context-head button.small{min-height:38px;padding:4px 11px}
+ .context-actions .actions{gap:6px;margin-top:8px}
+ .context-actions .actions button{min-height:42px;padding:8px 9px;font-size:11.5px}
+ .context-actions .actions.context-build{gap:6px}
+ .context-actions button.build-option{padding:8px 8px 8px 30px;font-size:10.5px}
+ .context-actions .build-option:before{left:9px;width:14px;font-size:14px}
+ .stage-hint{gap:4px 5px;margin-top:8px;padding:6px 7px;border-radius:9px}
+ .stage-hint span{padding:3px 6px;font-size:9px}
+ .stage-hint span:nth-child(3){display:none}
+ .map-hint{margin:7px 2px 0;font-size:10.5px;line-height:1.55}
+ .ground-loot.panel{margin-top:9px;padding:10px;border-radius:11px}
+ .ground-loot .game-title{gap:3px 8px}
+ .ground-loot .game-title h3{font-size:13px}
+ .ground-loot .game-title small{font-size:10px;line-height:1.5}
+ .loot-legend{gap:5px;margin-top:7px;font-size:9.5px}
+ .loot-legend span{padding:3px 6px}
+ .loot-list{max-height:74px;gap:4px}
+ .loot-chip{padding:3px 7px;font-size:9.5px}
+ .stage-players{gap:5px;padding-top:8px}
+ .stage-players span{padding:4px 7px;font-size:9.5px}
+ .action-columns{grid-template-columns:1fr!important;gap:10px}
+ .action-columns>.panel{padding:12px}
+ .economy-panel .game-title{gap:8px}
+ .economy-panel .game-title h2{font-size:15px}
+ .economy-panel .game-title .actions{gap:5px}
+ .economy-panel .game-title .actions button{min-height:38px;padding:6px 9px;font-size:11px}
+ .economy-panel>.muted{display:none}
+ .inventory{gap:6px;margin-top:8px}
+ .inventory .loot{min-height:50px;padding:8px 10px}
+ .inventory .loot b{font-size:11.5px}
+ .inventory .loot small{font-size:10.5px}
+ .fold-panel>summary{min-height:46px;padding:11px 13px}
+ .fold-title{font-size:14.5px}
+ .fold-sub{font-size:10px}
+ .fold-body{padding:10px 13px 13px}
+ .threat-panel .tag{padding:4px 8px;font-size:9.5px}
+ .ghost-list{gap:6px}
+ .ghost-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:8px 9px;font-size:10.5px}
+ .ghost-row b{font-size:11px}
  .ghost-row span{overflow-wrap:anywhere}
+ .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .dorm-overview .dorm-card{padding:8px}
+ .dorm-overview .dorm-head b{font-size:11.5px}
+ .dorm-overview .dorm-card small{font-size:10px}
+ .event-panel .logs{grid-template-columns:1fr;gap:5px}
+ .event-panel .logs p{padding:7px 9px;font-size:10.5px}
  .drop-card{min-width:min(82vw,250px);padding:20px}
  .modal{max-height:88vh;padding:15px}
  .book-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
  .spectator-banner{align-items:stretch}
  .spectator-banner .actions{gap:6px}
- footer{padding:18px 0;line-height:1.7}
+ footer{padding:16px 0;font-size:11px;line-height:1.7}
 }
 @media(max-width:380px){
  .entry-emblem{display:none}
- .lobby-screen .dorm-grid{grid-template-columns:1fr 1fr}
- .build-panel .actions{grid-template-columns:1fr}
- .build-panel .actions button:nth-child(-n+2){grid-column:1}
+ .resource-hud small{font-size:8px}
+ .context-actions button.build-option{padding-left:27px;font-size:10px}
+ .context-actions .build-option:before{left:7px;width:13px;font-size:13px}
+ .joystick{width:88px;height:88px}.joystick-knob{width:36px;height:36px}
 }
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}

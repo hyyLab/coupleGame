@@ -3,21 +3,55 @@ import {
   advancePlayer,
   applyAction,
   createMatch,
+  finishDormPick,
   normalizeMatchState,
   placePlayerAtCell,
   playerCanStandAt,
+  respawnPlayer,
   setSeed,
   spawnWave,
+  syncMovement,
   tick,
 } from "../worker/game";
-import { BED_REACH, PICKUP_RANGE, PLAYER_SPEED, dormFreeCells, dormLayout } from "../src/game/catalog";
+import {
+  BED_REACH,
+  DORM_PICK_SECONDS,
+  PICKUP_RANGE,
+  PLAYER_SPEED,
+  dormFreeCells,
+  dormLayout,
+  isCorridorCell,
+  isDormInterior,
+} from "../src/game/catalog";
 import type { GroundLoot, MatchState, PlayerState } from "../src/game/types";
 
+/** 开局并跳过 30 秒选房阶段：两名真人分别入住指定宿舍，再结束选房刷新走廊奖励与猛鬼 */
 function makePlaying(seed = 1, dormA = "dorm-1", dormB = "dorm-1"): MatchState {
   const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true, dormId: dormA },
-    { id: "b", name: "B", ready: true, alive: true, dormId: dormB },
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
+  ];
+  setSeed(s, seed);
+  applyAction(s, "a", { type: "start" });
+  for (const [id, dormId] of [
+    ["a", dormA],
+    ["b", dormB],
+  ] as const) {
+    const p = player(s, id);
+    p.dormId = dormId;
+    respawnPlayer(s, p);
+  }
+  finishDormPick(s);
+  return s;
+}
+
+/** 刚开局、仍处于 30 秒选房阶段的权威状态：所有角色都在走廊（房间外） */
+function makePickPhase(seed = 1): MatchState {
+  const s = createMatch("ROOM1");
+  s.players = [
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
   ];
   setSeed(s, seed);
   applyAction(s, "a", { type: "start" });
@@ -28,8 +62,8 @@ function player(s: MatchState, id: string): PlayerState {
   return s.players.find((p) => p.id === id)!;
 }
 
-function lootOf(s: MatchState, dormId: string, index = 0): GroundLoot {
-  return s.dorms.find((d) => d.id === dormId)!.groundLoot[index];
+function lootOf(s: MatchState, index = 0): GroundLoot {
+  return s.groundLoot[index];
 }
 
 /** 模拟经过了 ms 毫秒后，玩家再次发送移动意图（服务端按真实时间结算上一段位移） */
@@ -46,31 +80,141 @@ function stand(s: MatchState, id: string, cx: number, cy: number): PlayerState {
 }
 
 describe("玩家移动系统（服务端权威）", () => {
-  it("开局时所有玩家都在自己宿舍的合法可站立格，未上床、方向为零", () => {
-    const s = makePlaying();
+  it("开局时所有角色（含 AI）都出生在走廊房间外，未入住、未上床、方向为零，且不刷怪/奖励", () => {
+    const s = makePickPhase();
     expect(s.players).toHaveLength(6);
+    expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
+    expect(s.pickLeft).toBe(30);
+    expect(s.ghosts).toHaveLength(0);
+    expect(s.groundLoot).toHaveLength(0);
     for (const p of s.players) {
+      expect(p.dormId).toBeNull();
       expect(typeof p.x).toBe("number");
       expect(typeof p.y).toBe("number");
       expect(p.inBed).toBe(false);
       expect(p.moveDx).toBe(0);
       expect(p.moveDy).toBe(0);
-      const layout = dormLayout(p.dormId!);
       const cx = Math.floor(p.x!);
       const cy = Math.floor(p.y!);
-      // 在所属宿舍内部
-      expect(cx).toBeGreaterThanOrEqual(layout.ox);
-      expect(cx).toBeLessThan(layout.ox + 7);
-      expect(cy).toBeGreaterThanOrEqual(layout.oy);
-      expect(cy).toBeLessThan(layout.oy + 5);
-      // 不是床铺、可站立
+      // 在走廊（房间外）且可站立
+      expect(isCorridorCell(cx, cy)).toBe(true);
       expect(playerCanStandAt(p, cx, cy)).toBe(true);
-      // 同宿舍两人出生点不重叠
-      const mates = s.players.filter((o) => o.dormId === p.dormId && o.id !== p.id);
-      for (const m of mates) {
-        expect(Math.hypot(p.x! - m.x!, p.y! - m.y!)).toBeGreaterThan(0.5);
+      // 所有角色出生点互不重叠
+      for (const o of s.players) {
+        if (o.id !== p.id) expect(Math.hypot(p.x! - o.x!, p.y! - o.y!)).toBeGreaterThan(0.5);
       }
     }
+  });
+
+  it("选房阶段：走进任意宿舍内部即入住、可换房；超时锁定并刷新走廊奖励与猛鬼", () => {
+    const s = makePickPhase(5);
+    const a = player(s, "a");
+    const b = player(s, "b");
+    // 走进 dorm-1 内部格 → 立即入住
+    stand(s, "a", 7, 3);
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(a.dormId).toBe("dorm-1");
+    expect(s.log.some((l) => l.includes("走进了"))).toBe(true);
+    // 走回走廊 → 取消入住，可重新选择
+    stand(s, "a", 12, 8);
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(a.dormId).toBeNull();
+    // 选房期内可以走进另一间宿舍（dorm-2 内部 x=16..22，y=1..5）
+    stand(s, "a", 16, 3);
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(a.dormId).toBe("dorm-2");
+    // B 一直留在走廊未入住
+    expect(b.dormId).toBeNull();
+    // 选房倒计时 30 秒逐秒递减，归零时自动分配并刷新奖励与猛鬼
+    const base = Date.now();
+    for (let i = 0; i < DORM_PICK_SECONDS; i++) {
+      tick(s, base + (i + 1) * 1000);
+      if (i < DORM_PICK_SECONDS - 1) expect(s.pickLeft).toBe(DORM_PICK_SECONDS - i - 1);
+    }
+    expect(s.pickLeft).toBe(0);
+    expect(a.dormId).toBe("dorm-2");
+    expect(b.dormId).toBe("dorm-2");
+    expect(s.groundLoot.length).toBeGreaterThan(0);
+    expect(s.ghosts.length).toBeGreaterThanOrEqual(1);
+    // 选房结束后归属锁定：再走进其他宿舍不会改变
+    stand(s, "a", 7, 3);
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+    expect(a.dormId).toBe("dorm-2");
+  });
+
+  it("选房阶段 AI 伙伴也从走廊出发走进目标宿舍，每间宿舍不超过 2 人", () => {
+    const s = makePickPhase(11);
+    const base = Date.now();
+    for (let i = 0; i < 15; i++) tick(s, base + (i + 1) * 1000);
+    expect(s.pickLeft).toBeGreaterThan(0);
+    const ais = s.players.filter((p) => p.isAI);
+    expect(ais).toHaveLength(4);
+    for (const ai of ais) {
+      expect(ai.dormId).toBeTruthy();
+      const layout = dormLayout(ai.dormId!);
+      expect(isDormInterior(layout, Math.floor(ai.x!), Math.floor(ai.y!))).toBe(true);
+    }
+    for (const d of s.dorms) {
+      expect(s.players.filter((p) => p.dormId === d.id).length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("选房超时后未入住真人自动分配，但位置仍留在走廊（需自己走进宿舍）", () => {
+    const s = makePickPhase(3);
+    const base = Date.now();
+    for (let i = 0; i < DORM_PICK_SECONDS; i++) tick(s, base + (i + 1) * 1000);
+    expect(s.pickLeft).toBe(0);
+    const a = player(s, "a");
+    const b = player(s, "b");
+    expect(a.dormId).toBeTruthy();
+    expect(b.dormId).toBe(a.dormId);
+    // 位置仍在走廊出生区（未瞬移进宿舍）
+    expect(isCorridorCell(Math.floor(a.x!), Math.floor(a.y!))).toBe(true);
+    expect(isCorridorCell(Math.floor(b.x!), Math.floor(b.y!))).toBe(true);
+    // 锁定后只能进自己宿舍：其他宿舍内部不可站立，自己宿舍可站立
+    const own = dormLayout(a.dormId!);
+    const other = dormLayout(a.dormId === "dorm-1" ? "dorm-2" : "dorm-1");
+    expect(playerCanStandAt(a, own.ox, own.oy)).toBe(true);
+    expect(playerCanStandAt(a, other.ox, other.oy)).toBe(false);
+  });
+
+  it("未入住走廊时不能建造/升级/拾取，但可以自由移动", () => {
+    const s = makePickPhase(2);
+    const sl = dormLayout("dorm-1").slots[0];
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y })).toThrow("尚未进入宿舍");
+    expect(() => applyAction(s, "a", { type: "upgrade-bed" })).toThrow("尚未进入宿舍");
+    // 走廊上的公共奖励：未入住时不能拾取
+    s.groundLoot.push({ id: "loot-test", kind: "coins", quality: "common", amount: 30, x: 12, y: 10, claimedBy: null });
+    stand(s, "a", 12, 10);
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: "loot-test" })).toThrow("尚未进入宿舍");
+    // 但可以正常移动
+    const a = player(s, "a");
+    const y0 = a.y!;
+    applyAction(s, "a", { type: "move", dx: 0, dy: -1 });
+    expect(a.moveDy).toBe(-1);
+    moveAfter(s, "a", 500, 0, -1);
+    expect(y0 - a.y!).toBeCloseTo(PLAYER_SPEED * 0.5, 1);
+  });
+
+  it("高频位置同步 syncMovement 只结算移动，不推进关卡逻辑/倒计时", () => {
+    const s = makePickPhase(4);
+    const a = player(s, "a");
+    const now = Date.now();
+    const y0 = a.y!;
+    applyAction(s, "a", { type: "move", dx: 0, dy: -1 });
+    a.moveAt = now - 250;
+    syncMovement(s, now);
+    // 0.25 秒 × 4 格/秒 = 1 格
+    expect(y0 - a.y!).toBeCloseTo(PLAYER_SPEED * 0.25, 1);
+    expect(s.elapsed).toBe(0);
+    expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
+    expect(s.ghosts).toHaveLength(0);
+    // 再同步 250ms 继续前进
+    const y1 = a.y!;
+    a.moveAt = now - 250;
+    syncMovement(s, now);
+    expect(y1 - a.y!).toBeCloseTo(PLAYER_SPEED * 0.25, 1);
+    expect(s.elapsed).toBe(0);
   });
 
   it("未上床可以自由移动：按真实时间结算，速度不超过 PLAYER_SPEED", () => {
@@ -226,12 +370,12 @@ describe("玩家移动系统（服务端权威）", () => {
     s.dorms[0].coins = 500;
     applyAction(s, "a", { type: "open-box", box: "normal" });
     expect(s.boxesOpened).toBe(1);
-    // 但不能再拾取地面奖励（本关内无法移动去靠近，上床状态优先拒绝）
-    const loot = lootOf(s, "dorm-1", 0);
+    // 但不能再拾取走廊奖励（本关内无法移动去靠近，上床状态优先拒绝）
+    const loot = lootOf(s, 0);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: loot.id })).toThrow("已上床，本关内无法移动拾取");
   });
 
-  it("上床后本关锁定：直到过关重置才解除并回到出生点", () => {
+  it("上床后本关锁定：直到过关重置才解除并回到宿舍出生点", () => {
     const s = makePlaying();
     const a = stand(s, "a", 1, 2);
     applyAction(s, "a", { type: "bed" });
@@ -241,7 +385,7 @@ describe("玩家移动系统（服务端权威）", () => {
     for (let i = 0; i < 3; i++) tick(s);
     expect(a.inBed).toBe(true);
 
-    // 击退全部猛鬼 → 过关重置：解除锁定、回到出生点、恢复可移动
+    // 击退全部猛鬼 → 过关重置：解除锁定、回到宿舍出生点、恢复可移动
     for (const g of s.ghosts) g.hp = 0;
     tick(s);
     expect(s.wave).toBe(2);
@@ -252,39 +396,32 @@ describe("玩家移动系统（服务端权威）", () => {
     applyAction(s, "a", { type: "move", dx: 1, dy: 0 });
     expect(a.moveDx).toBe(1);
     moveAfter(s, "a", 500, 0, 0);
-    expect(a.x!).toBeGreaterThan(spawn.x + 0.5 + 1.5);
+    expect(a.x!).toBeGreaterThanOrEqual(spawn.x + 0.5 + 1.9);
   });
 
-  it("真实位置拾取：距离太远被拒绝，走到同格/相邻/对角相邻才可拾取", () => {
+  it("真实位置拾取走廊奖励：距离太远被拒绝，走到同格/相邻/对角相邻才可拾取", () => {
     const s = makePlaying(7);
     const a = stand(s, "a", 1, 1);
-    const loot = lootOf(s, "dorm-1", 0);
-    // 确保测试奖励不在出生点旁边
-    if (Math.hypot(loot.x + 0.5 - a.x!, loot.y + 0.5 - a.y!) <= PICKUP_RANGE) {
-      // 换一件更远的；若都近则把玩家挪到对角宿舍角落
-      const far = s.dorms[0].groundLoot.find(
-        (l) => Math.hypot(l.x + 0.5 - 1.5, l.y + 0.5 - 1.5) > PICKUP_RANGE,
-      );
-      expect(far).toBeTruthy();
-      const target = far!;
-      expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: target.id })).toThrow("距离太远");
-      expect(target.claimedBy).toBeFalsy();
-      // 走到目标格中心（同格）→ 成功
-      placePlayerAtCell(a, target.x, target.y);
-      applyAction(s, "a", { type: "pickup-loot", lootId: target.id });
-      expect(target.claimedBy).toBe("a");
-      return;
-    }
+    // 选一件位于走廊中部、四周都在走廊内的奖励，避免测试走位落到其他宿舍
+    const loot = s.groundLoot.find((l) => l.x >= 10 && l.x <= 12 && l.y >= 3 && l.y <= 13)!;
+    expect(loot).toBeTruthy();
+    expect(loot.x).toBeGreaterThanOrEqual(9);
+    expect(loot.x).toBeLessThanOrEqual(14);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: loot.id })).toThrow("距离太远");
     expect(loot.claimedBy).toBeFalsy();
     // 距离 2 格（正交第二格）仍太远
     placePlayerAtCell(a, loot.x + 2, loot.y);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: loot.id })).toThrow("距离太远");
-    // 对角相邻（欧氏距离 √2 ≈ 1.414 ≤ 1.5）→ 成功
+    // 对角相邻（欧氏距离 √2 ≈ 1.414 ≤ 1.5）→ 成功，奖励计入 A 所在宿舍
     placePlayerAtCell(a, loot.x + 1, loot.y + 1);
+    const before = { coins: s.dorms[0].coins, tech: s.dorms[0].tech, door: s.dorms[0].doorHp };
     applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
     expect(loot.claimedBy).toBe("a");
     expect(a.pickupsThisWave).toBe(1);
+    expect(PICKUP_RANGE).toBeGreaterThanOrEqual(Math.SQRT2);
+    if (loot.kind === "coins") expect(s.dorms[0].coins).toBe(before.coins + loot.amount);
+    else if (loot.kind === "tech") expect(s.dorms[0].tech).toBe(before.tech + loot.amount);
+    else if (loot.kind === "repair") expect(s.dorms[0].doorHp).toBeGreaterThanOrEqual(before.door);
   });
 
   it("AI 伙伴由系统控制，也有合法坐标且不受移动距离限制", () => {
@@ -295,11 +432,9 @@ describe("玩家移动系统（服务端权威）", () => {
       expect(ai.inBed).toBe(false);
       expect(() => applyAction(s, ai.id, { type: "move", dx: 1, dy: 0 })).toThrow("AI 不能执行玩家操作");
     }
-    // AI 宿舍的奖励会被 AI 正常拾取（系统行为，不受距离限制）
+    // 走廊公共奖励会被 AI 正常拾取（系统行为，不受距离限制），奖励计入 AI 所在宿舍
     for (let i = 0; i < 4; i++) tick(s);
-    const aiDorm = s.dorms.find((d) => d.id === "dorm-3" || d.id === "dorm-4" || d.id === "dorm-5" || d.id === "dorm-6")!;
-    void aiDorm;
-    const claimedByAI = s.dorms.some((d) => d.groundLoot.some((l) => l.claimedBy && l.claimedBy.startsWith("ai-")));
+    const claimedByAI = s.groundLoot.some((l) => l.claimedBy && l.claimedBy.startsWith("ai-"));
     expect(claimedByAI).toBe(true);
   });
 
@@ -339,5 +474,25 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(ra2.x).toBe(1.5);
     expect(ra2.y).toBe(3.5);
     expect(() => applyAction(restored2, "a", { type: "move", dx: 1, dy: 0 })).toThrow("已上床，本关内不能再移动");
+  });
+
+  it("旧版宿舍内奖励迁移到走廊公共区域（顶层 groundLoot），不再挂在宿舍上", () => {
+    const s = makePlaying(5);
+    const raw = JSON.parse(JSON.stringify(s)) as Record<string, unknown> & {
+      dorms: (Record<string, unknown> & { groundLoot?: unknown[] })[];
+    };
+    delete raw.groundLoot;
+    raw.dorms[0].groundLoot = [{ id: "legacy-1", kind: "coins", quality: "rare", amount: 60, x: 3, y: 3, claimedBy: null }];
+    const restored = normalizeMatchState(raw)!;
+    expect(restored.groundLoot).toHaveLength(1);
+    const loot = restored.groundLoot[0];
+    expect(loot.id).toBe("legacy-1");
+    expect(loot.kind).toBe("coins");
+    expect(loot.quality).toBe("rare");
+    expect(loot.x).toBeGreaterThanOrEqual(9);
+    expect(loot.x).toBeLessThanOrEqual(14);
+    expect(loot.y).toBeGreaterThanOrEqual(2);
+    expect(loot.y).toBeLessThanOrEqual(15);
+    expect((restored.dorms[0] as unknown as Record<string, unknown>).groundLoot).toBeUndefined();
   });
 });

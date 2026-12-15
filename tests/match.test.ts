@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   applyAction,
   createMatch,
+  finishDormPick,
   normalizeMatchState,
+  respawnPlayer,
   setSeed,
   spawnWave,
   tick,
 } from "../worker/game";
-import { dormLayout, pickupLimit } from "../src/game/catalog";
+import { DORM_PICK_SECONDS, dormLayout, pickupLimit } from "../src/game/catalog";
 import type { DormState, GroundLoot, MatchState, PlayerState } from "../src/game/types";
 
 function slot(dormId: string, index: number): { x: number; y: number } {
@@ -24,15 +26,24 @@ function standAt(p: PlayerState, loot: GroundLoot): void {
   p.y = loot.y + 0.5;
 }
 
-/** 创建并开始一局：真人 A/B 住进指定宿舍（默认同住 dorm-1） */
+/** 创建并开始一局（跳过 30 秒选房）：真人 A/B 住进指定宿舍（默认同住 dorm-1） */
 function startMatch(seed = 1, dormA = "dorm-1", dormB = "dorm-1"): MatchState {
   const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true, dormId: dormA },
-    { id: "b", name: "B", ready: true, alive: true, dormId: dormB },
+    { id: "a", name: "A", ready: true, alive: true, dormId: null },
+    { id: "b", name: "B", ready: true, alive: true, dormId: null },
   ];
   setSeed(s, seed);
   applyAction(s, "a", { type: "start" });
+  for (const [id, dormId] of [
+    ["a", dormA],
+    ["b", dormB],
+  ] as const) {
+    const p = s.players.find((x) => x.id === id)!;
+    p.dormId = dormId;
+    respawnPlayer(s, p);
+  }
+  finishDormPick(s);
   return s;
 }
 
@@ -43,15 +54,12 @@ function clearWave(s: MatchState): void {
 }
 
 describe("完整六宿舍对局流程", () => {
-  it("大厅选房 → 准备 → 开局 → 2 真人 + 4 AI 各就各位", () => {
+  it("大厅不再选房：准备 → 开局 → 全员走廊出生 → 30 秒选房 → 2 真人 + 4 AI 各就各位", () => {
     const s = createMatch("ROOM9");
     s.players = [
       { id: "a", name: "A", ready: false, alive: true, dormId: null },
       { id: "b", name: "B", ready: false, alive: true, dormId: null },
     ];
-    // 选同一间宿舍
-    applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-4" });
-    applyAction(s, "b", { type: "choose-dorm", dormId: "dorm-4" });
     expect(() => applyAction(s, "a", { type: "start" })).toThrow("等待双方都准备好");
     applyAction(s, "a", { type: "ready" });
     applyAction(s, "b", { type: "ready" });
@@ -59,17 +67,34 @@ describe("完整六宿舍对局流程", () => {
 
     expect(s.status).toBe("playing");
     expect(s.players).toHaveLength(6);
-    expect(s.players.filter((p) => !p.isAI).map((p) => p.dormId)).toEqual(["dorm-4", "dorm-4"]);
+    expect(s.players.filter((p) => !p.isAI)).toHaveLength(2);
     expect(s.players.filter((p) => p.isAI)).toHaveLength(4);
+    // 开局：30 秒选房阶段，所有角色都在走廊、未入住、不刷怪
+    expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
+    expect(s.players.every((p) => p.dormId === null)).toBe(true);
+    expect(s.players.every((p) => p.y! >= 16)).toBe(true);
+    expect(s.ghosts).toHaveLength(0);
+    expect(s.groundLoot).toHaveLength(0);
+    expect(s.wave).toBe(1);
+    expect(s.highestWave).toBe(1);
+
+    // 30 秒选房：两名真人都未走进宿舍，AI 从走廊走向各自目标宿舍
+    const base = Date.now();
+    for (let i = 0; i < DORM_PICK_SECONDS; i++) tick(s, base + (i + 1) * 1000);
+    expect(s.pickLeft).toBe(0);
+    expect(s.ghosts.length).toBeGreaterThanOrEqual(1);
+    expect(s.groundLoot.length).toBeGreaterThan(0);
+    // 未入住的真人被自动分到同一间宿舍
+    const humans = s.players.filter((p) => !p.isAI);
+    expect(humans[0].dormId).toBeTruthy();
+    expect(humans[0].dormId).toBe(humans[1].dormId);
     // 每间宿舍不超过 2 人
     for (const d of s.dorms) {
       expect(s.players.filter((p) => p.dormId === d.id).length).toBeLessThanOrEqual(2);
     }
     // 4 名 AI 分散入住其余 4 间宿舍，仍留 1 间空置
     expect(new Set(s.players.filter((p) => p.isAI).map((p) => p.dormId)).size).toBe(4);
-    expect(s.ghosts.length).toBeGreaterThanOrEqual(1);
-    expect(s.wave).toBe(1);
-    expect(s.highestWave).toBe(1);
+    expect(s.dorms.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
   });
 
   it("每关重置：资源、建筑、床门等级与背包清空；永久图鉴与保底保留", () => {
@@ -115,7 +140,7 @@ describe("完整六宿舍对局流程", () => {
     expect(d.doorLevel).toBe(1);
     expect(d.buildings).toHaveLength(0);
     expect(d.inventory).toHaveLength(0);
-    expect(d.groundLoot).toHaveLength(0);
+    expect(s.groundLoot).toHaveLength(0);
     // 永久图鉴与保底跨关保留
     expect(s.collection["moon-bed"]).toBe(2);
     expect(s.pity.epic).toBe(6);
@@ -189,7 +214,7 @@ describe("完整六宿舍对局流程", () => {
     tick(s);
     tick(s);
     tick(s);
-    const loot = dorm(s).groundLoot.find((l) => !l.claimedBy)!;
+    const loot = s.groundLoot.find((l) => !l.claimedBy)!;
     standAt(s.players.find((p) => p.id === "b")!, loot);
     applyAction(s, "b", { type: "pickup-loot", lootId: loot.id });
     s.collection["pulse"] = 1;
@@ -209,7 +234,7 @@ describe("完整六宿舍对局流程", () => {
     expect(dorm(restored).doorLevel).toBe(2);
     expect(dorm(restored).doorMaxHp).toBe(1200);
     expect(dorm(restored).buildings).toHaveLength(1);
-    expect(dorm(restored).groundLoot.find((l) => l.id === loot.id)!.claimedBy).toBe("b");
+    expect(restored.groundLoot.find((l) => l.id === loot.id)!.claimedBy).toBe("b");
     expect(restored.players.find((p) => p.id === "b")!.pickupsThisWave).toBe(1);
     // 恢复后可继续推进
     const before = restored.elapsed;
@@ -248,7 +273,7 @@ describe("完整六宿舍对局流程", () => {
   it("拾取额度每 3 关提升 1 件，且每名玩家独立计数", () => {
     const s = startMatch(9);
     // 第 1 关：每人 1 件
-    const l1 = dorm(s).groundLoot.filter((l) => !l.claimedBy);
+    const l1 = s.groundLoot.filter((l) => !l.claimedBy);
     const pa = s.players.find((p) => p.id === "a")!;
     const pb = s.players.find((p) => p.id === "b")!;
     standAt(pa, l1[0]);
@@ -265,7 +290,7 @@ describe("完整六宿舍对局流程", () => {
     setSeed(s, 9);
     spawnWave(s);
     expect(pickupLimit(7)).toBe(3);
-    const loots = dorm(s).groundLoot;
+    const loots = s.groundLoot;
     expect(loots.length).toBeGreaterThanOrEqual(3);
     for (let i = 0; i < 3; i++) {
       standAt(pa, loots[i]);
@@ -278,7 +303,7 @@ describe("完整六宿舍对局流程", () => {
     }
   });
 
-  it("重开一局：清空对局进度、保留永久图鉴与保底、真人可重新选房", () => {
+  it("重开一局：清空对局进度、保留永久图鉴与保底，真人可重新走进宿舍选房", () => {
     const s = startMatch();
     s.wave = 5;
     s.highestWave = 5;
@@ -299,14 +324,22 @@ describe("完整六宿舍对局流程", () => {
     expect(s.pity.legendary).toBe(9);
     expect(s.ghosts).toHaveLength(0);
 
-    // 重新选房并开局
-    applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-5" });
-    applyAction(s, "b", { type: "choose-dorm", dormId: "dorm-5" });
+    // 重新准备开局：大厅不选房，全员走廊出生，选房阶段走进 dorm-5
     applyAction(s, "a", { type: "ready" });
     applyAction(s, "b", { type: "ready" });
     applyAction(s, "a", { type: "start" });
     expect(s.status).toBe("playing");
     expect(s.players).toHaveLength(6);
+    expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
+    const l5 = dormLayout("dorm-5");
+    for (const [i, id] of ["a", "b"].entries()) {
+      const p = s.players.find((x) => x.id === id)!;
+      p.x = l5.ox + i + 0.5;
+      p.y = l5.oy + 0.5;
+      applyAction(s, id, { type: "move", dx: 0, dy: 0 });
+      expect(p.dormId).toBe("dorm-5");
+    }
+    finishDormPick(s);
     expect(s.players.filter((p) => !p.isAI).every((p) => p.dormId === "dorm-5")).toBe(true);
   });
 });
