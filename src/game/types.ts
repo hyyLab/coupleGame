@@ -32,6 +32,8 @@ export interface PlayerState {
   token?: string;
   connected?: boolean;
   lastSeen?: number;
+  /** 系统控制的弱 AI 假人，仅用于补足六人对局展示。 */
+  isAI?: boolean;
 }
 
 export interface GhostState {

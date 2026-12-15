@@ -502,19 +502,32 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
     return;
   }
   if (a.type === "start") {
-    if (s.players.length !== 2) throw new Error("需要两位玩家");
-    if (!s.players.every((x) => x.ready)) throw new Error("等待双方都准备好");
+    const humans = s.players.filter((x) => !x.isAI);
+    if (humans.length !== 2) throw new Error("需要两位真人玩家");
+    if (!humans.every((x) => x.ready)) throw new Error("等待双方都准备好");
     if (s.status !== "lobby") throw new Error("游戏已开始");
+    // 两名真人之外补足四名弱 AI 假人；AI 不占用真人连接席位。
+    const aiNames = ["小筑", "阿盾", "喵喵", "团团"];
+    for (let i = 0; i < aiNames.length; i++) {
+      s.players.push({
+        id: `ai-${i + 1}`,
+        name: aiNames[i],
+        ready: true,
+        alive: true,
+        connected: false,
+        isAI: true,
+      });
+    }
     s.status = "playing";
     spawnWave(s);
-    pushLog(s, "双人守夜开始！");
+    pushLog(s, "双人守夜开始！四名 AI 假人已加入宿舍");
     return;
   }
   if (a.type === "restart") {
-    if (s.players.length !== 2) throw new Error("需要两位玩家");
+    if (s.players.filter((x) => !x.isAI).length !== 2) throw new Error("需要两位真人玩家");
     if (s.status !== "won" && s.status !== "lost") throw new Error("本局尚未结束");
-    // 保留玩家身份与连接状态、永久图鉴、保底进度与盒子统计
-    const players = s.players.map((pl) => ({ ...pl, ready: false }));
+    // 重新开局时保留真人身份与连接状态；AI 假人会在 start 时重新生成。
+    const players = s.players.filter((pl) => !pl.isAI).map((pl) => ({ ...pl, ready: false }));
     const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
     Object.assign(s, createGame(s.roomId), keep, { players });
     pushLog(s, "宿舍已重置，双方重新准备后开始守夜");
