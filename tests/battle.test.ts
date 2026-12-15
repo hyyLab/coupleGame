@@ -90,6 +90,12 @@ function lootOf(s: MatchState, dormId: string, index = 0): GroundLoot {
   return dorm(s, dormId).groundLoot[index];
 }
 
+/** 把玩家放到奖励所在格中心（模拟玩家已走到奖励旁，满足真实位置拾取校验） */
+function standAt(p: PlayerState, loot: GroundLoot): void {
+  p.x = loot.x + 0.5;
+  p.y = loot.y + 0.5;
+}
+
 describe("建造系统（六宿舍）", () => {
   it("必须先选择地图上的空建筑位，不能自动放置", () => {
     const s = makePlaying();
@@ -440,6 +446,7 @@ describe("地面奖励（六宿舍）", () => {
     const s = makePlaying(7);
     const loot = lootOf(s, "dorm-1", 0);
     const before = { coins: dorm(s).coins, tech: dorm(s).tech, door: dorm(s).doorHp };
+    standAt(s.players.find((p) => p.id === "a")!, loot);
     applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
     expect(lootOf(s, "dorm-1", 0).claimedBy).toBe("a");
     if (loot.kind === "coins") expect(dorm(s).coins).toBe(before.coins + loot.amount);
@@ -466,9 +473,14 @@ describe("地面奖励（六宿舍）", () => {
     const s = makePlaying(7);
     const first = lootOf(s, "dorm-1", 0);
     const second = lootOf(s, "dorm-1", 1);
+    const pa = s.players.find((p) => p.id === "a")!;
+    const pb = s.players.find((p) => p.id === "b")!;
+    standAt(pa, first);
     applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
+    standAt(pa, second);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: second.id })).toThrow("本关拾取额度已用完");
     // 另一名玩家额度独立
+    standAt(pb, second);
     applyAction(s, "b", { type: "pickup-loot", lootId: second.id });
     expect(second.claimedBy).toBe("b");
   });
@@ -479,7 +491,10 @@ describe("地面奖励（六宿舍）", () => {
     spawnWave(s);
     const first = lootOf(s, "dorm-1", 0);
     const second = lootOf(s, "dorm-1", 1);
+    const pa = s.players.find((p) => p.id === "a")!;
+    standAt(pa, first);
     applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
+    standAt(pa, second);
     applyAction(s, "a", { type: "pickup-loot", lootId: second.id });
     expect(dorm(s).groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
   });
@@ -1120,6 +1135,7 @@ describe("AI 伙伴行为", () => {
     expect(ai.pickupsThisWave).toBe(1);
     const humanLoot = d.groundLoot.find((l) => !l.claimedBy);
     expect(humanLoot).toBeTruthy();
+    standAt(s.players.find((p) => p.id === "a")!, humanLoot!);
     applyAction(s, "a", { type: "pickup-loot", lootId: humanLoot!.id });
     expect(humanLoot!.claimedBy).toBe("a");
   });

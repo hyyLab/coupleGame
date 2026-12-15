@@ -521,3 +521,78 @@ button.upgrade-building:disabled {
   .game-title h3 { margin: 2px 0; }
   .ground-loot .game-title small { flex-basis: 100%; }
 }
+
+/* ------------------------------------------------------------------ */
+/* 玩家移动、上床交互与虚拟摇杆                                        */
+/* ------------------------------------------------------------------ */
+.move-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: linear-gradient(100deg, rgba(26, 45, 67, .95), rgba(16, 29, 48, .95));
+  border: 1px solid #3a526f;
+  border-radius: 10px;
+  font-size: 12px;
+  color: #a9bdd4;
+  line-height: 1.5;
+}
+.move-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.move-bar .move-hint { flex: 1 1 260px; }
+.move-bar .bed-btn {
+  padding: 8px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.move-bar .bed-btn:disabled { opacity: .55; }
+.move-bar.locked {
+  border-color: #8a6b2f;
+  background: linear-gradient(100deg, rgba(42, 36, 22, .95), rgba(26, 24, 18, .95));
+}
+.move-bar .bed-lock { color: #ffe6ad; }
+
+/* 虚拟摇杆：放在操作栏内随页面排版，不悬浮遮挡地图与其他按钮 */
+.joystick-wrap {
+  flex: 0 0 auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.joystick {
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, rgba(52, 84, 120, .55), rgba(10, 19, 32, .62));
+  border: 2px solid rgba(126, 166, 210, .55);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .35), inset 0 0 18px rgba(80, 130, 180, .25);
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.joystick-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, #bfe9ff, #5ea6d8 62%, #2f6a99);
+  border: 2px solid rgba(230, 246, 255, .85);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, .4);
+  pointer-events: none;
+  will-change: transform;
+}
+@media (max-width: 760px) {
+  .move-bar { padding: 8px 10px; gap: 10px; align-items: stretch; }
+  .move-text { flex-direction: column; align-items: stretch; justify-content: center; gap: 8px; }
+  .move-bar .move-hint { flex: 0 0 auto; }
+  .move-bar .bed-btn { flex: 0 0 auto; white-space: normal; min-height: 42px; padding: 10px 12px; font-size: 13px; }
+}

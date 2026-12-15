@@ -204,6 +204,13 @@ export function pickupLimit(wave: number): number {
   return 1 + Math.floor((wave - 1) / 3);
 }
 
+/** 玩家移动速度（格/秒，服务端按真实时间积分，客户端仅发方向） */
+export const PLAYER_SPEED = 4;
+/** 拾取地面奖励的最大距离（格，欧氏距离：同格/正交相邻/对角相邻均可） */
+export const PICKUP_RANGE = 1.5;
+/** 上床交互距离（到床格中心的最大距离，格） */
+export const BED_REACH = 1.5;
+
 export const buildingInfo: Record<
   BuildingKind,
   { name: string; cost: number; desc: string }

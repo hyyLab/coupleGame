@@ -3,14 +3,17 @@ import Phaser from "phaser";
 import { GameScene } from "./game/GameScene";
 import { RoomClient, type ConnState } from "./game/client";
 import {
+  BED_REACH,
   DORM_LAYOUTS,
   MAX_BUILDINGS,
   MAX_BUILDING_LEVEL,
+  PICKUP_RANGE,
   bedUpgradeCost,
   boxInfo,
   buildingInfo,
   buildingUpgradeCost,
   dormAtCell,
+  dormLayout,
   dupeCoins,
   LOOT_POOL,
   lootQualityCss,
@@ -59,6 +62,10 @@ export default function App() {
   const lastDropSeq = useRef(0);
   const toastSeq = useRef(0);
   const clickRef = useRef<(x: number, y: number) => void>(() => {});
+  /** 当前移动方向输入（客户端只发方向意图，位置由服务端权威积分） */
+  const moveDirRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const sendMoveRef = useRef<(dx: number, dy: number) => void>(() => {});
+  const canMoveRef = useRef(false);
 
   const [s, setS] = useState<MatchState | null>(null);
   const [conn, setConn] = useState<ConnState>("closed");
@@ -72,6 +79,7 @@ export default function App() {
   const [modal, setModal] = useState<null | "shop" | "bag" | "book">(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [drop, setDrop] = useState<{ seq: number; drops: Loot[] } | null>(null);
+  const [isTouch, setIsTouch] = useState(false);
 
   const pushToast = (text: string) => {
     const id = ++toastSeq.current;
@@ -140,6 +148,20 @@ export default function App() {
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
   const canAct = Boolean(s && s.status === "playing" && alive && myDorm?.status === "active");
+  /** 是否已上床：上床后本关内不可自由移动（仍可建造/升级/使用道具），过关后恢复 */
+  const myInBed = Boolean(me?.inBed);
+  const canMove = canAct && !myInBed;
+  canMoveRef.current = canMove;
+  /** 是否已走到自己宿舍的床边（与床格中心距离 ≤ BED_REACH） */
+  const nearBed = Boolean(
+    me &&
+      myDorm &&
+      typeof me.x === "number" &&
+      typeof me.y === "number" &&
+      dormLayout(myDorm.id).bed.some(
+        (b) => Math.hypot((me.x as number) - (b.x + 0.5), (me.y as number) - (b.y + 0.5)) <= BED_REACH,
+      ),
+  );
   let viewDormId = "";
   if (s) {
     if (s.status === "playing" && alive && myDorm) {
@@ -157,7 +179,10 @@ export default function App() {
   useEffect(() => {
     if (!s) return;
     const scene = sceneRef.current;
-    if (scene && viewDormId) scene.setState(s, viewDormId, selectedSlot);
+    if (scene && viewDormId) {
+      scene.selfId = me?.id;
+      scene.setState(s, viewDormId, selectedSlot);
+    }
     const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
     fresh.forEach((l) => seenLogs.current.add(l));
     fresh.slice(-3).forEach((l) => pushToast(l));
@@ -176,6 +201,102 @@ export default function App() {
   }, [viewDormId]);
 
   useEffect(() => () => clientRef.current?.close(), []);
+
+  // 移动输入：仅在方向变化时发送；保持方向期间由定时器重发，断线重连/丢包后仍能继续移动
+  const sendMove = (dx: number, dy: number) => {
+    const cur = moveDirRef.current;
+    if (Math.abs(cur.dx - dx) < 0.001 && Math.abs(cur.dy - dy) < 0.001) return;
+    moveDirRef.current = { dx, dy };
+    clientRef.current?.send({ type: "move", dx, dy });
+  };
+  sendMoveRef.current = sendMove;
+
+  // 触屏设备检测（粗指针或无悬停且支持多点触控）：只在触屏设备显示虚拟摇杆
+  useEffect(() => {
+    const mq = (q: string) => typeof window.matchMedia === "function" && window.matchMedia(q).matches;
+    setIsTouch(mq("(pointer: coarse)") || (mq("(hover: none)") && navigator.maxTouchPoints > 0));
+  }, []);
+
+  // 键盘移动：WASD / 方向键；输入框、弹窗打开或不可移动时不响应，窗口失焦自动停下
+  const keyboardEnabled = canMove && modal === null;
+  useEffect(() => {
+    if (!keyboardEnabled) {
+      sendMoveRef.current(0, 0);
+      return;
+    }
+    const KEY_DIRS: Record<string, [number, number]> = {
+      w: [0, -1],
+      arrowup: [0, -1],
+      s: [0, 1],
+      arrowdown: [0, 1],
+      a: [-1, 0],
+      arrowleft: [-1, 0],
+      d: [1, 0],
+      arrowright: [1, 0],
+    };
+    const pressed = new Set<string>();
+    const apply = () => {
+      let dx = 0;
+      let dy = 0;
+      pressed.forEach((k) => {
+        const d = KEY_DIRS[k];
+        if (d) {
+          dx += d[0];
+          dy += d[1];
+        }
+      });
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        dx /= len;
+        dy /= len;
+      }
+      sendMoveRef.current(dx, dy);
+    };
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el || typeof el.tagName !== "string") return false;
+      const tag = el.tagName.toLowerCase();
+      return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+    };
+    const down = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (!(k in KEY_DIRS)) return;
+      if (isTyping(e.target)) return;
+      if (e.target instanceof HTMLElement && e.target.closest(".modal-mask")) return;
+      if (k.startsWith("arrow")) e.preventDefault();
+      pressed.add(k);
+      apply();
+    };
+    const up = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (!(k in KEY_DIRS)) return;
+      if (pressed.delete(k)) apply();
+    };
+    const stop = () => {
+      pressed.clear();
+      apply();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", stop);
+      sendMoveRef.current(0, 0);
+    };
+  }, [keyboardEnabled]);
+
+  // 保持方向时每 250ms 重发一次移动意图（服务端按真实时间积分，重复方向不会叠加位移）
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const d = moveDirRef.current;
+      if (!canMoveRef.current || (d.dx === 0 && d.dy === 0)) return;
+      clientRef.current?.send({ type: "move", dx: d.dx, dy: d.dy });
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
 
   const act = (a: ClientAction) => clientRef.current?.send(a);
 
@@ -209,6 +330,7 @@ export default function App() {
   }
 
   function leave() {
+    moveDirRef.current = { dx: 0, dy: 0 };
     clientRef.current?.close();
     clientRef.current = null;
     setS(null);
@@ -236,11 +358,36 @@ export default function App() {
       if (layout && myDorm && layout.id !== myDorm.id) pushToast("只能操作自己宿舍的建筑与奖励");
       return;
     }
-    // 1) 点击地面奖励：直接拾取（服务端校验额度与归属）
+    // 0) 点击自己宿舍的床：需先走到床边；上床后本关内不可再自由移动
+    if (layout.bed.some((b) => b.x === x && b.y === y)) {
+      if (myInBed) {
+        pushToast("你已经在床上了（本关内不可自由移动，仍可建造/升级/使用道具）");
+        return;
+      }
+      if (!nearBed) {
+        pushToast("请先走到床边再上床（WASD / 方向键 / 左下摇杆移动）");
+        return;
+      }
+      act({ type: "bed" });
+      return;
+    }
+    // 1) 点击地面奖励：先走到奖励旁再拾取（服务端校验距离、额度与归属）
     const loot = myDorm.groundLoot.find((l) => l.x === x && l.y === y && !l.claimedBy);
     if (loot) {
+      if (myInBed) {
+        pushToast("已上床，本关内无法移动拾取，请在上床前拾取");
+        return;
+      }
       if ((me?.pickupsThisWave ?? 0) >= pickupLimit(s.wave)) {
         pushToast(`本关拾取额度已用完（${pickupLimit(s.wave)} 件）`);
+        return;
+      }
+      if (
+        typeof me?.x === "number" &&
+        typeof me?.y === "number" &&
+        Math.hypot(me.x - (loot.x + 0.5), me.y - (loot.y + 0.5)) > PICKUP_RANGE
+      ) {
+        pushToast("距离太远：请先走到奖励旁再点击拾取");
         return;
       }
       act({ type: "pickup-loot", lootId: loot.id });
@@ -504,6 +651,38 @@ export default function App() {
               </span>
             </div>
             <div className="canvas" ref={mountRef} />
+            {s.status === "playing" && alive && myDorm && (
+              <div className={`move-bar ${myInBed ? "locked" : ""}`}>
+                {myInBed ? (
+                  <span className="bed-lock">
+                    已上床 · 本关内不可自由移动，仍可用下方界面建造 / 升级 / 使用道具（过关后恢复自由移动）
+                  </span>
+                ) : (
+                  <>
+                    {isTouch && <Joystick onMove={sendMove} />}
+                    <div className="move-text">
+                      <span className="move-hint">
+                        {isTouch
+                          ? "拖动左侧摇杆自由移动；走到床边后点右侧「上床休息」或直接点击床铺；走到奖励旁再点击奖励拾取"
+                          : "WASD / 方向键自由移动；走到床边后点右侧「上床休息」或直接点击床铺；走到奖励旁再点击奖励拾取"}
+                      </span>
+                      <button
+                        className="bed-btn"
+                        disabled={!canAct || !nearBed}
+                        title={
+                          nearBed
+                            ? "上床后本关内不可自由移动，仍可建造/升级/使用道具"
+                            : "请先走到床边（床铺所在的两格）再上床"
+                        }
+                        onClick={() => act({ type: "bed" })}
+                      >
+                        {nearBed ? "上床休息（已到床边）" : "上床休息（请先走到床边）"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             <div className="stage-hint">
               <span>
                 第 {s.wave} 关 · 难度 <b>{difficultyLabel(s.wave)}</b>
@@ -527,7 +706,9 @@ export default function App() {
             )}
             <p className="map-hint">
               {alive
-                ? "点击自己宿舍（金色边框）的空心圆选择建筑位，再点击下方建筑按钮建造；点击地面奖励标记直接拾取；点击已有建筑可升级或拆除。"
+                ? myInBed
+                  ? "你已上床：本关内不可自由移动，可继续点击空位建造/升级建筑、使用道具；过关后恢复自由移动。"
+                  : "WASD / 方向键（手机用左下摇杆）自由移动；走到奖励旁再点击奖励标记拾取；走到床边后点击床铺或「上床休息」按钮（上床后本关内不可自由移动）；点击自己宿舍（金色边框）的空心圆选择建筑位后建造，点击已有建筑可升级或拆除。"
                 : "你已阵亡，点击地图上任意宿舍（或下方总览卡片）可切换观战视角。"}
             </p>
 
@@ -535,7 +716,7 @@ export default function App() {
               <div className="game-title">
                 <h3>地面奖励 · {viewDorm?.name}</h3>
                 <small>
-                  每人每关最多拾取 {myQuota} 件（每 3 关 +1），先到先得；点击地图上的奖励标记拾取，AI 伙伴也会竞争。
+                  每人每关最多拾取 {myQuota} 件（每 3 关 +1），先到先得；先走到奖励旁再点击地图上的奖励标记拾取，AI 伙伴也会竞争。
                 </small>
               </div>
               <div className="loot-legend">
@@ -577,7 +758,7 @@ export default function App() {
                 return (
                   <span key={p.id} className={cls}>
                     ● {p.name} · {dorm ? dorm.name : "未选宿舍"} · {p.isAI ? "AI 伙伴" : p.connected ? "在线" : "掉线"} ·{" "}
-                    {p.alive ? (p.ready ? "已准备" : "未准备") : "阵亡"}
+                    {p.alive ? (p.inBed ? "已上床" : p.ready ? "已准备" : "未准备") : "阵亡"}
                   </span>
                 );
               })}
@@ -769,7 +950,10 @@ export default function App() {
                       {occupants.length === 0
                         ? "空置"
                         : occupants
-                            .map((p) => `${p.name}${p.isAI ? "(AI)" : ""}${p.alive ? "" : "(阵亡)"}`)
+                            .map(
+                              (p) =>
+                                `${p.name}${p.isAI ? "(AI)" : ""}${p.alive ? (p.inBed ? "(已上床)" : "") : "(阵亡)"}`,
+                            )
                             .join("、")}
                     </small>
                     <small>
@@ -992,6 +1176,71 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
           </button>
         </div>
         {children}
+      </div>
+    </div>
+  );
+}
+
+/** 触屏虚拟摇杆：输出归一化方向 [-1,1]，拖动超过阈值才移动，松手/取消自动归零 */
+function Joystick({ onMove }: { onMove: (dx: number, dy: number) => void }) {
+  const baseRef = useRef<HTMLDivElement>(null);
+  const activeId = useRef<number | null>(null);
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const FULL = 44; // 达到满速的拖动半径（px）
+  const KNOB_MAX = 32; // 摇杆帽最大偏移（px），保证不超出底座
+  const DEAD = 0.18; // 死区
+
+  const update = (clientX: number, clientY: number) => {
+    const el = baseRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    let dx = (clientX - (r.left + r.width / 2)) / FULL;
+    let dy = (clientY - (r.top + r.height / 2)) / FULL;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) {
+      dx /= len;
+      dy /= len;
+    }
+    setKnob({ x: dx * KNOB_MAX, y: dy * KNOB_MAX });
+    const mag = Math.hypot(dx, dy);
+    if (mag < DEAD) onMove(0, 0);
+    else onMove(dx, dy);
+  };
+  const end = (pointerId: number) => {
+    if (activeId.current !== pointerId) return;
+    activeId.current = null;
+    setKnob({ x: 0, y: 0 });
+    onMove(0, 0);
+  };
+
+  useEffect(() => {
+    return () => onMove(0, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="joystick-wrap" aria-label="移动摇杆">
+      <div
+        ref={baseRef}
+        className="joystick"
+        onPointerDown={(e) => {
+          activeId.current = e.pointerId;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            /* 某些浏览器不支持捕获 */
+          }
+          e.preventDefault();
+          update(e.clientX, e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (activeId.current === e.pointerId) update(e.clientX, e.clientY);
+        }}
+        onPointerUp={(e) => end(e.pointerId)}
+        onPointerCancel={(e) => end(e.pointerId)}
+        onLostPointerCapture={(e) => end(e.pointerId)}
+      >
+        <div className="joystick-knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
       </div>
     </div>
   );

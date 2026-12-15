@@ -25,6 +25,8 @@ export class GameRoom {
   private state: DurableObjectState;
   private game: MatchState;
   private ready: Promise<void>;
+  /** 移动消息频率较高：位置持久化节流到约每 0.8 秒一次（tick 每秒也会持久化） */
+  private lastMovePersist = 0;
 
   constructor(state: DurableObjectState) {
     this.state = state;
@@ -90,6 +92,12 @@ export class GameRoom {
         dormId: null,
         pickupsThisWave: 0,
         spectatingDormId: null,
+        x: 0,
+        y: 0,
+        inBed: false,
+        moveDx: 0,
+        moveDy: 0,
+        moveAt: Date.now(),
       };
       this.game.players.push(player);
       // 对局进行中新加入的真人自动安排宿舍（不影响大厅选房）
@@ -144,7 +152,12 @@ export class GameRoom {
     }
     try {
       applyAction(this.game, attachment.id, action as never);
-      await this.persist();
+      const isMove = Boolean(action && typeof action === "object" && (action as { type?: string }).type === "move");
+      const now = Date.now();
+      if (!isMove || now - this.lastMovePersist >= 800) {
+        await this.persist();
+        if (isMove) this.lastMovePersist = now;
+      }
       this.broadcast();
       await this.scheduleTick();
     } catch (error) {
@@ -170,6 +183,9 @@ export class GameRoom {
         if (!stillConnected) {
           player.connected = false;
           player.lastSeen = Date.now();
+          // 掉线立即停止移动，避免保持最后方向一直滑行
+          player.moveDx = 0;
+          player.moveDy = 0;
           this.game.log.unshift(`${player.name} 掉线了（${Math.round(GRACE_MS / 1000)} 秒内可重连）`);
         }
       }

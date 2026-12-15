@@ -8,7 +8,7 @@ import {
   pathColor,
   type DormLayout,
 } from "./catalog";
-import type { Building, DormState, GhostPath, GroundLoot, MatchState } from "./types";
+import type { Building, DormState, GhostPath, GroundLoot, MatchState, PlayerState } from "./types";
 
 const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
@@ -43,6 +43,19 @@ interface PulseItem {
   speed: number;
 }
 
+interface PlayerVisual {
+  container: Phaser.GameObjects.Container;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  startTime: number;
+  duration: number;
+  moving: boolean;
+  phase: number;
+  inBed: boolean;
+}
+
 export class GameScene extends Phaser.Scene {
   private snapshot?: MatchState;
   private viewDormId?: string;
@@ -50,9 +63,12 @@ export class GameScene extends Phaser.Scene {
   private ghostVisuals = new Map<string, GhostVisual>();
   private ghostPrevHp = new Map<string, number>();
   private flashGhosts = new Set<string>();
+  private playerVisuals = new Map<string, PlayerVisual>();
   private pulseItems: PulseItem[] = [];
   /** React 注入：点击地图格回调（全局格坐标） */
   public cellClick?: (x: number, y: number) => void;
+  /** React 注入：当前玩家 id（高亮自己） */
+  public selfId?: string;
   /** 当前选中建筑位（全局格坐标，用于高亮） */
   public selectedSlot?: { x: number; y: number } | null;
 
@@ -137,6 +153,20 @@ export class GameScene extends Phaser.Scene {
       const k = 1 + Math.sin(time / item.speed + item.phase) * 0.14;
       item.obj.setScale(k);
     }
+    // 玩家角色：在相邻快照之间插值，移动时轻微弹跳，上床后静止
+    for (const visual of this.playerVisuals.values()) {
+      let x = visual.toX;
+      let y = visual.toY;
+      if (visual.moving) {
+        const progress = Math.min(1, Math.max(0, (time - visual.startTime) / visual.duration));
+        x = visual.fromX + (visual.toX - visual.fromX) * progress;
+        y = visual.fromY + (visual.toY - visual.fromY) * progress;
+        if (progress >= 1) visual.moving = false;
+      }
+      visual.container.x = x;
+      const bob = visual.moving && !visual.inBed ? Math.abs(Math.sin(time / 85 + visual.phase)) * 1.6 : 0;
+      visual.container.y = y - bob;
+    }
   }
 
   private cellCenter(x: number, y: number): { px: number; py: number } {
@@ -150,9 +180,14 @@ export class GameScene extends Phaser.Scene {
     for (const [id, visual] of this.ghostVisuals) {
       prevPositions.set(id, { x: visual.container.x, y: visual.container.y });
     }
+    const prevPlayerPositions = new Map<string, { x: number; y: number }>();
+    for (const [id, visual] of this.playerVisuals) {
+      prevPlayerPositions.set(id, { x: visual.container.x, y: visual.container.y });
+    }
     this.tweens.killAll();
     this.layer.removeAll(true);
     this.ghostVisuals.clear();
+    this.playerVisuals.clear();
     this.pulseItems = [];
 
     const g = this.add.graphics();
@@ -249,6 +284,14 @@ export class GameScene extends Phaser.Scene {
         const flash = this.flashGhosts.has(ghost.id);
         this.flashGhosts.delete(ghost.id);
         this.paintGhost(ghost, prevPositions.get(ghost.id), flash);
+      }
+    }
+
+    // 玩家角色（服务端权威坐标；阵亡与观战不渲染角色）
+    if (s && s.status === "playing") {
+      for (const p of s.players) {
+        if (!p.alive || typeof p.x !== "number" || typeof p.y !== "number") continue;
+        this.paintPlayer(p, prevPlayerPositions.get(p.id));
       }
     }
 
@@ -519,6 +562,65 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(ratio > 0.5 ? 0x66d68b : 0xe66b75);
       g.fillRect(px - 12, py - 16, 24 * ratio, 3);
     }
+  }
+
+  private paintPlayer(p: PlayerState, previousPosition?: { x: number; y: number }): void {
+    if (!this.layer) return;
+    const isSelf = p.id === this.selfId;
+    const px = (p.x as number) * CELL;
+    const py = (p.y as number) * CELL;
+    const start = previousPosition ?? { x: px, y: py };
+    const moving = Boolean(previousPosition) && Math.hypot(px - start.x, py - start.y) > 1;
+    const inBed = Boolean(p.inBed);
+    // 颜色区分：自己=亮青，AI 伙伴=暖橙，其他真人=薄荷绿
+    const color = isSelf ? 0x7fe7ff : p.isAI ? 0xffb86b : 0x8be0a4;
+
+    const body = this.add.container(start.x, start.y);
+    // 脚下阴影
+    const shadow = this.add.ellipse(0, 8, 16, 6, 0x000000, 0.32);
+    body.add(shadow);
+    // 自己：脚下高亮环，便于在混战中一眼找到
+    if (isSelf) {
+      const ring = this.add.circle(0, 0, 11.5, 0x7fe7ff, 0);
+      ring.setStrokeStyle(1.5, 0x7fe7ff, 0.9);
+      body.add(ring);
+    }
+    // 身体与眼睛
+    const torso = this.add.circle(0, 0, 7.5, color, inBed ? 0.8 : 1);
+    torso.setStrokeStyle(1.5, 0x0b1626, 0.9);
+    body.add(torso);
+    body.add(this.add.circle(-2.6, -1.5, 1.25, 0x0b1626, 0.9));
+    body.add(this.add.circle(2.6, -1.5, 1.25, 0x0b1626, 0.9));
+    // 上床状态：头顶 Zzz 标识
+    if (inBed) {
+      const zzz = this.label(0, -23, "Zzz", { fontSize: "8px", color: "#ffd36a", fontStyle: "bold" });
+      zzz.setOrigin(0.5, 0.5);
+      body.add(zzz);
+    }
+    // 名牌
+    const nameText = this.label(0, 13, p.name, {
+      fontSize: "8px",
+      color: isSelf ? "#c9f6ff" : "#c9d7e8",
+      fontStyle: isSelf ? "bold" : "normal",
+      backgroundColor: "rgba(10,19,32,0.78)",
+      padding: { x: 2, y: 1 },
+    });
+    nameText.setOrigin(0.5, 0);
+    body.add(nameText);
+
+    this.layer.add(body);
+    this.playerVisuals.set(p.id, {
+      container: body,
+      fromX: start.x,
+      fromY: start.y,
+      toX: px,
+      toY: py,
+      startTime: this.time.now,
+      duration: 260,
+      moving,
+      phase: (px * 0.05 + py * 0.03) % Math.PI,
+      inBed,
+    });
   }
 
   private paintGhost(

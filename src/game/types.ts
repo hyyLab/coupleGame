@@ -49,6 +49,16 @@ export interface PlayerState {
   dormId?: string | null;
   /** 阵亡后正在观战的宿舍 id（服务端记录，重连可恢复视角）。 */
   spectatingDormId?: string | null;
+  /** 全局地图格坐标（浮点，格中心为 +0.5，服务端权威；客户端只发方向意图） */
+  x?: number;
+  y?: number;
+  /** 是否已上床：上床后本关内不能再自由移动，过关重置/下一关复活时恢复可移动 */
+  inBed?: boolean;
+  /** 当前移动方向输入（服务端按真实时间积分，斜向归一化，长度 ≤1） */
+  moveDx?: number;
+  moveDy?: number;
+  /** 上次移动积分的时间戳（毫秒，服务端记录） */
+  moveAt?: number;
 }
 
 export interface GhostState {
@@ -155,6 +165,8 @@ export type ClientAction =
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }
   | { type: "pickup-loot"; lootId: string }
+  | { type: "move"; dx: number; dy: number }
+  | { type: "bed" }
   | { type: "restart" };
 
 export const rarityNames: Record<Rarity, string> = {

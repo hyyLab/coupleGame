@@ -1,4 +1,5 @@
 import {
+  BED_REACH,
   BED_UPGRADE_HP,
   DORM_BASE_BED_HP,
   DORM_BASE_COINS,
@@ -7,9 +8,13 @@ import {
   DORM_LAYOUTS,
   FROST_RANGE,
   GHOST_SPAWNS,
+  GRID_COLS,
+  GRID_ROWS,
   LOOT_POOL,
   MAX_BUILDINGS,
   MAX_BUILDING_LEVEL,
+  PICKUP_RANGE,
+  PLAYER_SPEED,
   TURRET_RANGE,
   bedUpgradeCost,
   buildingBaseHp,
@@ -20,6 +25,7 @@ import {
   dormFreeCells,
   dormLayout,
   dupeCoins,
+  isBedCell,
   isDormInterior,
   isWalkableCell,
   lootQualityWeights,
@@ -145,6 +151,140 @@ export function ghostsTargeting(s: MatchState, dormId: string): GhostState[] {
   return s.ghosts.filter((g) => g.targetDormId === dormId && g.hp > 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* 玩家移动系统（服务端权威）：坐标、碰撞、边界、上床锁定               */
+/* ------------------------------------------------------------------ */
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, n));
+}
+
+/**
+ * 指定玩家能否站在某格：
+ * - 只能在自己宿舍内部、自己宿舍的房门格与走廊活动；其他宿舍（含房门）不可进入
+ * - 床铺格不可站立（走到床边通过「上床」交互进入床上状态）
+ * - 墙体与地图外不可通行；建筑不阻挡玩家（避免在脚下建造时把玩家卡死）
+ */
+export function playerCanStandAt(p: PlayerState, cx: number, cy: number): boolean {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return false;
+  if (cx < 0 || cy < 0 || cx >= GRID_COLS || cy >= GRID_ROWS) return false;
+  if (!isWalkableCell(cx, cy)) return false;
+  if (isBedCell(cx, cy)) return false;
+  const layout = dormAtCell(cx, cy);
+  if (layout && layout.id !== p.dormId) return false;
+  return true;
+}
+
+/** 把玩家放到指定格中心（出生点/测试用，不校验可达性） */
+export function placePlayerAtCell(p: PlayerState, cx: number, cy: number): void {
+  p.x = cx + 0.5;
+  p.y = cy + 0.5;
+  p.moveDx = 0;
+  p.moveDy = 0;
+  p.moveAt = Date.now();
+}
+
+/** 玩家在所属宿舍的出生点（宿舍内前两个空地格，按同宿舍顺序分配） */
+export function spawnCellFor(s: MatchState, p: PlayerState): Cell {
+  if (p.dormId) {
+    const cells = dormFreeCells(p.dormId);
+    if (cells.length > 0) {
+      const roommates = s.players.filter((o) => o.dormId === p.dormId);
+      const idx = Math.max(0, roommates.findIndex((o) => o.id === p.id));
+      return cells[idx % cells.length];
+    }
+  }
+  return { x: 12, y: 1 };
+}
+
+/** 把玩家安置到所属宿舍的出生点并解除上床状态（开局/过关重置时调用） */
+export function respawnPlayer(s: MatchState, p: PlayerState): void {
+  const cell = spawnCellFor(s, p);
+  p.x = cell.x + 0.5;
+  p.y = cell.y + 0.5;
+  p.inBed = false;
+  p.moveDx = 0;
+  p.moveDy = 0;
+  p.moveAt = Date.now();
+}
+
+/** 旧存档/缺失字段补齐：保证每名玩家都有合法坐标与上床状态 */
+function ensurePlayerMovement(p: PlayerState): void {
+  if (typeof p.inBed !== "boolean") p.inBed = false;
+  if (typeof p.moveDx !== "number" || !Number.isFinite(p.moveDx)) p.moveDx = 0;
+  if (typeof p.moveDy !== "number" || !Number.isFinite(p.moveDy)) p.moveDy = 0;
+  if (typeof p.moveAt !== "number" || !Number.isFinite(p.moveAt)) p.moveAt = Date.now();
+  const valid =
+    typeof p.x === "number" &&
+    typeof p.y === "number" &&
+    Number.isFinite(p.x) &&
+    Number.isFinite(p.y) &&
+    p.x >= 0 &&
+    p.x < GRID_COLS &&
+    p.y >= 0 &&
+    p.y < GRID_ROWS;
+  if (!valid) {
+    const cells = p.dormId ? dormFreeCells(p.dormId) : [];
+    const cell = cells.length > 0 ? cells[0] : { x: 12, y: 1 };
+    p.x = cell.x + 0.5;
+    p.y = cell.y + 0.5;
+  }
+  if (p.inBed) {
+    p.moveDx = 0;
+    p.moveDy = 0;
+  }
+}
+
+/**
+ * 把玩家按当前方向推进 dt 秒：速度上限 PLAYER_SPEED 格/秒，斜向归一化，
+ * 分轴步进（撞墙时可沿另一轴滑动），单次最多结算 2 秒，客户端无法直接指定坐标。
+ */
+export function advancePlayer(s: MatchState, p: PlayerState, dtSec: number): boolean {
+  const dx = p.moveDx ?? 0;
+  const dy = p.moveDy ?? 0;
+  if (!p.alive || p.inBed || (dx === 0 && dy === 0) || dtSec <= 0) return false;
+  const len = Math.hypot(dx, dy);
+  if (len === 0) return false;
+  // 方向向量长度限制为 ≤1（斜向不超速）
+  const ndx = dx / Math.max(1, len);
+  const ndy = dy / Math.max(1, len);
+  let remaining = PLAYER_SPEED * Math.min(dtSec, 2);
+  const x0 = typeof p.x === "number" ? p.x : 0;
+  const y0 = typeof p.y === "number" ? p.y : 0;
+  let x = x0;
+  let y = y0;
+  const STEP = 0.1;
+  while (remaining > 1e-6) {
+    const step = Math.min(STEP, remaining);
+    remaining -= step;
+    const nx = x + ndx * step;
+    if (playerCanStandAt(p, Math.floor(nx), Math.floor(y))) x = nx;
+    const ny = y + ndy * step;
+    if (playerCanStandAt(p, Math.floor(x), Math.floor(ny))) y = ny;
+  }
+  p.x = x;
+  p.y = y;
+  return Math.abs(x - x0) > 1e-9 || Math.abs(y - y0) > 1e-9;
+}
+
+/** 按真实经过时间结算玩家移动（防止重复计时：每次结算后刷新 moveAt） */
+function integratePlayer(s: MatchState, p: PlayerState, now: number): void {
+  const last = typeof p.moveAt === "number" ? p.moveAt : now;
+  const dt = Math.max(0, Math.min(2, (now - last) / 1000));
+  if (dt > 0 && typeof p.x === "number" && typeof p.y === "number") advancePlayer(s, p, dt);
+  p.moveAt = now;
+}
+
+/** 到本宿舍最近床格中心的距离（上床交互校验用） */
+export function nearestBedDistance(dormId: string, x: number, y: number): { cell: Cell; distance: number } {
+  const layout = dormLayout(dormId);
+  let best: { cell: Cell; distance: number } | undefined;
+  for (const bed of layout.bed) {
+    const distance = Math.hypot(x - (bed.x + 0.5), y - (bed.y + 0.5));
+    if (!best || distance < best.distance) best = { cell: bed, distance };
+  }
+  return best ?? { cell: layout.bed[0], distance: Number.POSITIVE_INFINITY };
+}
+
 /** 每关开局：宿舍独立重置（门/床/资源/建筑/奖励/背包全部归零） */
 export function resetDormForLevel(dorm: DormState): void {
   dorm.status = "active";
@@ -209,10 +349,11 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
         killCd: g.killCd ?? 8,
         level: g.level ?? (typeof r.wave === "number" ? r.wave : 1),
       }));
-    const players = (Array.isArray(r.players) ? (r.players as PlayerState[]) : []).map((p) => ({
-      ...p,
-      dormId: p.dormId ?? null,
-    }));
+    const players = (Array.isArray(r.players) ? (r.players as PlayerState[]) : []).map((p) => {
+      const next = { ...p, dormId: p.dormId ?? null };
+      ensurePlayerMovement(next);
+      return next;
+    });
     return {
       ...fresh,
       ...(r as Partial<MatchState>),
@@ -273,6 +414,7 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     ...humans.map((p) => ({ ...p, dormId: DORM_LAYOUTS[0].id, spectatingDormId: p.spectatingDormId ?? null })),
     ...ais.map((p, i) => ({ ...p, dormId: DORM_LAYOUTS[1 + (i % 4)].id })),
   ];
+  for (const p of players) ensurePlayerMovement(p);
   const legacyGhost = r.ghost as Partial<GhostState> | undefined;
   const ghosts: GhostState[] =
     legacyGhost && typeof legacyGhost.hp === "number" && legacyGhost.hp > 0
@@ -531,6 +673,15 @@ export function pickupLoot(s: MatchState, p: PlayerState, lootId: string): void 
   if (dorm.status !== "active") throw new Error("本宿舍已失守，无法拾取");
   const limit = pickupLimit(s.wave);
   if ((p.pickupsThisWave ?? 0) >= limit) throw new Error(`本关拾取额度已用完（${limit} 件）`);
+  // 真实位置拾取：真人必须走到奖励旁（相邻 1 格内，欧氏距离 ≤ PICKUP_RANGE）且未上床；
+  // AI 伙伴由系统自动竞争，不受移动距离限制。
+  if (!p.isAI) {
+    if (p.inBed) throw new Error("已上床，本关内无法移动拾取，请在上床前拾取");
+    const px = typeof p.x === "number" ? p.x : -999;
+    const py = typeof p.y === "number" ? p.y : -999;
+    const dist = Math.hypot(px - (loot.x + 0.5), py - (loot.y + 0.5));
+    if (dist > PICKUP_RANGE) throw new Error("距离太远：请走到奖励旁再拾取");
+  }
   loot.claimedBy = p.id;
   p.pickupsThisWave = (p.pickupsThisWave ?? 0) + 1;
   applyLoot(s, dorm, loot, p);
@@ -746,6 +897,8 @@ function onWaveCleared(s: MatchState): void {
     p.alive = true;
     p.pickupsThisWave = 0;
     p.spectatingDormId = null;
+    // 过关重置：解除上床锁定并回到宿舍出生点，下一关重新可自由移动
+    respawnPlayer(s, p);
   }
   s.lastDrops = [];
   s.interLeft = INTER_WAVE_TICKS;
@@ -940,9 +1093,21 @@ function aiAct(s: MatchState, dorm: DormState): void {
 /* ------------------------------------------------------------------ */
 /* 主循环 tick（服务端 alarm 每秒调用一次）                             */
 /* ------------------------------------------------------------------ */
-export function tick(s: MatchState): void {
+export function tick(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
   s.elapsed++;
+
+  // 0) 玩家移动积分：按真实经过时间推进（上床/阵亡/失守/无方向不移动）
+  for (const p of s.players) {
+    if (!p.alive || p.inBed || !p.dormId) continue;
+    const dorm = s.dorms.find((d) => d.id === p.dormId);
+    if (!dorm || dorm.status !== "active") continue;
+    if (typeof p.x !== "number" || typeof p.y !== "number") {
+      respawnPlayer(s, p);
+      continue;
+    }
+    integratePlayer(s, p, now);
+  }
 
   // 1) 各宿舍独立经济 / 维修 / 冻结恢复 / AI 行为
   for (const dorm of s.dorms) {
@@ -1133,6 +1298,7 @@ export function autoAssignDorm(s: MatchState, p: PlayerState): void {
   const humanDorm = candidates.find((d) => s.players.some((x) => !x.isAI && x.dormId === d.id));
   const target = humanDorm ?? [...candidates].sort((a, b) => count(a.id) - count(b.id))[0];
   p.dormId = target.id;
+  if (s.status === "playing") respawnPlayer(s, p);
 }
 
 /** AI 选宿舍：优先陪伴落单的真人，其次分散到空宿舍，绝不占满所有可选宿舍。 */
@@ -1201,6 +1367,7 @@ function startMatch(s: MatchState): void {
     p.alive = true;
     p.pickupsThisWave = 0;
     p.spectatingDormId = null;
+    respawnPlayer(s, p);
   }
   spawnWave(s);
   pushLog(s, "双人守夜开始！四名 AI 伙伴已入住各自宿舍");
@@ -1209,7 +1376,20 @@ function startMatch(s: MatchState): void {
 function resetMatch(s: MatchState): void {
   const humans = s.players
     .filter((p) => !p.isAI)
-    .map((p) => ({ ...p, ready: false, alive: true, dormId: null, pickupsThisWave: 0, spectatingDormId: null }));
+    .map((p) => ({
+      ...p,
+      ready: false,
+      alive: true,
+      dormId: null,
+      pickupsThisWave: 0,
+      spectatingDormId: null,
+      x: 0,
+      y: 0,
+      inBed: false,
+      moveDx: 0,
+      moveDy: 0,
+      moveAt: Date.now(),
+    }));
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
   const fresh = createMatch(s.roomId);
   Object.assign(s, fresh, keep, { players: humans });
@@ -1270,8 +1450,51 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
   const dorm = dormOfPlayer(s, p);
   if (!dorm) throw new Error("尚未选择宿舍");
   if (dorm.status !== "active") throw new Error("本宿舍已失守，只能观战");
+  // 先把上一段移动按真实时间结算到当前时刻，再做距离/位置相关校验
+  if (typeof p.x !== "number" || typeof p.y !== "number") respawnPlayer(s, p);
+  integratePlayer(s, p, Date.now());
 
   switch (a.type) {
+    case "move": {
+      if (p.inBed) throw new Error("已上床，本关内不能再移动");
+      let dx = Number(a.dx);
+      let dy = Number(a.dy);
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+        dx = 0;
+        dy = 0;
+      }
+      // 服务端限幅：每轴 [-1,1]，总长 ≤1（斜向不超速），极小输入视为停止
+      dx = clamp(dx, -1, 1);
+      dy = clamp(dy, -1, 1);
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        dx /= len;
+        dy /= len;
+      }
+      if (Math.hypot(dx, dy) < 0.05) {
+        dx = 0;
+        dy = 0;
+      }
+      p.moveDx = dx;
+      p.moveDy = dy;
+      p.moveAt = Date.now();
+      break;
+    }
+    case "bed": {
+      if (p.inBed) throw new Error("你已经在床上了");
+      const px = p.x as number;
+      const py = p.y as number;
+      const nearest = nearestBedDistance(dorm.id, px, py);
+      if (nearest.distance > BED_REACH) throw new Error("请先走到床边再上床");
+      p.inBed = true;
+      p.x = nearest.cell.x + 0.5;
+      p.y = nearest.cell.y + 0.5;
+      p.moveDx = 0;
+      p.moveDy = 0;
+      p.moveAt = Date.now();
+      pushLog(s, `${p.name} 上床了（本关内不可自由移动，仍可用界面建造/升级/使用道具）`);
+      break;
+    }
     case "pickup-loot": {
       pickupLoot(s, p, a.lootId);
       break;

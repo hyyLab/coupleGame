@@ -8,7 +8,7 @@ import {
   tick,
 } from "../worker/game";
 import { dormLayout, pickupLimit } from "../src/game/catalog";
-import type { DormState, MatchState } from "../src/game/types";
+import type { DormState, GroundLoot, MatchState, PlayerState } from "../src/game/types";
 
 function slot(dormId: string, index: number): { x: number; y: number } {
   return dormLayout(dormId).slots[index];
@@ -16,6 +16,12 @@ function slot(dormId: string, index: number): { x: number; y: number } {
 
 function dorm(s: MatchState, id = "dorm-1"): DormState {
   return s.dorms.find((d) => d.id === id)!;
+}
+
+/** 把玩家放到奖励所在格中心（模拟玩家已走到奖励旁，满足真实位置拾取校验） */
+function standAt(p: PlayerState, loot: GroundLoot): void {
+  p.x = loot.x + 0.5;
+  p.y = loot.y + 0.5;
 }
 
 /** 创建并开始一局：真人 A/B 住进指定宿舍（默认同住 dorm-1） */
@@ -177,6 +183,7 @@ describe("完整六宿舍对局流程", () => {
     tick(s);
     tick(s);
     const loot = dorm(s).groundLoot.find((l) => !l.claimedBy)!;
+    standAt(s.players.find((p) => p.id === "b")!, loot);
     applyAction(s, "b", { type: "pickup-loot", lootId: loot.id });
     s.collection["pulse"] = 1;
     s.pity.epic = 3;
@@ -221,8 +228,13 @@ describe("完整六宿舍对局流程", () => {
     const s = startMatch(9);
     // 第 1 关：每人 1 件
     const l1 = dorm(s).groundLoot.filter((l) => !l.claimedBy);
+    const pa = s.players.find((p) => p.id === "a")!;
+    const pb = s.players.find((p) => p.id === "b")!;
+    standAt(pa, l1[0]);
     applyAction(s, "a", { type: "pickup-loot", lootId: l1[0].id });
+    standAt(pa, l1[1]);
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: l1[1].id })).toThrow("本关拾取额度已用完");
+    standAt(pb, l1[1]);
     applyAction(s, "b", { type: "pickup-loot", lootId: l1[1].id });
     expect(s.players.find((p) => p.id === "a")!.pickupsThisWave).toBe(1);
     expect(s.players.find((p) => p.id === "b")!.pickupsThisWave).toBe(1);
@@ -234,11 +246,13 @@ describe("完整六宿舍对局流程", () => {
     expect(pickupLimit(7)).toBe(3);
     const loots = dorm(s).groundLoot;
     expect(loots.length).toBeGreaterThanOrEqual(3);
-    applyAction(s, "a", { type: "pickup-loot", lootId: loots[0].id });
-    applyAction(s, "a", { type: "pickup-loot", lootId: loots[1].id });
-    applyAction(s, "a", { type: "pickup-loot", lootId: loots[2].id });
+    for (let i = 0; i < 3; i++) {
+      standAt(pa, loots[i]);
+      applyAction(s, "a", { type: "pickup-loot", lootId: loots[i].id });
+    }
     expect(s.players.find((p) => p.id === "a")!.pickupsThisWave).toBe(3);
     if (loots.length > 3) {
+      standAt(pa, loots[3]);
       expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: loots[3].id })).toThrow("本关拾取额度已用完");
     }
   });
