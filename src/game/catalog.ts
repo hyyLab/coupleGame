@@ -193,9 +193,15 @@ export const DORM_BASE_COINS = 300;
 export const DORM_BASE_DOOR_HP = 1000;
 export const DORM_BASE_BED_HP = 400;
 export const BED_UPGRADE_HP = 150;
+export const DOOR_UPGRADE_HP = 200;
 
 /** 床铺升级费用：当前等级 × 150 */
 export function bedUpgradeCost(level: number): number {
+  return 150 * level;
+}
+
+/** 房门升级费用：当前等级 × 150（与床铺一致） */
+export function doorUpgradeCost(level: number): number {
   return 150 * level;
 }
 

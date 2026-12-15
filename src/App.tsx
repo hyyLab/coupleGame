@@ -5,6 +5,7 @@ import { RoomClient, type ConnState } from "./game/client";
 import {
   BED_REACH,
   DORM_LAYOUTS,
+  DOOR_UPGRADE_HP,
   MAX_BUILDINGS,
   MAX_BUILDING_LEVEL,
   PICKUP_RANGE,
@@ -12,6 +13,7 @@ import {
   boxInfo,
   buildingInfo,
   buildingUpgradeCost,
+  doorUpgradeCost,
   dormAtCell,
   dormLayout,
   dupeCoins,
@@ -549,10 +551,11 @@ export default function App() {
               <li>六间宿舍各自拥有独立的金币、科技、房门、床铺与建筑；同宿舍的两个人共享全部资源。</li>
               <li>大厅里可以自由选择宿舍（每间最多 2 人），开局后宿舍锁定、不能换房。</li>
               <li>每关会有多只猛鬼从上方走廊入侵并随机选择宿舍；它们会改变目标、拆墙、撞门、啃床，还会逐个击倒角色。</li>
-              <li>开局后先点地图上的空心圆选择建筑位，再点下方建筑按钮建造；点击地面奖励标记可直接拾取。</li>
-              <li>床铺或房门耐久归零、或宿舍全员阵亡，该宿舍失守；所有真人阵亡后整局结束并记录最高关卡。</li>
+              <li>房门未破前猛鬼只能停在门口撞门，无法进入宿舍；房门被撞破后猛鬼会闯入啃咬床铺。房门与床铺都可以用金币升级。</li>
+              <li>开局后先点地图上的空心圆选择建筑位，再点下方建筑按钮建造；走到地面奖励旁再点击奖励标记拾取。</li>
+              <li>床铺被摧毁或宿舍全员阵亡，该宿舍失守；所有真人阵亡后整局结束并记录最高关卡。</li>
             </ol>
-            <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺等级与背包重置，所有角色恢复状态，并发放击退奖励。</small>
+            <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色恢复状态，并发放击退奖励。</small>
           </div>
         </section>
       ) : (
@@ -584,7 +587,9 @@ export default function App() {
             <div>
               <small>房门</small>
               <b>
-                {Math.ceil(viewDorm?.doorHp ?? 0)}/{viewDorm?.doorMaxHp ?? 0}
+                {viewDorm && viewDorm.doorHp <= 0
+                  ? `已破 · Lv${viewDorm.doorLevel ?? 1}`
+                  : `${Math.ceil(viewDorm?.doorHp ?? 0)}/${viewDorm?.doorMaxHp ?? 0} · Lv${viewDorm?.doorLevel ?? 1}`}
               </b>
             </div>
             <div>
@@ -783,6 +788,21 @@ export default function App() {
               <p className="muted">{buildHint}</p>
               <div className="actions">
                 <button
+                  disabled={!canAct || !myDorm || myDorm.doorHp <= 0 || myDorm.coins < doorUpgradeCost(myDorm.doorLevel)}
+                  title={
+                    myDorm && myDorm.doorHp <= 0
+                      ? "房门已被撞破，本关无法升级；下关重置后恢复"
+                      : myDorm
+                        ? `升级房门：耐久上限 +${DOOR_UPGRADE_HP} 并回复 ${DOOR_UPGRADE_HP} 点，需 ${doorUpgradeCost(myDorm.doorLevel)} 金币；房门未破前猛鬼无法进入宿舍`
+                        : ""
+                  }
+                  onClick={() => act({ type: "upgrade-door" })}
+                >
+                  {myDorm && myDorm.doorHp <= 0
+                    ? `房门已破 · Lv${myDorm.doorLevel}`
+                    : `升级房门 Lv${myDorm?.doorLevel ?? 1} · ${doorUpgradeCost(myDorm?.doorLevel ?? 1)} 金币`}
+                </button>
+                <button
                   disabled={!canAct || !myDorm || myDorm.coins < bedUpgradeCost(myDorm.bedLevel)}
                   title={myDorm ? `升级床铺：+150 床耐久，需 ${bedUpgradeCost(myDorm.bedLevel)} 金币` : ""}
                   onClick={() => act({ type: "upgrade-bed" })}
@@ -960,7 +980,10 @@ export default function App() {
                       金币 {d.coins} · 科技 {d.tech} · 建筑 {d.buildings.length}/{MAX_BUILDINGS}
                     </small>
                     <div className="mini-bars">
-                      <span>门 {Math.ceil(d.doorHp)}/{d.doorMaxHp}</span>
+                      <span>
+                        门 Lv{d.doorLevel} {Math.ceil(d.doorHp)}/{d.doorMaxHp}
+                        {d.doorHp <= 0 ? " · 已破" : ""}
+                      </span>
                       <span>
                         床 {Math.ceil(d.bedHp)}/{d.bedMaxHp} · Lv{d.bedLevel}
                       </span>

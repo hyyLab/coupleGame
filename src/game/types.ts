@@ -5,7 +5,7 @@ export type BoxKind = "normal" | "advanced" | "dream" | "team" | "abyss";
 
 /** 整局状态：lobby 选房准备 → playing 守夜中 → ended 所有真人阵亡 */
 export type MatchStatus = "lobby" | "playing" | "ended";
-/** 单间宿舍状态：active 正常守夜 / failed 失守（全员阵亡或门床被毁） */
+/** 单间宿舍状态：active 正常守夜 / failed 失守（床铺被毁或全员阵亡） */
 export type DormStatus = "active" | "failed";
 /** 地面奖励四档品质 */
 export type LootQuality = "common" | "rare" | "epic" | "legendary";
@@ -109,8 +109,10 @@ export interface DormState {
   tech: number;
   teamEnergy: number;
   abyssShards: number;
+  /** 房门耐久：>0 时房门完好、可阻挡猛鬼进入宿舍；归零即被撞破，猛鬼可闯入 */
   doorHp: number;
   doorMaxHp: number;
+  doorLevel: number;
   bedHp: number;
   bedMaxHp: number;
   bedLevel: number;
@@ -159,6 +161,7 @@ export type ClientAction =
   | { type: "choose-dorm"; dormId: string }
   | { type: "spectate"; dormId: string | null }
   | { type: "upgrade-bed" }
+  | { type: "upgrade-door" }
   | { type: "upgrade-building"; x: number; y: number }
   | { type: "build"; kind: BuildingKind; x: number; y: number }
   | { type: "sell"; x: number; y: number }

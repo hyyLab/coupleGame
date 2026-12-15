@@ -4,6 +4,7 @@ import {
   DORM_BASE_BED_HP,
   DORM_BASE_COINS,
   DORM_BASE_DOOR_HP,
+  DOOR_UPGRADE_HP,
   DORM_CAPACITY,
   DORM_LAYOUTS,
   FROST_RANGE,
@@ -21,6 +22,7 @@ import {
   buildingInfo,
   buildingUpgradeCost,
   boxInfo,
+  doorUpgradeCost,
   dormAtCell,
   dormFreeCells,
   dormLayout,
@@ -88,6 +90,7 @@ export function createDorm(layout: DormLayout): DormState {
     abyssShards: 0,
     doorHp: DORM_BASE_DOOR_HP,
     doorMaxHp: DORM_BASE_DOOR_HP,
+    doorLevel: 1,
     bedHp: DORM_BASE_BED_HP,
     bedMaxHp: DORM_BASE_BED_HP,
     bedLevel: 1,
@@ -285,7 +288,7 @@ export function nearestBedDistance(dormId: string, x: number, y: number): { cell
   return best ?? { cell: layout.bed[0], distance: Number.POSITIVE_INFINITY };
 }
 
-/** 每关开局：宿舍独立重置（门/床/资源/建筑/奖励/背包全部归零） */
+/** 每关开局：宿舍独立重置（门/床等级、耐久、资源、建筑、奖励、背包全部归零） */
 export function resetDormForLevel(dorm: DormState): void {
   dorm.status = "active";
   dorm.coins = DORM_BASE_COINS;
@@ -294,6 +297,7 @@ export function resetDormForLevel(dorm: DormState): void {
   dorm.abyssShards = 0;
   dorm.doorMaxHp = DORM_BASE_DOOR_HP;
   dorm.doorHp = DORM_BASE_DOOR_HP;
+  dorm.doorLevel = 1;
   dorm.bedMaxHp = DORM_BASE_BED_HP;
   dorm.bedHp = DORM_BASE_BED_HP;
   dorm.bedLevel = 1;
@@ -326,6 +330,7 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
         buildings: stored?.buildings ?? [],
         groundLoot: stored?.groundLoot ?? [],
         inventory: stored?.inventory ?? [],
+        doorLevel: typeof stored?.doorLevel === "number" && stored.doorLevel >= 1 ? stored.doorLevel : 1,
       } as DormState;
     });
     const rawGhosts = Array.isArray(r.ghosts) ? (r.ghosts as Partial<GhostState>[]) : [];
@@ -389,6 +394,7 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     abyssShards: typeof r.abyssShards === "number" ? r.abyssShards : 0,
     doorHp: typeof r.doorHp === "number" ? r.doorHp : DORM_BASE_DOOR_HP,
     doorMaxHp: typeof r.doorMaxHp === "number" ? r.doorMaxHp : DORM_BASE_DOOR_HP,
+    doorLevel: typeof r.doorLevel === "number" && r.doorLevel >= 1 ? r.doorLevel : 1,
     bedHp: typeof r.bedHp === "number" ? r.bedHp : DORM_BASE_BED_HP,
     bedMaxHp: typeof r.bedMaxHp === "number" ? r.bedMaxHp : DORM_BASE_BED_HP,
     bedLevel: typeof r.bedLevel === "number" ? r.bedLevel : 1,
@@ -471,15 +477,25 @@ function wallAt(s: MatchState, x: number, y: number): Building | undefined {
 }
 
 /**
- * 猛鬼寻路：从 from 出发，目标是 targetDormId 的双人床。
- * passWall=false 时屏障不可通行；passWall=true 时屏障可通行但代价更高（10）。
+ * 猛鬼寻路：目标是 targetDormId 的双人床。
+ * - 房门完好（doorHp > 0）时，房门阻挡猛鬼：从走廊/门外出发的路径只到房门格为止，
+ *   猛鬼只能停在门口撞门，不能穿过房门进入宿舍内部；房门被撞破（doorHp <= 0）后才可前往床铺。
+ * - 已在目标宿舍内部（例如门破后闯入）时仍以双人床为目标。
+ * - passWall=false 时屏障不可通行；passWall=true 时屏障可通行但代价更高（10）。
  */
 export function bfs(s: MatchState, from: Cell, targetDormId: string, passWall: boolean): Cell[] {
   const dist = new Map<string, number>();
   const prev = new Map<string, string>();
   const startKey = `${from.x},${from.y}`;
   const layout = dormLayout(targetDormId);
-  const targetKeys = new Set(layout.bed.map((b) => `${b.x},${b.y}`));
+  const targetDorm = s.dorms.find((d) => d.id === targetDormId);
+  const doorBroken = !targetDorm || targetDorm.doorHp <= 0;
+  const fromInside = isDormInterior(layout, from.x, from.y);
+  // 门未破且从门外出发：终点设为房门格；门破或已在内部：终点为床铺
+  const targetKeys =
+    doorBroken || fromInside
+      ? new Set(layout.bed.map((b) => `${b.x},${b.y}`))
+      : new Set([`${layout.door.x},${layout.door.y}`]);
   const frontier: { x: number; y: number; cost: number }[] = [{ ...from, cost: 0 }];
   dist.set(startKey, 0);
   let best: string | null = null;
@@ -501,6 +517,8 @@ export function bfs(s: MatchState, from: Cell, targetDormId: string, passWall: b
     ];
     for (const n of neighbors) {
       if (!isWalkableCell(n.x, n.y)) continue;
+      // 门未破时禁止从门外踏入目标宿舍内部（房门格本身仍可到达，用于门口撞门）
+      if (!doorBroken && !fromInside && isDormInterior(layout, n.x, n.y)) continue;
       const wall = wallAt(s, n.x, n.y);
       if (wall && !passWall) continue;
       const nextKey = `${n.x},${n.y}`;
@@ -626,7 +644,13 @@ function applyLoot(s: MatchState, dorm: DormState, loot: GroundLoot, p: PlayerSt
   } else if (loot.kind === "tech") {
     dorm.tech += loot.amount;
   } else if (loot.kind === "repair") {
-    dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + loot.amount);
+    if (dorm.doorHp <= 0) {
+      // 房门已被撞破：维修物资折算为金币，避免奖励完全作废
+      dorm.coins += loot.amount;
+      effectText = `房门已破，折算 +${loot.amount} 金币`;
+    } else {
+      dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + loot.amount);
+    }
   } else if (loot.kind === "tower") {
     const layout = dormLayout(dorm.id);
     const used = new Set(dorm.buildings.map((b) => `${b.x},${b.y}`));
@@ -772,12 +796,13 @@ export function releaseExpiredSeats(s: MatchState, ids: Set<string>): void {
   checkMatchEnd(s);
 }
 
-function damageDormDoor(s: MatchState, dorm: DormState, amount: number, ghost?: GhostState): void {
-  if (dorm.status !== "active") return;
+/** 房门受损：耐久归零即被撞破（门破后猛鬼可闯入宿舍，但宿舍不会仅因门破立刻失守）。 */
+function damageDormDoor(s: MatchState, dorm: DormState, amount: number): void {
+  if (dorm.status !== "active" || dorm.doorHp <= 0) return;
   dorm.doorHp -= amount;
   if (dorm.doorHp <= 0) {
     dorm.doorHp = 0;
-    failDorm(s, dorm, "door", ghost);
+    pushLog(s, `${dorm.name} 的房门被猛鬼撞破！猛鬼闯入了宿舍`);
   }
 }
 
@@ -948,9 +973,12 @@ function castSkill(s: MatchState, ghost: GhostState, dorm: DormState): void {
       target.hp -= 45;
       pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：屏障受损`);
       if (target.hp <= 0) destroyBuilding(s, dorm, target);
-    } else if (isDormInterior(layout, cx, cy) || (cx === layout.door.x && cy === layout.door.y)) {
-      damageDormDoor(s, dorm, 30, ghost);
+    } else if (cx === layout.door.x && cy === layout.door.y && dorm.doorHp > 0) {
+      damageDormDoor(s, dorm, 30);
       pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：房门被侵蚀 30 点`);
+    } else if (isDormInterior(layout, cx, cy) && dorm.doorHp <= 0) {
+      damageDormBed(s, dorm, 30, ghost);
+      pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：床铺被侵蚀 30 点`);
     }
   } else {
     dorm.frozen = 2;
@@ -997,18 +1025,18 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   const cy = Math.round(ghost.y);
   const door = dormLayout(target.id).door;
   const onDoor = cx === door.x && cy === door.y;
-  // 站在目标宿舍门口：每秒撞击房门（腐蚀路线伤害更高）
-  if (onDoor) {
-    damageDormDoor(s, target, atk * (ghost.path === "corrosive" ? 1.25 : 1), ghost);
+  // 站在目标宿舍门口且房门完好：每秒撞击房门（腐蚀路线伤害更高）；门破后不再撞门，直接闯入
+  if (onDoor && target.doorHp > 0) {
+    damageDormDoor(s, target, atk * (ghost.path === "corrosive" ? 1.25 : 1));
     if (target.status !== "active") return;
   }
-  // 朝目标宿舍的双人床寻路移动
+  // 朝目标宿舍寻路：房门未破时只能走到门口，门被撞破后才前往双人床
   const free = bfs(s, { x: cx, y: cy }, target.id, false);
   const slow = slowFactorAt(s, ghost.x, ghost.y);
   if (free.length > 0) {
     advance(ghost, free[0], ghost.speed * slow);
-  } else if (!onDoor) {
-    // 无自由路径：撞墙拆墙
+  } else if (!(onDoor && target.doorHp > 0)) {
+    // 无自由路径（门破后被屏障封死等）：撞墙拆墙
     const brk = bfs(s, { x: cx, y: cy }, target.id, true);
     const next = brk[0];
     if (next) {
@@ -1157,13 +1185,11 @@ export function tick(s: MatchState, now: number = Date.now()): void {
   // 4) 移除被击退的猛鬼
   removeDeadGhosts(s);
 
-  // 5) 兜底检查门/床耐久归零的宿舍
+  // 5) 兜底检查床铺耐久归零的宿舍（房门归零仅表示门被撞破，猛鬼可闯入，不等于宿舍失守）
   for (const dorm of s.dorms) {
     if (dorm.status !== "active") continue;
-    if (dorm.doorHp <= 0) {
-      dorm.doorHp = 0;
-      failDorm(s, dorm, "door");
-    } else if (dorm.bedHp <= 0) {
+    if (dorm.doorHp < 0) dorm.doorHp = 0;
+    if (dorm.bedHp <= 0) {
       dorm.bedHp = 0;
       failDorm(s, dorm, "bed");
     }
@@ -1499,6 +1525,17 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
       pickupLoot(s, p, a.lootId);
       break;
     }
+    case "upgrade-door": {
+      if (dorm.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
+      const cost = doorUpgradeCost(dorm.doorLevel);
+      if (dorm.coins < cost) throw new Error("金币不足");
+      dorm.coins -= cost;
+      dorm.doorLevel++;
+      dorm.doorMaxHp += DOOR_UPGRADE_HP;
+      dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + DOOR_UPGRADE_HP);
+      pushLog(s, `${dorm.name} 房门升级到 Lv${dorm.doorLevel}（耐久上限 +${DOOR_UPGRADE_HP}）`);
+      break;
+    }
     case "upgrade-bed": {
       const cost = bedUpgradeCost(dorm.bedLevel);
       if (dorm.coins < cost) throw new Error("金币不足");
@@ -1559,6 +1596,9 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
       // 先校验使用条件，再消耗道具；无目标时不能吞掉玩家的道具。
       if ((x.baseId === "frost-bomb" || x.baseId === "pulse") && targets.length === 0) {
         throw new Error("当前没有猛鬼袭击本宿舍");
+      }
+      if (x.baseId === "repair-kit" && dorm.doorHp <= 0) {
+        throw new Error("房门已被撞破，本关无法修复");
       }
       dorm.inventory.splice(i, 1);
       if (x.baseId === "repair-kit") {

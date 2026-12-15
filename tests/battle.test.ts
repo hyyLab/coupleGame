@@ -14,9 +14,11 @@ import {
   tick,
 } from "../worker/game";
 import {
+  DOOR_UPGRADE_HP,
   MAX_BUILDING_LEVEL,
   buildingInfo,
   buildingUpgradeCost,
+  doorUpgradeCost,
   dormFreeCells,
   dormLayout,
   pickupLimit,
@@ -189,29 +191,119 @@ describe("建造系统（六宿舍）", () => {
     expect(door1 - door2).toBeGreaterThanOrEqual(g.attack * 0.9);
     expect(Math.round(g.x)).toBe(door.x);
     expect(Math.round(g.y)).toBe(door.y);
+    // 门未破前猛鬼无法进入宿舍内部，床铺不受影响
+    expect(dorm(s).bedHp).toBe(400);
   });
 
   it("寻路会优先绕过高代价屏障，而不是错误地先穿墙", () => {
     const s = makePlaying();
     const wallSlot = slot("dorm-1", 0);
     buildStructure(s, dorm(s), "wall", wallSlot.x, wallSlot.y);
+    // 房门被撞破后猛鬼才会进入宿舍内部并寻路到床铺
+    dorm(s).doorHp = 0;
     const route = bfs(s, dormLayout("dorm-1").door, "dorm-1", true);
     expect(route.length).toBeGreaterThan(0);
     expect(route.some((step) => step.x === wallSlot.x && step.y === wallSlot.y)).toBe(false);
     expect(dormLayout("dorm-1").bed).toContainEqual(route[route.length - 1]);
   });
 
-  it("墙封路时寻路失败，撤墙后恢复", () => {
+  it("墙封路时寻路失败，撤墙后恢复（门未破时无论是否越墙都不可进入）", () => {
     const s = makePlaying();
     for (const idx of [0, 1, 3]) {
       const sl = slot("dorm-1", idx);
       applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
     }
     const door = dormLayout("dorm-1").door;
+    // 门未破：门口出发无法进入宿舍内部
+    expect(bfs(s, door, "dorm-1", false)).toEqual([]);
+    expect(bfs(s, door, "dorm-1", true)).toEqual([]);
+    // 门破后被屏障封死仍无路，撤掉封门屏障后恢复
+    dorm(s).doorHp = 0;
     expect(bfs(s, door, "dorm-1", false)).toEqual([]);
     const blocker = slot("dorm-1", 3);
     applyAction(s, "a", { type: "sell", x: blocker.x, y: blocker.y });
     expect(bfs(s, door, "dorm-1", false).length).toBeGreaterThan(0);
+  });
+});
+
+describe("房门升级与门未破阻挡", () => {
+  it("房门可升级：消耗金币、等级与耐久上限提升并回复耐久", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    d.doorHp = 500;
+    const before = d.coins;
+    applyAction(s, "a", { type: "upgrade-door" });
+    expect(d.doorLevel).toBe(2);
+    expect(d.doorMaxHp).toBe(1000 + DOOR_UPGRADE_HP);
+    expect(d.doorHp).toBe(500 + DOOR_UPGRADE_HP);
+    expect(d.coins).toBe(before - doorUpgradeCost(1));
+
+    // 满耐久升级不会溢出上限
+    d.coins = 10000;
+    d.doorHp = d.doorMaxHp;
+    applyAction(s, "a", { type: "upgrade-door" });
+    expect(d.doorLevel).toBe(3);
+    expect(d.doorMaxHp).toBe(1000 + DOOR_UPGRADE_HP * 2);
+    expect(d.doorHp).toBe(d.doorMaxHp);
+    expect(d.coins).toBe(10000 - doorUpgradeCost(2));
+  });
+
+  it("金币不足或房门已破时不能升级房门", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    d.coins = 10;
+    expect(() => applyAction(s, "a", { type: "upgrade-door" })).toThrow("金币不足");
+    expect(d.doorLevel).toBe(1);
+    d.coins = 1000;
+    d.doorHp = 0;
+    expect(() => applyAction(s, "a", { type: "upgrade-door" })).toThrow("房门已被撞破");
+    expect(d.doorLevel).toBe(1);
+  });
+
+  it("房门已破后维修站与维修包都无法恢复房门", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    d.doorHp = 0;
+    d.inventory.push(item("repair-kit"));
+    expect(() => applyAction(s, "a", { type: "use-item", itemId: d.inventory[0].id })).toThrow("房门已被撞破");
+    expect(d.inventory).toHaveLength(1);
+    const repairSlot = slot("dorm-1", 0);
+    d.buildings.push({
+      id: "repair-broken-1",
+      kind: "repair",
+      level: 1,
+      x: repairSlot.x,
+      y: repairSlot.y,
+      hp: 100,
+      maxHp: 100,
+    });
+    tick(s);
+    expect(d.doorHp).toBe(0);
+  });
+
+  it("房门未破时猛鬼只能停在门口撞门，无法进入宿舍内部", () => {
+    const s = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y, { attack: 20, retargetCd: 99 });
+    const bedHp = dorm(s).bedHp;
+    for (let i = 0; i < 10; i++) tick(s);
+    expect(dorm(s).doorHp).toBe(1000 - 20 * 10);
+    expect(dorm(s).bedHp).toBe(bedHp);
+    expect(g.x).toBe(door.x);
+    expect(g.y).toBe(door.y);
+    expect(dorm(s).status).toBe("active");
+  });
+
+  it("走廊里的猛鬼会走到门口撞门，房门未破前不会穿过房门", () => {
+    const s = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", 12, door.y, { attack: 20, retargetCd: 99 });
+    for (let i = 0; i < 8; i++) tick(s);
+    expect(Math.round(g.x)).toBe(door.x);
+    expect(Math.round(g.y)).toBe(door.y);
+    expect(dorm(s).bedHp).toBe(400);
+    expect(dorm(s).doorHp).toBe(1000 - 20 * 4);
+    expect(dorm(s).status).toBe("active");
   });
 });
 
@@ -220,8 +312,10 @@ describe("猛鬼行为（六宿舍）", () => {
     const s = makePlaying();
     const door = dormLayout("dorm-1").door;
     placeGhost(s, "dorm-1", door.x, door.y, { path: "brute" });
+    // 先撞破房门（1000 耐久）再闯入啃床，留足 tick 上限
     let guard = 0;
-    while (s.status === "playing" && guard++ < 120) tick(s);
+    while (s.status === "playing" && guard++ < 200) tick(s);
+    expect(dorm(s).doorHp).toBe(0);
     expect(dorm(s).status).toBe("failed");
     expect(dorm(s).bedHp).toBe(0);
     expect(s.players.filter((p) => !p.isAI).every((p) => !p.alive)).toBe(true);
@@ -231,23 +325,25 @@ describe("猛鬼行为（六宿舍）", () => {
   it("寒冰装置降低猛鬼移速，升级后减速增强", () => {
     const base = makePlaying();
     const door = dormLayout("dorm-1").door;
-    placeGhost(base, "dorm-1", door.x, door.y);
+    const entryX = door.x + 1; // 房门外侧走廊格
+    placeGhost(base, "dorm-1", entryX, door.y);
     tick(base);
     const baseX = ghost(base).x;
+    expect(baseX).toBe(door.x); // 未减速时 1 tick 走到门口
 
     const slowed = makePlaying();
     const frostSlot = slot("dorm-1", 0);
     applyAction(slowed, "a", { type: "build", kind: "frost", x: frostSlot.x, y: frostSlot.y });
-    placeGhost(slowed, "dorm-1", door.x, door.y);
+    placeGhost(slowed, "dorm-1", entryX, door.y);
     tick(slowed);
     const slowedX = ghost(slowed).x;
     expect(slowedX).toBeGreaterThan(baseX);
-    expect(slowedX).toBeLessThan(door.x);
+    expect(slowedX).toBeLessThan(entryX);
 
     const upgraded = makePlaying();
     applyAction(upgraded, "a", { type: "build", kind: "frost", x: frostSlot.x, y: frostSlot.y });
     applyAction(upgraded, "b", { type: "upgrade-building", x: frostSlot.x, y: frostSlot.y });
-    placeGhost(upgraded, "dorm-1", door.x, door.y);
+    placeGhost(upgraded, "dorm-1", entryX, door.y);
     tick(upgraded);
     expect(ghost(upgraded).x).toBeGreaterThan(slowedX);
   });
@@ -412,15 +508,22 @@ describe("波次、宿舍失守与对局结束", () => {
     expect(s.players.filter((p) => !p.isAI).every((p) => p.alive)).toBe(true);
   });
 
-  it("房门耐久归零同样导致宿舍失守", () => {
+  it("房门耐久归零即被撞破，猛鬼随后闯入宿舍；床铺被毁后宿舍失守", () => {
     const s = makePlaying();
     const d = dorm(s);
     d.doorHp = 1;
     const door = dormLayout("dorm-1").door;
-    placeGhost(s, "dorm-1", door.x, door.y, { attack: 20 });
+    const g = placeGhost(s, "dorm-1", door.x, door.y, { attack: 20, retargetCd: 99 });
     tick(s);
     expect(d.doorHp).toBe(0);
+    expect(d.status).toBe("active");
+    // 门破当 tick 即可穿过房门进入宿舍内部
+    expect(g.x).toBeLessThan(door.x);
+    // 继续推进：猛鬼啃咬床铺直至床毁，宿舍失守、整局结束
+    let guard = 0;
+    while (s.status === "playing" && guard++ < 80) tick(s);
     expect(d.status).toBe("failed");
+    expect(d.bedHp).toBe(0);
     expect(s.status).toBe("ended");
   });
 });
@@ -791,7 +894,7 @@ describe("多鬼战斗系统", () => {
     expect(g.hp).toBe(hp1 - 12);
   });
 
-  it("猛鬼技能：诡影步无视屏障闪现", () => {
+  it("猛鬼技能：诡影步无法穿过未破的房门，门破后可越过屏障闪现", () => {
     const s = makePlaying();
     for (const idx of [0, 1, 3]) {
       const sl = slot("dorm-1", idx);
@@ -800,7 +903,13 @@ describe("多鬼战斗系统", () => {
     const door = dormLayout("dorm-1").door;
     const g = placeGhost(s, "dorm-1", door.x, door.y, { path: "shade", rage: 100, retargetCd: 99 });
     tick(s);
-    // 闪现越过封门的屏障进入宿舍内部（门在 x=8，封门墙在 x=6..7）
+    // 房门完好：诡影步也不能进入宿舍内部
+    expect(g.x).toBe(door.x);
+    expect(Math.round(g.y)).toBe(door.y);
+    // 房门被撞破后：诡影步无视封门屏障闪现进入内部（门在 x=8，封门墙在 x=6..7）
+    g.rage = 100;
+    dorm(s).doorHp = 0;
+    tick(s);
     expect(g.x).toBeLessThan(6);
     expect(Math.round(g.y)).toBe(door.y);
   });

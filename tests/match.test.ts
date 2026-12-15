@@ -82,6 +82,8 @@ describe("完整六宿舍对局流程", () => {
     d.bedLevel = 3;
     d.bedMaxHp = 700;
     d.bedHp = 250;
+    d.doorLevel = 3;
+    d.doorMaxHp = 1400;
     d.doorHp = 400;
     d.inventory.push({
       id: "repair-kit-x",
@@ -110,6 +112,7 @@ describe("完整六宿舍对局流程", () => {
     expect(d.bedHp).toBe(400);
     expect(d.doorHp).toBe(1000);
     expect(d.doorMaxHp).toBe(1000);
+    expect(d.doorLevel).toBe(1);
     expect(d.buildings).toHaveLength(0);
     expect(d.inventory).toHaveLength(0);
     expect(d.groundLoot).toHaveLength(0);
@@ -123,6 +126,8 @@ describe("完整六宿舍对局流程", () => {
       expect(other.buildings).toHaveLength(0);
       expect(other.bedLevel).toBe(1);
       expect(other.doorHp).toBe(1000);
+      expect(other.doorMaxHp).toBe(1000);
+      expect(other.doorLevel).toBe(1);
     }
   });
 
@@ -175,8 +180,10 @@ describe("完整六宿舍对局流程", () => {
 
   it("完整对局状态可 JSON 序列化并通过 normalizeMatchState 原样恢复", () => {
     const s = startMatch(5);
+    dorm(s).coins = 1000;
     applyAction(s, "a", { type: "build", kind: "turret", ...slot("dorm-1", 0) });
     applyAction(s, "a", { type: "upgrade-bed" });
+    applyAction(s, "a", { type: "upgrade-door" });
     // 让 AI 宿舍行动几次、人类拾取一次奖励
     tick(s);
     tick(s);
@@ -199,6 +206,8 @@ describe("完整六宿舍对局流程", () => {
     expect(restored.collection["pulse"]).toBe(1);
     expect(restored.pity.epic).toBe(3);
     expect(dorm(restored).bedLevel).toBe(2);
+    expect(dorm(restored).doorLevel).toBe(2);
+    expect(dorm(restored).doorMaxHp).toBe(1200);
     expect(dorm(restored).buildings).toHaveLength(1);
     expect(dorm(restored).groundLoot.find((l) => l.id === loot.id)!.claimedBy).toBe("b");
     expect(restored.players.find((p) => p.id === "b")!.pickupsThisWave).toBe(1);
@@ -206,6 +215,18 @@ describe("完整六宿舍对局流程", () => {
     const before = restored.elapsed;
     tick(restored);
     expect(restored.elapsed).toBe(before + 1);
+  });
+
+  it("旧存档缺少 doorLevel 时自动补为 1 并保留门耐久", () => {
+    const s = startMatch(1);
+    const raw = JSON.parse(JSON.stringify(s));
+    delete raw.dorms[0].doorLevel;
+    raw.dorms[0].doorHp = 800;
+    raw.dorms[0].doorMaxHp = 1000;
+    const restored = normalizeMatchState(raw)!;
+    expect(restored.dorms[0].doorLevel).toBe(1);
+    expect(restored.dorms[0].doorHp).toBe(800);
+    expect(restored.dorms[0].doorMaxHp).toBe(1000);
   });
 
   it("两名真人分住不同宿舍时，各自只能操作自己的宿舍", () => {

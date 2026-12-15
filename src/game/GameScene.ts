@@ -410,19 +410,30 @@ export class GameScene extends Phaser.Scene {
     this.layer?.add(nameText);
 
     if (dorm) {
-      // 房门（按耐久变色）
+      // 房门（按耐久变色；耐久归零即被撞破，画成残破门框）
       const door = layout.door;
+      const doorBroken = dorm.doorHp <= 0;
       const doorRatio = Math.max(0, Math.min(1, dorm.doorHp / dorm.doorMaxHp));
       const dx = door.x * CELL;
       const dy = door.y * CELL;
-      g.fillStyle(doorRatio > 0.5 ? 0x4f8f5f : doorRatio > 0.25 ? 0xb08a3a : 0xa04545);
+      g.fillStyle(doorBroken ? 0x3a1f24 : doorRatio > 0.5 ? 0x4f8f5f : doorRatio > 0.25 ? 0xb08a3a : 0xa04545);
       g.fillRoundedRect(dx + 5, dy + 5, CELL - 10, CELL - 10, 3);
       g.fillStyle(0x0b1220);
       g.fillRect(dx + 9, dy + 9, CELL - 18, CELL - 18);
-      // 门血条（贴在门上方）
+      if (doorBroken) {
+        g.lineStyle(2, 0xa04545, 0.95);
+        g.lineBetween(dx + 8, dy + 8, dx + CELL - 8, dy + CELL - 8);
+        g.lineBetween(dx + CELL - 8, dy + 8, dx + 8, dy + CELL - 8);
+      }
+      // 门等级刻度（门下方小点，最多显示 5 个）
+      for (let i = 0; i < Math.min(5, dorm.doorLevel); i++) {
+        g.fillStyle(0xffd36a);
+        g.fillCircle(dx + 7 + i * 5, dy + CELL - 4, 1.5);
+      }
+      // 门血条（贴在门上方；门破后显示空条）
       g.fillStyle(0x000000, 0.6);
       g.fillRect(dx + 3, dy + 1, CELL - 6, 3);
-      g.fillStyle(doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
+      g.fillStyle(doorBroken ? 0x5a2a30 : doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(dx + 3, dy + 1, (CELL - 6) * doorRatio, 3);
 
       // 双人床（两格）

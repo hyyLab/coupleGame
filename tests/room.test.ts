@@ -416,6 +416,7 @@ describe("Durable Object 房间生命周期", () => {
     expect(migrated.dorms).toHaveLength(6);
     expect(migrated.dorms[0].coins).toBe(555);
     expect(migrated.dorms[0].bedLevel).toBe(2);
+    expect(migrated.dorms[0].doorLevel).toBe(1);
     expect(migrated.dorms[0].buildings).toHaveLength(1);
     expect(migrated.dorms[0].groundLoot[0]).toMatchObject({ dormId: "dorm-1", quality: "common" });
     expect(migrated.ghosts).toHaveLength(1);
