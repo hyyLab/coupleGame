@@ -418,7 +418,7 @@ export default function App() {
             </div>
           </div>
           <div className="entry-emblem" aria-hidden="true">
-            <span className="emblem-orbit orbit-one" /><span className="emblem-orbit orbit-two" /><span className="emblem-core">守</span>
+            <span className="emblem-orbit orbit-one" /><span className="emblem-orbit orbit-two" /><span className="emblem-core"><span className="emblem-glyph">守</span></span>
           </div>
         </section>
         <section className="connect panel connect-card">
@@ -795,6 +795,7 @@ export default function App() {
 
       {s.status !== "lobby" && (
         <>
+          <aside className="side-column">
           <section className="columns action-columns">
             <div className="panel build-panel">
               <h2>建造与升级 · {myDorm ? myDorm.name : "未选宿舍"}</h2>
@@ -1033,6 +1034,7 @@ export default function App() {
               })}
             </div>
           </section>
+          </aside>
 
           <section className="panel event-panel">
             <div className="game-title">

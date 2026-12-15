@@ -888,6 +888,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .emblem-orbit{position:absolute;inset:12px;border:1px dashed rgba(126,197,240,.34);border-radius:50%}
 .emblem-orbit.orbit-two{inset:30px;border-style:solid;border-color:rgba(255,215,125,.28);transform:rotate(35deg) scaleX(.78)}
 .emblem-core{display:grid;place-items:center;width:78px;height:78px;border:1px solid rgba(255,218,141,.68);border-radius:22px;background:linear-gradient(145deg,#395b73,#182c43);color:#ffe6ac;font-size:34px;font-weight:950;box-shadow:0 0 28px rgba(255,207,112,.16),inset 0 1px rgba(255,255,255,.15);transform:rotate(45deg)}
+.emblem-glyph{display:block;line-height:1;transform:rotate(-45deg)}
 .connect-card{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:12px;padding:22px}
 .connect-card label{min-width:0;display:grid;gap:8px;color:#bfd0e2;font-size:12px;font-weight:750}
 .connect-card>button{min-height:46px}
@@ -920,14 +921,14 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .how-to-play b{color:#e9f4ff}
 
 /* 战斗控制台：地图主视区 + 右侧快捷操作 */
-.match-shell{display:grid;grid-template-columns:minmax(0,1.68fr) minmax(330px,.82fr);grid-template-areas:"header header" "hud hud" "spectator spectator" "stage actions" "threat dorm" "events events" "footer footer";align-items:start;gap:14px}
+.match-shell{display:grid;grid-template-columns:minmax(0,1.68fr) minmax(330px,.82fr);grid-template-areas:"header header" "hud hud" "spectator spectator" "stage side" "events events" "footer footer";align-items:start;gap:14px}
 .match-shell>header{grid-area:header;min-width:0}
 .match-shell>.resource-hud{grid-area:hud}
 .match-shell>.spectator-banner{grid-area:spectator}
 .match-shell>.game-stage{grid-area:stage;min-width:0;margin:0;align-self:start}
-.match-shell>.action-columns{grid-area:actions;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:12px;margin:0;position:sticky;top:12px}
-.match-shell>.threat-panel{grid-area:threat;min-width:0;margin:0}
-.match-shell>.dorm-overview{grid-area:dorm;min-width:0;margin:0}
+.match-shell>.side-column{grid-area:side;min-width:0;align-self:stretch;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:12px}
+.match-shell>.side-column>.action-columns{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:12px;margin:0;position:sticky;top:12px}
+.match-shell>.side-column>.threat-panel,.match-shell>.side-column>.dorm-overview{min-width:0;margin:0}
 .match-shell>.event-panel{grid-area:events;min-width:0;margin:0}
 .match-shell>footer{grid-area:footer}
 .match-shell .panel{margin-top:0}
@@ -942,7 +943,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .resource-hud>div:nth-child(7){border-top-color:rgba(255,212,126,.58)}
 .resource-hud>div:nth-child(8){border-top-color:rgba(117,198,255,.62)}
 .resource-hud small{color:#8fa9c4;font-size:10px;font-weight:750;letter-spacing:.04em}
-.resource-hud b{overflow-wrap:anywhere;color:#f2f7ff;font-size:clamp(12px,1.1vw,16px);font-weight:850;font-variant-numeric:tabular-nums}
+.resource-hud b{overflow-wrap:normal;word-break:keep-all;color:#f2f7ff;font-size:clamp(12px,1.1vw,16px);font-weight:850;font-variant-numeric:tabular-nums}
 .game-stage{padding:clamp(13px,1.7vw,20px);overflow:hidden;border-radius:20px;border-color:rgba(112,167,214,.31);background:radial-gradient(ellipse at 50% 0%,rgba(58,113,158,.17),transparent 58%),linear-gradient(155deg,rgba(23,42,65,.99),rgba(10,22,36,.99));box-shadow:var(--night-shadow),inset 0 1px rgba(255,255,255,.045)}
 .game-stage>.game-title{align-items:flex-start}
 .game-stage>.game-title h2{margin:0 0 5px;font-size:clamp(17px,1.6vw,21px)}
@@ -964,7 +965,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .ground-loot.panel{margin-top:12px;padding:13px;border-radius:13px;background:rgba(5,15,26,.46)}
 .ground-loot .game-title{align-items:flex-start;flex-wrap:wrap}
 .ground-loot .game-title h3{color:#e3effd;font-size:14px}
-.ground-loot .game-title small{flex-basis:100%;font-size:10px;line-height:1.6}
+.ground-loot .game-title small{flex-basis:100%;font-size:11px;line-height:1.6}
 .loot-legend{gap:7px;margin-top:8px;font-size:10px}
 .loot-legend span{padding:4px 7px;border:1px solid rgba(132,166,198,.12);border-radius:7px;background:rgba(30,53,75,.3)}
 .loot-list{max-height:110px;overflow:auto;gap:5px}
@@ -980,7 +981,8 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .build-panel .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:0}
 .build-panel .actions button{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:43px;padding:9px 10px;text-align:left;font-size:11px;line-height:1.45;border-radius:10px;white-space:normal}
 .build-panel .actions button:nth-child(-n+2){grid-column:1/-1;justify-content:center}
-.build-panel .build-option{position:relative;overflow:hidden;padding-left:36px;background:linear-gradient(145deg,#213b55,#14283e);border-color:rgba(122,166,205,.27)}
+.columns > .panel:first-child .actions button.build-option{position:relative;overflow:hidden;padding-left:36px}
+.columns > .panel:first-child .actions button.build-option-wall{grid-column:1/-1}
 .build-panel .build-option:before{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;text-align:center;color:var(--night-blue);font-size:16px;font-weight:900}
 .build-option-turret:before{content:"◉";color:#7ed2ff!important}
 .build-option-frost:before{content:"❄";color:#8eeaff!important}
@@ -993,7 +995,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .economy-panel .game-title{align-items:flex-start;flex-wrap:wrap}
 .economy-panel .game-title .actions{margin-top:0;gap:6px}
 .economy-panel .game-title .actions button{min-height:34px;padding:6px 10px;font-size:11px}
-.economy-panel>.muted{margin:10px 0;font-size:10px;line-height:1.65}
+.economy-panel>.muted{margin:10px 0;font-size:11px;line-height:1.65}
 .inventory{grid-template-columns:1fr;gap:7px;margin-top:10px}
 .inventory .loot{min-height:66px;padding:10px 11px;border-radius:11px;background:rgba(5,16,28,.62);transition:transform .15s ease,background .15s ease}
 .inventory .loot:hover:not(:disabled){transform:translateY(-1px);background:rgba(30,55,78,.74)}
@@ -1006,25 +1008,25 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .threat-panel .game-title h2{font-size:17px}
 .threat-panel .tag{padding:5px 9px;font-size:10px}
 .ghost-list{display:grid;gap:8px;margin-top:12px}
-.ghost-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px 10px;padding:11px 12px;border:1px solid rgba(132,162,194,.14);border-radius:12px;background:linear-gradient(110deg,rgba(27,43,62,.85),rgba(10,23,37,.9));font-size:10px}
+.ghost-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px 10px;padding:11px 12px;border:1px solid rgba(132,162,194,.14);border-radius:12px;background:linear-gradient(110deg,rgba(27,43,62,.85),rgba(10,23,37,.9));font-size:11px}
 .ghost-row b{font-size:12px}
 .ghost-row .hpbar{grid-column:1/-1;width:100%;height:7px}
 .ghost-row .hpbar i{background:linear-gradient(90deg,#e45b67,#ff9b78)}
 .dorm-overview .game-title{align-items:flex-start;flex-wrap:wrap}
 .dorm-overview .game-title h2{font-size:17px}
-.dorm-overview .game-title small{flex-basis:100%;font-size:10px;line-height:1.6}
+.dorm-overview .game-title small{flex-basis:100%;font-size:11px;line-height:1.6}
 .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .dorm-overview .dorm-card{min-width:0;padding:10px;border-radius:11px;background:rgba(6,17,29,.58)}
 .dorm-overview .dorm-card.clickable{cursor:pointer;transition:border-color .14s ease,transform .14s ease}
 .dorm-overview .dorm-card.clickable:hover{border-color:rgba(138,202,246,.65);transform:translateY(-1px)}
 .dorm-overview .dorm-head{align-items:flex-start}
 .dorm-overview .dorm-head b{color:#eaf3ff;font-size:12px}
-.dorm-overview .tag{white-space:normal;padding:3px 6px;font-size:9px}
-.dorm-overview .dorm-card small{color:#91a8c0;font-size:10px;overflow-wrap:anywhere}
-.mini-bars{gap:6px;font-size:9px}.bar-pair{gap:5px}.bar{height:5px;background:rgba(1,8,15,.72)}
+.dorm-overview .tag{white-space:normal;padding:3px 6px;font-size:10px}
+.dorm-overview .dorm-card small{color:#91a8c0;font-size:11px;overflow-wrap:anywhere}
+.mini-bars{gap:6px;font-size:10px}.bar-pair{gap:5px}.bar{height:5px;background:rgba(1,8,15,.72)}
 .event-panel .game-title h2{font-size:17px}
 .event-panel .logs{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-.event-panel .logs p{padding:9px 11px;border:1px solid rgba(129,161,193,.1);border-radius:9px;background:rgba(5,15,26,.55);color:#9eb2c7;font-size:10px;line-height:1.6}
+.event-panel .logs p{padding:9px 11px;border:1px solid rgba(129,161,193,.1);border-radius:9px;background:rgba(5,15,26,.55);color:#9eb2c7;font-size:11px;line-height:1.6}
 .spectator-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-color:rgba(255,210,119,.32);background:linear-gradient(110deg,rgba(54,43,26,.82),rgba(25,31,41,.94))}
 .spectator-banner b{color:#ffdf9d}
 .spectator-banner small{display:block;margin-top:4px;color:#b5c2d0;line-height:1.5}
@@ -1036,26 +1038,32 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .modal-head{position:sticky;top:-1px;z-index:1;padding:0 0 13px;border-bottom:1px solid rgba(137,174,210,.15);background:linear-gradient(155deg,#1b2f47,#15283e)}
 .modal-head h2{margin:0;font-size:19px}
 .box-row{margin-top:9px;padding:13px;border-color:rgba(133,171,207,.17);border-radius:12px;background:rgba(5,16,28,.55)}
+.box-row button{flex:0 0 auto;white-space:nowrap}
 .box-row b{color:#eef6ff}.box-row small{color:#91a8c0;line-height:1.6}
 .book-item{border-color:rgba(138,171,203,.18);border-radius:12px;background:rgba(5,16,28,.58)}
 .drop-overlay{z-index:100;background:rgba(1,7,14,.83);backdrop-filter:blur(8px)}
 .drop-card{border-radius:20px;background:linear-gradient(150deg,#1d334c,#0c1a2b);box-shadow:0 20px 60px rgba(0,0,0,.42),inset 0 1px rgba(255,255,255,.06)}
-.toasts{z-index:110;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom))}
+.toasts{z-index:80;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom))}
 .toast{border-color:rgba(126,181,222,.27);background:rgba(20,39,59,.96);box-shadow:0 10px 28px rgba(0,0,0,.3);line-height:1.55}
 
 /* 平板与手机 */
 @media(max-width:1120px){
  .shell{padding:18px 16px 32px}
- .match-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"header" "hud" "spectator" "stage" "actions" "threat" "dorm" "events" "footer"}
- .match-shell>.action-columns{position:static;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .match-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"header" "hud" "spectator" "stage" "side" "events" "footer"}
+ .match-shell>.side-column>.action-columns{position:static;grid-template-columns:repeat(2,minmax(0,1fr))}
  .resource-hud{grid-template-columns:repeat(4,minmax(0,1fr))}
  .dorm-overview .dorm-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:760px){
  .shell{padding:13px 10px calc(26px + env(safe-area-inset-bottom))}
- header{align-items:flex-start;gap:10px;padding-bottom:12px}
- header h1{font-size:clamp(23px,7vw,31px)}
+ header{flex-wrap:wrap;align-items:flex-start;gap:8px 10px;padding-bottom:12px}
+ header>div:first-child{flex:1 1 220px;min-width:0}
+ header h1{font-size:clamp(21px,6.4vw,29px);line-height:1.16}
  header p{font-size:11px}
+ .head-right{flex:0 0 auto;margin-left:auto}
+ .head-right button.small{min-height:40px;white-space:nowrap}
+ .economy-panel .game-title .actions button{min-height:40px}
+ .modal-head button.small{min-height:40px;min-width:56px}
  .entry-hero{min-height:0;margin-top:14px;padding:23px 20px;border-radius:18px}
  .entry-copy h2{font-size:clamp(28px,8vw,38px)}
  .entry-copy p{font-size:12px}
@@ -1089,7 +1097,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  .joystick{width:104px;height:104px}.joystick-knob{width:42px;height:42px}
  .action-columns{grid-template-columns:1fr!important}
  .action-columns>.panel{padding:13px}
- .build-panel .build-option{font-size:10px;padding-left:31px}
+ .columns > .panel:first-child .actions button.build-option{font-size:10px;padding-left:31px}
  .build-panel .build-option:before{left:9px}
  .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
  .event-panel .logs{grid-template-columns:1fr}
