@@ -175,9 +175,9 @@ describe("Durable Object 房间生命周期", () => {
 
     await room.webSocketClose(sb as unknown as WebSocket);
     state.closeSocket(sb);
-    const stored = (await state.storage.get<GameState>("game"))!;
-    stored.players.find((p) => p.name === "B")!.lastSeen = Date.now() - GRACE_MS - 1;
-    await state.storage.put("game", stored);
+    // alarm 直接使用房间实例内存中的 game；在运行态造出过期时间。
+    const runtime = room as unknown as { game: GameState };
+    runtime.game.players.find((p) => p.name === "B")!.lastSeen = Date.now() - GRACE_MS - 1;
 
     await room.alarm();
     expect(lastState(sa).players.map((p) => p.name)).toEqual(["A"]);
