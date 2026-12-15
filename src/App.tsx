@@ -186,7 +186,8 @@ export default function App() {
   const humanPlayers = s.players.filter((p) => !p.isAI);
   const bothReady = humanPlayers.length === 2 && humanPlayers.every((p) => p.ready);
   const pickupLimit = 1 + Math.floor((s.wave - 1) / 3);
-  const myPlayer = humanPlayers[0];
+  const myToken = (() => { try { return localStorage.getItem(`cg_token_${s.roomId}`); } catch { return null; } })();
+  const myPlayer = humanPlayers.find((p) => p.token === myToken) ?? humanPlayers[0];
 
   const build = (kind: BuildingKind) => {
     act({ type: "build", kind, x: selectedSlot?.x, y: selectedSlot?.y });
