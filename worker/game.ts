@@ -426,6 +426,7 @@ function rollLootQuality(s: MatchState, wave: number): LootQuality {
 }
 
 function spawnDormLoot(s: MatchState, dorm: DormState): void {
+  dorm.groundLoot = [];
   const cells = dormFreeCells(dorm.id);
   const count = Math.min(3 + (nextRand(s) < 0.5 ? 1 : 0), cells.length);
   for (let i = 0; i < count; i++) {
