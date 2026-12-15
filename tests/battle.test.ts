@@ -46,8 +46,15 @@ function ghost(s: MatchState, index = 0): GhostState {
   return s.ghosts[index];
 }
 
-/** 让当前猛鬼锁定某一宿舍并站到指定格 */
+/** 只保留第一只猛鬼，便于单鬼行为断言（多鬼行为单独测试） */
+function singleGhost(s: MatchState): GhostState {
+  s.ghosts.splice(1);
+  return s.ghosts[0];
+}
+
+/** 让当前猛鬼锁定某一宿舍并站到指定格（默认只保留这一只鬼并关闭随机换目标） */
 function placeGhost(s: MatchState, dormId: string, x: number, y: number, patch: Partial<GhostState> = {}): GhostState {
+  s.ghosts.splice(1);
   const g = s.ghosts[0];
   g.targetDormId = dormId;
   g.x = x;
@@ -56,6 +63,7 @@ function placeGhost(s: MatchState, dormId: string, x: number, y: number, patch: 
   g.rage = 0;
   g.stun = 0;
   g.boost = 0;
+  g.retargetCd = 99;
   Object.assign(g, patch);
   return g;
 }
@@ -204,11 +212,8 @@ describe("建造系统（六宿舍）", () => {
 describe("猛鬼行为（六宿舍）", () => {
   it("开路时猛鬼破门而入并啃咬床铺，床铺被摧毁后宿舍失守", () => {
     const s = makePlaying();
-    const g = ghost(s);
-    g.path = "brute";
-    g.targetDormId = "dorm-1";
-    g.x = dormLayout("dorm-1").door.x;
-    g.y = dormLayout("dorm-1").door.y;
+    const door = dormLayout("dorm-1").door;
+    placeGhost(s, "dorm-1", door.x, door.y, { path: "brute" });
     let guard = 0;
     while (s.status === "playing" && guard++ < 120) tick(s);
     expect(dorm(s).status).toBe("failed");
@@ -327,7 +332,7 @@ describe("道具使用（按宿舍生效）", () => {
 
   it("冰冻炸弹冻结袭击本宿舍的猛鬼", () => {
     const s = makePlaying();
-    ghost(s).targetDormId = "dorm-1";
+    singleGhost(s).targetDormId = "dorm-1";
     dorm(s).inventory.push(item("frost-bomb"));
     applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id });
     expect(ghost(s).stun).toBe(5);
@@ -336,8 +341,9 @@ describe("道具使用（按宿舍生效）", () => {
 
   it("电磁脉冲击杀残血猛鬼并结算下一关", () => {
     const s = makePlaying();
-    ghost(s).targetDormId = "dorm-1";
-    ghost(s).hp = 100;
+    const g = singleGhost(s);
+    g.targetDormId = "dorm-1";
+    g.hp = 100;
     dorm(s).inventory.push(item("pulse"));
     applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id });
     expect(s.ghosts).toHaveLength(0);
@@ -717,7 +723,7 @@ describe("多鬼战斗系统", () => {
 
   it("猛鬼会随机切换攻击目标宿舍", () => {
     const s = makePlaying(1, "dorm-1", "dorm-2");
-    const g = ghost(s);
+    const g = singleGhost(s);
     const start = g.targetDormId;
     let changed = false;
     for (let i = 0; i < 80 && !changed; i++) {
@@ -942,5 +948,97 @@ describe("玩家死亡与观战", () => {
     expect(s.players.every((p) => p.alive)).toBe(true);
     expect(d1.status).toBe("active");
     expect(s.players.find((p) => p.id === "a")!.spectatingDormId).toBeNull();
+  });
+});
+
+describe("地面奖励品质与类型", () => {
+  function sampleLoot(wave: number, seeds = 80): GroundLoot[] {
+    const s = makePlaying();
+    const all: GroundLoot[] = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      s.wave = wave;
+      setSeed(s, seed);
+      spawnWave(s);
+      all.push(...dorm(s, "dorm-1").groundLoot);
+    }
+    return all;
+  }
+
+  it("四档品质：普通/稀有/史诗/传说都会出现，高关卡高品质占比提高", () => {
+    const low = sampleLoot(1);
+    const high = sampleLoot(12);
+    const qualities = new Set(high.map((l) => l.quality));
+    for (const q of ["common", "rare", "epic", "legendary"] as const) {
+      expect(qualities.has(q)).toBe(true);
+    }
+    const ratio = (list: GroundLoot[]) =>
+      list.filter((l) => l.quality === "epic" || l.quality === "legendary").length / list.length;
+    expect(ratio(high)).toBeGreaterThan(ratio(low));
+  });
+
+  it("奖励类型包含金币、科技、维修、免费炮塔与道具", () => {
+    const kinds = new Set(sampleLoot(12, 120).map((l) => l.kind));
+    for (const k of ["coins", "tech", "repair", "tower", "item"] as const) {
+      expect(kinds.has(k)).toBe(true);
+    }
+  });
+
+  it("领取免费炮塔奖励会在本宿舍空位建造对应等级炮塔", () => {
+    const s = makePlaying();
+    const cell = dormFreeCells("dorm-1")[0];
+    const d = dorm(s);
+    d.groundLoot = [
+      { id: "loot-tower-1", dormId: "dorm-1", kind: "tower", quality: "epic", amount: 2, x: cell.x, y: cell.y, claimedBy: null },
+    ];
+    const coinsBefore = d.coins;
+    applyAction(s, "a", { type: "pickup-loot", lootId: "loot-tower-1" });
+    expect(d.buildings).toHaveLength(1);
+    expect(d.buildings[0]).toMatchObject({ kind: "turret", level: 2, maxHp: 200, hp: 200 });
+    expect(d.coins).toBe(coinsBefore);
+  });
+
+  it("建筑位已满时炮塔奖励折算为金币", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    d.coins = 10000;
+    for (const sl of dormLayout("dorm-1").slots.slice(0, 6)) {
+      applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    }
+    const cell = dormFreeCells("dorm-1")[0];
+    d.groundLoot = [
+      { id: "loot-tower-2", dormId: "dorm-1", kind: "tower", quality: "common", amount: 1, x: cell.x, y: cell.y, claimedBy: null },
+    ];
+    const coinsBefore = d.coins;
+    applyAction(s, "a", { type: "pickup-loot", lootId: "loot-tower-2" });
+    expect(d.buildings).toHaveLength(6);
+    expect(d.coins).toBe(coinsBefore + 60);
+  });
+
+  it("领取道具奖励会进入同宿舍共享背包，队友可以使用", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    const cell = dormFreeCells("dorm-1")[0];
+    d.groundLoot = [
+      {
+        id: "loot-item-1",
+        dormId: "dorm-1",
+        kind: "item",
+        quality: "epic",
+        amount: 1,
+        x: cell.x,
+        y: cell.y,
+        claimedBy: null,
+        itemBaseId: "pulse",
+      },
+    ];
+    applyAction(s, "a", { type: "pickup-loot", lootId: "loot-item-1" });
+    expect(d.inventory).toHaveLength(1);
+    expect(d.inventory[0].baseId).toBe("pulse");
+    // 同宿舍另一名真人可以使用这件道具
+    const g = singleGhost(s);
+    g.targetDormId = "dorm-1";
+    g.hp = 100;
+    applyAction(s, "b", { type: "use-item", itemId: d.inventory[0].id });
+    expect(s.ghosts).toHaveLength(0);
   });
 });

@@ -360,6 +360,26 @@ button.upgrade-building:disabled {
 }
 .loot-legend .quota { color: #7ee2a0; font-weight: 700; }
 .loot-legend .quota.spent { color: #ff9298; }
+.loot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+.loot-chip {
+  font-size: 11px;
+  border: 1px solid #3a506b;
+  border-radius: 99px;
+  padding: 3px 9px;
+  background: #0f1b2b;
+  white-space: nowrap;
+}
+.loot-chip.claimed {
+  opacity: 0.55;
+  color: #8b99ab;
+  border-color: #33445a !important;
+  text-decoration: line-through;
+}
 
 .ghost-list { display: grid; gap: 8px; margin-top: 10px; }
 .ghost-row {

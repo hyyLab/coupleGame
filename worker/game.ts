@@ -22,6 +22,7 @@ import {
   dupeCoins,
   isDormInterior,
   isWalkableCell,
+  lootQualityWeights,
   pickupLimit,
   type Cell,
   type DormLayout,
@@ -36,7 +37,9 @@ import type {
   GhostPath,
   GhostState,
   GroundLoot,
+  GroundLootKind,
   Loot,
+  LootQuality,
   MatchState,
   PlayerState,
   Rarity,
@@ -412,22 +415,55 @@ function slowFactorAt(s: MatchState, x: number, y: number): number {
 /* ------------------------------------------------------------------ */
 /* 地面奖励                                                            */
 /* ------------------------------------------------------------------ */
+/** 四档品质随机：普通/稀有/史诗/传说，关卡越高高品质概率越高。 */
+function rollLootQuality(s: MatchState, wave: number): LootQuality {
+  const weights = lootQualityWeights(wave);
+  const r = nextRand(s);
+  if (r < weights.legendary) return "legendary";
+  if (r < weights.legendary + weights.epic) return "epic";
+  if (r < weights.legendary + weights.epic + weights.rare) return "rare";
+  return "common";
+}
+
 function spawnDormLoot(s: MatchState, dorm: DormState): void {
   const cells = dormFreeCells(dorm.id);
   const count = Math.min(3 + (nextRand(s) < 0.5 ? 1 : 0), cells.length);
   for (let i = 0; i < count; i++) {
     const cell = cells.splice(Math.floor(nextRand(s) * cells.length), 1)[0];
-    const roll = nextRand(s);
-    const kind = roll < 0.5 ? "coins" : roll < 0.78 ? "tech" : "repair";
+    const quality = rollLootQuality(s, s.wave);
+    const kindRoll = nextRand(s);
+    const kind: GroundLootKind =
+      kindRoll < 0.45 ? "coins" : kindRoll < 0.67 ? "tech" : kindRoll < 0.85 ? "repair" : kindRoll < 0.93 ? "tower" : "item";
+    const mult = quality === "legendary" ? 4 : quality === "epic" ? 2.4 : quality === "rare" ? 1.6 : 1;
+    let amount: number;
+    let itemBaseId: string | undefined;
+    if (kind === "coins") {
+      amount = Math.round((35 + s.wave * 6) * mult);
+    } else if (kind === "tech") {
+      amount = Math.max(
+        1,
+        Math.round((1 + Math.floor(s.wave / 3)) * (quality === "legendary" ? 3 : quality === "epic" ? 2 : quality === "rare" ? 1.5 : 1)),
+      );
+    } else if (kind === "repair") {
+      amount = Math.round((60 + s.wave * 8) * mult);
+    } else if (kind === "tower") {
+      // amount 表示免费炮塔的等级：普通/稀有 Lv1，史诗 Lv2，传说 Lv3
+      amount = 1 + (quality === "epic" ? 1 : quality === "legendary" ? 2 : 0);
+    } else {
+      // 道具奖励：品质决定道具档次
+      itemBaseId = quality === "common" ? "repair-kit" : quality === "rare" ? "frost-bomb" : "pulse";
+      amount = 1;
+    }
     dorm.groundLoot.push({
       id: `loot-${s.wave}-${dorm.id}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
       dormId: dorm.id,
       kind,
-      quality: "common",
-      amount: kind === "coins" ? 35 + s.wave * 6 : kind === "tech" ? 1 + Math.floor(s.wave / 3) : 60 + s.wave * 8,
+      quality,
+      amount,
       x: cell.x,
       y: cell.y,
       claimedBy: null,
+      itemBaseId,
     });
   }
 }
@@ -441,10 +477,47 @@ function findLoot(s: MatchState, lootId: string): { dorm: DormState; loot: Groun
 }
 
 function applyLoot(s: MatchState, dorm: DormState, loot: GroundLoot, p: PlayerState): void {
-  if (loot.kind === "coins") dorm.coins += loot.amount;
-  else if (loot.kind === "tech") dorm.tech += loot.amount;
-  else if (loot.kind === "repair") dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + loot.amount);
-  pushLog(s, `${p.name} 在 ${dorm.name} 拾取了${lootQualityNames[loot.quality]}·${lootKindNames[loot.kind]} +${loot.amount}`);
+  let effectText = `+${loot.amount}`;
+  if (loot.kind === "coins") {
+    dorm.coins += loot.amount;
+  } else if (loot.kind === "tech") {
+    dorm.tech += loot.amount;
+  } else if (loot.kind === "repair") {
+    dorm.doorHp = Math.min(dorm.doorMaxHp, dorm.doorHp + loot.amount);
+  } else if (loot.kind === "tower") {
+    const layout = dormLayout(dorm.id);
+    const used = new Set(dorm.buildings.map((b) => `${b.x},${b.y}`));
+    const slot = layout.slots.find((sl) => !used.has(`${sl.x},${sl.y}`));
+    if (slot && dorm.buildings.length < MAX_BUILDINGS) {
+      const level = Math.max(1, Math.min(MAX_BUILDING_LEVEL, Math.round(loot.amount)));
+      const maxHp = buildingBaseHp("turret") * level;
+      dorm.buildings.push({
+        id: `turret-loot-${dorm.id}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
+        kind: "turret",
+        level,
+        x: slot.x,
+        y: slot.y,
+        hp: maxHp,
+        maxHp,
+      });
+      effectText = `免费炮塔 Lv${level}`;
+    } else {
+      dorm.coins += 60;
+      effectText = "建筑位已满，折算 +60 金币";
+    }
+  } else if (loot.kind === "item") {
+    const def = LOOT_POOL.find((x) => x.id === loot.itemBaseId) ?? LOOT_POOL.find((x) => x.id === "repair-kit")!;
+    dorm.inventory.push({
+      ...def,
+      baseId: def.id,
+      id: `${def.id}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
+    });
+    effectText = `${def.name} 已放入共享背包`;
+  }
+  pushLog(
+    s,
+    `${p.name} 在 ${dorm.name} 拾取了${lootQualityNames[loot.quality]}·${lootKindNames[loot.kind]}（${effectText}）`,
+  );
 }
 
 /** 服务端权威拾取校验：先到先得、仅限本宿舍、存活、每关额度。 */
@@ -842,12 +915,13 @@ export function evolveGhost(s: MatchState, ghostId: string, path: GhostPath): vo
 function aiAct(s: MatchState, dorm: DormState): void {
   const ais = s.players.filter((p) => p.isAI && p.alive && p.dormId === dorm.id);
   if (ais.length === 0) return;
-  // 拾取本宿舍地面奖励（受每人每关额度限制，不绕过资源校验）
+  // 拾取本宿舍地面奖励（随机挑一件，受每人每关额度限制，不绕过资源校验）
   if (s.elapsed % 4 === 0) {
     for (const ai of ais) {
       if ((ai.pickupsThisWave ?? 0) >= pickupLimit(s.wave)) continue;
-      const loot = dorm.groundLoot.find((l) => !l.claimedBy);
-      if (!loot) break;
+      const remaining = dorm.groundLoot.filter((l) => !l.claimedBy);
+      if (remaining.length === 0) break;
+      const loot = remaining[Math.floor(nextRand(s) * remaining.length)];
       pickupLoot(s, ai, loot.id);
     }
   }

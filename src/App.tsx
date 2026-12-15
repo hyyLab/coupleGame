@@ -496,6 +496,23 @@ export default function App() {
                   </span>
                 )}
               </div>
+              <div className="loot-list">
+                {viewDorm?.groundLoot.map((l) => {
+                  const claimer = l.claimedBy ? s.players.find((p) => p.id === l.claimedBy) : null;
+                  return (
+                    <span
+                      key={l.id}
+                      className={`loot-chip ${claimer ? "claimed" : ""}`}
+                      style={{ borderColor: lootQualityCss[l.quality], color: claimer ? undefined : lootQualityCss[l.quality] }}
+                    >
+                      ◆ {lootQualityNames[l.quality]}·{lootKindNames[l.kind]}
+                      {l.kind === "tower" ? ` Lv${l.amount}` : l.kind === "item" ? "" : ` +${l.amount}`} · ({l.x},{l.y}) ·{" "}
+                      {claimer ? `已被 ${claimer.name} 拾取` : "未领取"}
+                    </span>
+                  );
+                })}
+                {viewDorm && viewDorm.groundLoot.length === 0 && <small>本宿舍本关没有可拾取的地面奖励。</small>}
+              </div>
             </section>
 
             <div className="players">
