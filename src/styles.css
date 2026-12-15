@@ -61,6 +61,17 @@ button:not(:disabled):active { transform: translateY(1px); }
 .danger { background: linear-gradient(135deg, #a04545, #7a3333); border-color: #c06a6a; }
 .small { padding: 6px 10px; font-size: 12px; }
 .connect small { width: 100%; }
+.lobby-guide {
+  flex: 1 0 100%;
+  background: #101d30;
+  border: 1px solid #3a506b;
+  border-radius: 12px;
+  padding: 14px 16px;
+  color: #dce8f7;
+  line-height: 1.65;
+}
+.lobby-guide ol, .how-to-play ol { margin: 8px 0; padding-left: 22px; }
+.lobby-guide small { display: block; width: 100%; color: #a9bdd4; }
 .error { color: #ff9298; width: 100%; }
 .hud { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 16px; }
 .hud div {
@@ -83,6 +94,31 @@ button:not(:disabled):active { transform: translateY(1px); }
 }
 .canvas canvas { display: block; touch-action: none; }
 .players { display: flex; gap: 12px; color: #9eb1c8; font-size: 12px; padding-top: 12px; flex-wrap: wrap; }
+.how-to-play {
+  margin-top: 12px;
+  padding: 13px 16px;
+  border: 1px solid #536b87;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #203650, #142338);
+  color: #e5edf8;
+  line-height: 1.65;
+  font-size: 13px;
+}
+.how-to-play ol { margin-bottom: 6px; }
+.how-to-play small { color: #afc2d8; }
+.ready-help {
+  flex: 1 0 100%;
+  margin: 4px 0 0;
+  color: #ffd98a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.map-hint {
+  margin: 9px 2px 0;
+  color: #a9c7e8;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .p-on { color: #7ee2a0; }
 .p-off { color: #ff9298; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -243,6 +279,8 @@ footer { text-align: center; color: #647891; font-size: 11px; padding: 22px 0; }
 @media (max-width: 760px) {
   .shell { padding: 16px 12px 30px; }
   .columns { grid-template-columns: 1fr; }
+  .lobby-guide { padding: 12px; }
+  .how-to-play { padding: 11px 12px; }
   .hud { grid-template-columns: repeat(2, 1fr); }
   .inventory { grid-template-columns: 1fr; }
   .book-grid { grid-template-columns: repeat(2, 1fr); }
