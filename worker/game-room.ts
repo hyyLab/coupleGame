@@ -1,68 +1,231 @@
 import { applyAction, createGame, tick } from "./game";
-import type { ClientAction, GameState } from "../src/game/types";
+import type { GameState } from "../src/game/types";
+
+/** 重连宽限期：断线后该玩家席位保留的时长 */
+export const GRACE_MS = 60_000;
+/** 大厅/已结束且无人在线，超过该时长后清空房间 */
+export const EMPTY_RESET_MS = 10 * 60_000;
+/** 游戏中但全员离线，暂停走秒前的检查间隔 */
+const PAUSE_CHECK_MS = 30_000;
+const TICK_MS = 1_000;
+
+interface Attachment {
+  id: string;
+  token: string;
+}
 
 export class GameRoom {
   private state: DurableObjectState;
-  private game: GameState = createGame("ROOM");
+  private game: GameState;
   private ready: Promise<void>;
 
   constructor(state: DurableObjectState) {
     this.state = state;
+    // 先放一个占位对象，blockConcurrencyWhile 内完成恢复
+    this.game = createGame("ROOM");
     this.ready = state.blockConcurrencyWhile(async () => {
       this.game = (await state.storage.get<GameState>("game")) ?? createGame("ROOM");
     });
   }
 
+  /** 由 Worker 转发的 HTTP 入口：/init 建房、/info 查询、其余视为 WebSocket 升级 */
   async fetch(request: Request): Promise<Response> {
     await this.ready;
     const url = new URL(request.url);
+
     if (url.pathname.endsWith("/init")) {
-      this.game.roomId = url.searchParams.get("roomId") || this.game.roomId;
+      const roomId = url.searchParams.get("roomId");
+      if (roomId && !this.game.players.length) this.game.roomId = roomId;
       await this.persist();
-      return Response.json({ ok: true });
+      return Response.json({ ok: true, roomId: this.game.roomId });
     }
-    if (request.headers.get("Upgrade") !== "websocket") {
+
+    if (url.pathname.endsWith("/info")) {
+      return Response.json({
+        roomId: this.game.roomId,
+        status: this.game.status,
+        players: this.game.players.map((p) => ({ name: p.name, connected: p.connected ?? false })),
+      });
+    }
+
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
-    if (this.game.players.length >= 2) return new Response("Room full", { status: 409 });
+
+    const name = (url.searchParams.get("name") || "玩家").slice(0, 12);
+    const token = url.searchParams.get("token") || "";
+
+    // 重连：按 token 找回原有席位（断线宽限期内身份保留）
+    let player = token ? this.game.players.find((p) => p.token === token) : undefined;
+    if (!player) {
+      if (this.game.players.length >= 2) {
+        return new Response("房间已满：已有两位玩家", { status: 409 });
+      }
+      player = {
+        id: crypto.randomUUID(),
+        name,
+        ready: false,
+        alive: true,
+        token: token || crypto.randomUUID(),
+        connected: false,
+        lastSeen: Date.now(),
+      };
+      this.game.players.push(player);
+      this.game.log.unshift(`${player.name} 加入了宿舍`);
+    }
+
+    player.connected = true;
+    player.lastSeen = Date.now();
 
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    const name = (url.searchParams.get("name") || "玩家").slice(0, 12);
-    const id = crypto.randomUUID();
-    this.game.players.push({ id, name, ready: false, alive: true });
-    server.serializeAttachment({ id });
+    server.serializeAttachment({ id: player.id, token: player.token ?? "" } satisfies Attachment);
     this.state.acceptWebSocket(server);
     await this.persist();
     this.broadcast();
+    // 有人上线即恢复走秒（游戏中）
+    await this.scheduleTick();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     await this.ready;
-    const attachment = ws.deserializeAttachment() as { id: string } | null;
+    const attachment = ws.deserializeAttachment() as Attachment | null;
     if (!attachment?.id) return;
+    const player = this.game.players.find((p) => p.id === attachment.id);
+    if (!player) return;
+    player.lastSeen = Date.now();
+
+    let text: string;
     try {
-      applyAction(this.game, attachment.id, JSON.parse(String(message)) as ClientAction);
+      text = typeof message === "string" ? message : new TextDecoder().decode(message);
+    } catch {
+      return;
+    }
+    if (text === "ping" || text === '{"type":"ping"}') {
+      try { ws.send("pong"); } catch { /* ignore */ }
+      return;
+    }
+
+    let action: unknown;
+    try {
+      action = JSON.parse(text);
+    } catch {
+      this.whisper(ws, "指令格式错误");
+      return;
+    }
+    try {
+      applyAction(this.game, attachment.id, action as never);
       await this.persist();
       this.broadcast();
-      if (this.game.status === "playing") await this.state.storage.setAlarm(Date.now() + 1000);
+      await this.scheduleTick();
     } catch (error) {
-      ws.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "操作失败" }));
+      this.whisper(ws, error instanceof Error ? error.message : "操作失败");
     }
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.ready;
-    const attachment = ws.deserializeAttachment() as { id: string } | null;
-    if (attachment?.id) this.game.players = this.game.players.filter(player => player.id !== attachment.id);
+    const attachment = ws.deserializeAttachment() as Attachment | null;
+    if (attachment?.id) {
+      const player = this.game.players.find((p) => p.id === attachment.id);
+      if (player) {
+        // 同一玩家可能还有别的标签页连接
+        const others = this.state.getWebSockets().filter((other) => other !== ws);
+        const stillConnected = others.some((other) => {
+          try {
+            return (other.deserializeAttachment() as Attachment)?.id === player.id;
+          } catch {
+            return false;
+          }
+        });
+        if (!stillConnected) {
+          player.connected = false;
+          player.lastSeen = Date.now();
+          this.game.log.unshift(`${player.name} 掉线了（${Math.round(GRACE_MS / 1000)} 秒内可重连）`);
+        }
+      }
+    }
     await this.persist();
     this.broadcast();
+    await this.scheduleHousekeeping();
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
     await this.webSocketClose(ws);
+  }
+
+  /**
+   * alarm 驱动的主循环：
+   * - 游戏中且有人在线：每秒 tick 并续约
+   * - 游戏中全员离线：宽限期内暂停走秒，超时后保持暂停（重连即恢复）
+   * - 大厅/已结束且无人在线：超时后清空房间释放资源
+   */
+  async alarm(): Promise<void> {
+    await this.ready;
+    const now = Date.now();
+    const sockets = this.state.getWebSockets();
+
+    if (this.game.status === "playing") {
+      if (sockets.length > 0) {
+        tick(this.game);
+        await this.persist();
+        this.broadcast();
+        await this.state.storage.setAlarm(now + TICK_MS);
+      } else {
+        // 全员离线：暂停走秒，改为低频检查（重连时 scheduleTick 会恢复）
+        await this.state.storage.setAlarm(now + PAUSE_CHECK_MS);
+      }
+      return;
+    }
+
+    // 非游戏中：无人在线时安排清理
+    if (sockets.length === 0) {
+      const lastSeen = Math.max(0, ...this.game.players.map((p) => p.lastSeen ?? 0));
+      const idleFor = now - lastSeen;
+      if (this.game.players.length === 0 || idleFor > EMPTY_RESET_MS) {
+        const roomId = this.game.roomId;
+        this.game = createGame(roomId);
+        this.game.log.unshift("房间长时间无人，已自动清理");
+        await this.state.storage.deleteAll();
+        await this.persist();
+        return;
+      }
+      await this.state.storage.setAlarm(now + Math.min(EMPTY_RESET_MS - idleFor, 5 * 60_000));
+    }
+  }
+
+  private async scheduleTick(): Promise<void> {
+    if (this.game.status !== "playing") return;
+    if (this.state.getWebSockets().length === 0) return;
+    const current = await this.state.storage.getAlarm();
+    const now = Date.now();
+    if (current === null || current > now + TICK_MS) {
+      await this.state.storage.setAlarm(now + TICK_MS);
+    }
+  }
+
+  private async scheduleHousekeeping(): Promise<void> {
+    if (this.state.getWebSockets().length > 0) return;
+    if (this.game.status === "playing") {
+      // 游戏中断线：给宽限期，之后 alarm 走暂停逻辑
+      const current = await this.state.storage.getAlarm();
+      const target = Date.now() + PAUSE_CHECK_MS;
+      if (current === null || current > target) await this.state.storage.setAlarm(target);
+      return;
+    }
+    const target = Date.now() + GRACE_MS;
+    const current = await this.state.storage.getAlarm();
+    if (current === null || current > target) await this.state.storage.setAlarm(target);
+  }
+
+  private whisper(ws: WebSocket, message: string): void {
+    try {
+      ws.send(JSON.stringify({ type: "error", message }));
+    } catch {
+      /* 连接已关闭 */
+    }
   }
 
   private async persist(): Promise<void> {
@@ -72,17 +235,11 @@ export class GameRoom {
   private broadcast(): void {
     const message = JSON.stringify({ type: "state", state: this.game });
     for (const socket of this.state.getWebSockets()) {
-      try { socket.send(message); } catch { /* closed socket */ }
-    }
-  }
-
-  async alarm(): Promise<void> {
-    await this.ready;
-    tick(this.game);
-    await this.persist();
-    this.broadcast();
-    if (this.game.status === "playing" && this.state.getWebSockets().length) {
-      await this.state.storage.setAlarm(Date.now() + 1000);
+      try {
+        socket.send(message);
+      } catch {
+        /* 已关闭的连接 */
+      }
     }
   }
 }

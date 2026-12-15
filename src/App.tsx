@@ -1,1 +1,500 @@
-import{useEffect,useRef,useState}from"react";import Phaser from"phaser";import{GameScene}from"./game/GameScene";import{RoomClient}from"./game/client";import{buildingInfo,rarityColor}from"./game/catalog";import type{BuildingKind,ClientAction,GameState,Loot}from"./game/types";import{rarityNames}from"./game/types";const initial:GameState={roomId:"",status:"lobby",wave:1,elapsed:0,doorHp:1000,doorMaxHp:1000,bedLevel:1,coins:300,tech:0,teamEnergy:0,buildings:[],players:[],ghost:{hp:500,maxHp:500,attack:18,path:"brute",evolution:0,rage:0},inventory:[],pity:{epic:0,legendary:0},log:["欢迎来到双人宿舍。"]};export default function App(){const mount=useRef<HTMLDivElement>(null),scene=useRef<GameScene|undefined>(undefined),client=useRef<RoomClient|undefined>(undefined);const[s,setS]=useState(initial),[room,setRoom]=useState(""),[name,setName]=useState("玩家"),[busy,setBusy]=useState(false),[err,setErr]=useState(""),[online,setOnline]=useState(false);useEffect(()=>{if(!mount.current)return;const game=new Phaser.Game({type:Phaser.AUTO,parent:mount.current,width:720,height:420,backgroundColor:"#111a29",scale:{mode:Phaser.Scale.RESIZE,autoCenter:Phaser.Scale.CENTER_BOTH},scene:[GameScene]});game.scene.start("board");scene.current=game.scene.getScene("board")as GameScene;return()=>game.destroy(true)},[]);useEffect(()=>{scene.current?.setState(s)},[s]);useEffect(()=>()=>client.current?.close(),[]);const act=(a:ClientAction)=>client.current?.send(a);async function connect(create:boolean){setBusy(true);setErr("");try{let id=room.trim().toUpperCase();if(create){const base=import.meta.env.VITE_API_BASE||location.origin,r=await fetch(new URL("/api/rooms",base),{method:"POST"});if(!r.ok)throw Error("创建房间失败：请检查 Worker 部署");id=(await r.json()as{roomId:string}).roomId;setRoom(id)}if(!/^[A-Z0-9]{4,8}$/.test(id))throw Error("房间号应为 4–8 位字母或数字");const c=new RoomClient();client.current=c;c.subscribe(x=>{setS(x);setOnline(true)});await c.connect(id,name,setErr)}catch(e){setErr(e instanceof Error?e.message:"连接失败")}finally{setBusy(false)}}const box=(b:"normal"|"advanced"|"dream"|"team")=>act({type:"open-box",box:b});const use=(x:Loot)=>act({type:"use-item",itemId:x.id});return <main className="shell"><header><div><div className="eyebrow">CO-OP SURVIVAL · PIXEL DEFENSE</div><h1>双人躺平 <span>· 猛鬼进化</span></h1><p>同床共建，双人守夜；你们成长，猛鬼也在进化。</p></div><div className={online?"online":"offline"}>{online?"● 已连接":"○ 尚未联机"}</div></header>{!online&&<section className="connect panel"><label>玩家昵称<input value={name} maxLength={12} onChange={e=>setName(e.target.value)}/></label><label>房间号<input value={room} maxLength={8} placeholder="创建后分享给队友" onChange={e=>setRoom(e.target.value.toUpperCase())}/></label><button disabled={busy} onClick={()=>connect(true)}>创建双人房间</button><button className="secondary" disabled={busy} onClick={()=>connect(false)}>加入房间</button>{err&&<p className="error">{err}</p>}<small>需先部署 Cloudflare Worker；前端可先独立构建。</small></section>}<section className="hud">{[["金币","◈ "+s.coins],["科技点","✦ "+s.tech],["团队能量","⚡ "+s.teamEnergy],["房门",""+s.doorHp+"/"+s.doorMaxHp],["波次","第 "+s.wave+" 波"]].map(x=><div key={x[0]}><small>{x[0]}</small><b>{x[1]}</b></div>)}</section><section className="game-panel panel"><div className="game-title"><div><h2>共同宿舍</h2><span>两位玩家共用床铺 · 共建防御</span></div><span className="tag">{s.status==="playing"?"守夜中":s.status==="won"?"胜利":s.status==="lost"?"失败":"等待开局"}</span></div><div className="canvas" ref={mount}/><div className="players">{s.players.length?s.players.map(p=><span key={p.id}>🛏️ {p.name}</span>):"等待玩家加入…"}</div><div className="actions"><button onClick={()=>act({type:"ready"})}>准备 / 取消</button><button onClick={()=>act({type:"start"})}>开始守夜</button></div></section><section className="columns"><div className="panel"><h2>建造与升级</h2><div className="actions"><button onClick={()=>act({type:"upgrade-bed"})}>升级双人床 · 150 金币</button>{(Object.keys(buildingInfo)as BuildingKind[]).map(k=><button className="secondary" key={k} onClick={()=>act({type:"build",kind:k})}>{buildingInfo[k].name} · {buildingInfo[k].cost}</button>)}</div></div><div className="panel"><h2>梦境盲盒</h2><p className="muted">仅消耗游戏资源，掉落由服务器计算。</p><div className="actions"><button onClick={()=>box("normal")}>普通 · 100 金币</button><button onClick={()=>box("advanced")}>高级 · 2 科技</button><button onClick={()=>box("dream")}>梦境 · 5 科技</button><button className="secondary" onClick={()=>box("team")}>双人 · 3 能量</button></div><div className="inventory">{s.inventory.map((x,i)=><button key={x.id+i} className="loot" style={{borderColor:rarityColor[x.rarity]}} onClick={()=>use(x)}><b style={{color:rarityColor[x.rarity]}}>{rarityNames[x.rarity]} · {x.name}</b><small>{x.description}（点击使用）</small></button>)}</div></div></section><section className="panel ghost"><div><h2>猛鬼进化</h2><p>路线：{({brute:"力量",shade:"诡影",corrosive:"腐蚀",frost:"寒冰"}as Record<string,string>)[s.ghost.path]} · 等级 {s.ghost.evolution}</p><p>生命 {s.ghost.hp}/{s.ghost.maxHp} · 攻击 {s.ghost.attack} · 怒气 {s.ghost.rage}</p></div><div className="actions">{(["brute","shade","corrosive","frost"]as const).map(p=><button className="secondary" key={p} onClick={()=>act({type:"choose-evolution",path:p})}>{({brute:"力量",shade:"诡影",corrosive:"腐蚀",frost:"寒冰"}as Record<string,string>)[p]}</button>)}</div></section><section className="panel"><div className="game-title"><h2>守夜记录</h2><button className="secondary" onClick={()=>act({type:"restart"})}>重新开始</button></div><div className="logs">{s.log.slice(-6).reverse().map((x,i)=><p key={i}>{x}</p>)}</div></section><footer>原型垂直切片 · 线上部署和数值平衡待验证</footer></main>}
+import { useEffect, useRef, useState } from "react";
+import Phaser from "phaser";
+import { GameScene } from "./game/GameScene";
+import { RoomClient, type ConnState } from "./game/client";
+import {
+  BUILD_SLOTS,
+  MAX_BUILDINGS,
+  WIN_WAVE,
+  boxInfo,
+  buildingInfo,
+  dupeCoins,
+  LOOT_POOL,
+  rarityColor,
+} from "./game/catalog";
+import { pathNames, rarityNames } from "./game/types";
+import type { BoxKind, BuildingKind, ClientAction, GameState, Loot, Rarity } from "./game/types";
+
+const RARITY_ORDER: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
+
+interface Toast {
+  id: number;
+  text: string;
+}
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<GameScene | null>(null);
+  const clientRef = useRef<RoomClient | null>(null);
+  const seenLogs = useRef<Set<string>>(new Set());
+  const lastDropSeq = useRef(0);
+  const toastSeq = useRef(0);
+
+  const [s, setS] = useState<GameState | null>(null);
+  const [conn, setConn] = useState<ConnState>("closed");
+  const [connDetail, setConnDetail] = useState("");
+  const [room, setRoom] = useState("");
+  const [name, setName] = useState("玩家");
+  const [busy, setBusy] = useState(false);
+  const [lobbyError, setLobbyError] = useState("");
+  const [selectedSlot, setSelectedSlot] = useState<{ x: number; y: number } | null>(null);
+  const [modal, setModal] = useState<null | "shop" | "bag" | "book">(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [drop, setDrop] = useState<{ seq: number; drops: Loot[] } | null>(null);
+
+  const pushToast = (text: string) => {
+    const id = ++toastSeq.current;
+    setToasts((list) => [...list.slice(-3), { id, text }]);
+    setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3600);
+  };
+
+  // Phaser 初始化：进入游戏界面（.canvas 容器挂载后）再创建，StrictMode 下卸载即销毁
+  const inGame = s !== null;
+  useEffect(() => {
+    if (!inGame) return;
+    if (!mountRef.current) return;
+    const scene = new GameScene();
+    const game = new Phaser.Game({
+      type: Phaser.AUTO,
+      parent: mountRef.current,
+      width: 624,
+      height: 364,
+      backgroundColor: "#111a29",
+      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+      scene: [scene],
+    });
+    sceneRef.current = scene;
+    scene.slotPick = (x, y) => setSelectedSlot({ x, y });
+    return () => {
+      game.destroy(true);
+      sceneRef.current = null;
+    };
+  }, [inGame]);
+
+  // 状态同步到场景；新日志转提示；新掉落转开盒动画
+  useEffect(() => {
+    if (!s) return;
+    const scene = sceneRef.current;
+    if (scene) {
+      scene.setState(s);
+      scene.selectedSlot = selectedSlot ?? undefined;
+    }
+    const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
+    fresh.forEach((l) => seenLogs.current.add(l));
+    fresh.slice(-3).forEach((l) => pushToast(l));
+    if (s.dropSeq !== lastDropSeq.current && s.lastDrops.length > 0) {
+      lastDropSeq.current = s.dropSeq;
+      setDrop({ seq: s.dropSeq, drops: s.lastDrops });
+      const seq = s.dropSeq;
+      setTimeout(() => setDrop((cur) => (cur?.seq === seq ? null : cur)), 2600);
+    }
+  }, [s, selectedSlot]);
+
+  useEffect(() => () => clientRef.current?.close(), []);
+
+  const act = (a: ClientAction) => clientRef.current?.send(a);
+
+  async function connect(create: boolean) {
+    setBusy(true);
+    setLobbyError("");
+    try {
+      let id = room.trim().toUpperCase();
+      if (create) {
+        const base = (import.meta.env.VITE_API_BASE || location.origin).replace(/\/$/, "");
+        const r = await fetch(new URL("/api/rooms", base), { method: "POST" });
+        if (!r.ok) throw new Error("创建房间失败：请确认 Worker 已部署");
+        id = ((await r.json()) as { roomId: string }).roomId;
+        setRoom(id);
+      }
+      if (!/^[A-Z0-9]{4,8}$/.test(id)) throw new Error("房间号应为 4–8 位字母或数字");
+      const c = new RoomClient();
+      clientRef.current = c;
+      c.subscribe((st) => setS(st));
+      c.onStatus((st, detail) => {
+        setConn(st);
+        setConnDetail(detail ?? "");
+      });
+      const first = await c.connect(id, name.trim() || "玩家", pushToast);
+      setS(first);
+    } catch (e) {
+      setLobbyError(e instanceof Error ? e.message : "连接失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function leave() {
+    clientRef.current?.close();
+    clientRef.current = null;
+    setS(null);
+    setConn("closed");
+    seenLogs.current = new Set();
+    lastDropSeq.current = 0;
+    setModal(null);
+    setSelectedSlot(null);
+  }
+
+  if (!s) {
+    return (
+      <main className="shell">
+        <Header conn={conn} detail={connDetail} />
+        <section className="connect panel">
+          <label>
+            玩家昵称
+            <input value={name} maxLength={12} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label>
+            房间号
+            <input
+              value={room}
+              maxLength={8}
+              placeholder="创建后分享给队友"
+              onChange={(e) => setRoom(e.target.value.toUpperCase())}
+            />
+          </label>
+          <button disabled={busy} onClick={() => connect(true)}>
+            创建双人房间
+          </button>
+          <button className="secondary" disabled={busy} onClick={() => connect(false)}>
+            加入房间
+          </button>
+          {lobbyError && <p className="error">{lobbyError}</p>}
+          <small>两人各开一个浏览器或手机，同一房间号即可异地联机。</small>
+        </section>
+        <footer>双人躺平：猛鬼进化 · 服务端权威结算 · 不含任何付费抽奖</footer>
+      </main>
+    );
+  }
+
+  const selectedBuilding = selectedSlot
+    ? s.buildings.find((b) => b.x === selectedSlot.x && b.y === selectedSlot.y)
+    : undefined;
+  const pityEpicLeft = Math.max(0, 10 - s.pity.epic);
+  const pityLegendaryLeft = Math.max(0, 30 - s.pity.legendary);
+  const bothReady = s.players.length === 2 && s.players.every((p) => p.ready);
+
+  const build = (kind: BuildingKind) => {
+    act({ type: "build", kind, x: selectedSlot?.x, y: selectedSlot?.y });
+    setSelectedSlot(null);
+  };
+  const openBox = (box: BoxKind) => act({ type: "open-box", box });
+
+  return (
+    <main className="shell">
+      <Header conn={conn} detail={connDetail} onLeave={leave} room={s.roomId} />
+
+      <section className="hud">
+        <div><small>金币</small><b>◈ {s.coins}</b></div>
+        <div><small>科技点</small><b>✦ {s.tech}</b></div>
+        <div><small>团队能量</small><b>⚡ {s.teamEnergy}</b></div>
+        <div><small>深渊碎片</small><b>☠ {s.abyssShards}</b></div>
+        <div><small>房门</small><b>{Math.ceil(s.doorHp)}/{s.doorMaxHp}</b></div>
+        <div><small>床铺</small><b>{Math.ceil(s.bedHp)}/{s.bedMaxHp}</b></div>
+        <div><small>波次</small><b>第 {s.wave}/{WIN_WAVE} 波</b></div>
+        <div><small>保底进度</small><b>史诗 {pityEpicLeft} · 传说 {pityLegendaryLeft}</b></div>
+      </section>
+
+      <section className="game-panel panel">
+        <div className="game-title">
+          <div>
+            <h2>共同宿舍 {s.roomId && `#${s.roomId}`}</h2>
+            <span>两位玩家共用床铺 · 建筑位 {s.buildings.length}/{MAX_BUILDINGS}</span>
+          </div>
+          <span className={`tag ${s.status}`}>
+            {s.status === "playing" ? "守夜中" : s.status === "won" ? "胜利" : s.status === "lost" ? "失败" : "等待开局"}
+          </span>
+        </div>
+        <div className="canvas" ref={mountRef} />
+        <div className="players">
+          {s.players.length > 0
+            ? s.players.map((p) => (
+                <span key={p.id} className={p.connected ? "p-on" : "p-off"}>
+                  ● {p.name} {p.ready ? "（已准备）" : ""}
+                </span>
+              ))
+            : "等待玩家加入…"}
+        </div>
+        {s.status === "lobby" && (
+          <div className="actions">
+            <button onClick={() => act({ type: "ready" })}>准备 / 取消</button>
+            <button
+              disabled={!bothReady}
+              title={bothReady ? "开始守夜" : "需要双方都准备"}
+              onClick={() => act({ type: "start" })}
+            >
+              开始守夜
+            </button>
+          </div>
+        )}
+        {(s.status === "won" || s.status === "lost") && (
+          <div className="result-banner">
+            <h2>{s.status === "won" ? "🌙 守住十波，双人胜利！" : "💀 守夜失败"}</h2>
+            <button onClick={() => act({ type: "restart" })}>再来一局（保留图鉴与保底）</button>
+          </div>
+        )}
+      </section>
+
+      <section className="columns">
+        <div className="panel">
+          <h2>建造与升级</h2>
+          <p className="muted">
+            {selectedSlot
+              ? selectedBuilding
+                ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name}`
+                : `已选中空位 (${selectedSlot.x},${selectedSlot.y})，点击下方建筑建造`
+              : "点击地图上的建筑位可指定位置；不选则自动放置"}
+          </p>
+          <div className="actions">
+            <button
+              disabled={s.status !== "playing" || s.coins < 150 * s.bedLevel}
+              title={`升级床铺：+150 床耐久，需 ${150 * s.bedLevel} 金币`}
+              onClick={() => act({ type: "upgrade-bed" })}
+            >
+              升级双人床 Lv{s.bedLevel} · {150 * s.bedLevel} 金币
+            </button>
+            {(Object.keys(buildingInfo) as BuildingKind[]).map((k) => (
+              <button
+                className="secondary"
+                key={k}
+                disabled={s.status !== "playing" || s.coins < buildingInfo[k].cost || s.buildings.length >= MAX_BUILDINGS}
+                title={buildingInfo[k].desc}
+                onClick={() => build(k)}
+              >
+                {buildingInfo[k].name} · {buildingInfo[k].cost}
+              </button>
+            ))}
+            {selectedBuilding && (
+              <button
+                className="danger"
+                onClick={() => {
+                  act({ type: "sell", x: selectedBuilding.x, y: selectedBuilding.y });
+                  setSelectedSlot(null);
+                }}
+              >
+                拆除（返还 {Math.floor(buildingInfo[selectedBuilding.kind].cost * 0.5)}）
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="game-title">
+            <h2>梦境盲盒</h2>
+            <div className="actions">
+              <button onClick={() => setModal("shop")}>开盒</button>
+              <button className="secondary" onClick={() => setModal("bag")}>
+                背包 {s.inventory.length > 0 ? `(${s.inventory.length})` : ""}
+              </button>
+              <button className="secondary" onClick={() => setModal("book")}>
+                图鉴 {Object.keys(s.collection).length > 0 ? `(${Object.keys(s.collection).length})` : ""}
+              </button>
+            </div>
+          </div>
+          <p className="muted">
+            仅消耗游戏资源，掉落由服务器可控随机数结算，不接入任何真实付费。已开盒 {s.boxesOpened} 次。
+          </p>
+          <div className="inventory">
+            {s.inventory.length === 0 && <small>背包为空，去开个盲盒吧。</small>}
+            {s.inventory.map((x) => (
+              <button
+                key={x.id}
+                className="loot"
+                style={{ borderColor: rarityColor[x.rarity] }}
+                onClick={() => act({ type: "use-item", itemId: x.id })}
+              >
+                <b style={{ color: rarityColor[x.rarity] }}>
+                  {rarityNames[x.rarity]} · {x.name}
+                </b>
+                <small>{x.description}（点击使用）</small>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="panel ghost">
+        <div>
+          <h2>猛鬼情报（系统 AI 控制）</h2>
+          {s.ghost.hp > 0 ? (
+            <p>
+              路线 {pathNames[s.ghost.path]} · 进化 {s.ghost.evolution} · 生命 {Math.ceil(s.ghost.hp)}/{s.ghost.maxHp} · 攻击{" "}
+              {s.ghost.attack} · 怒气 {Math.round(s.ghost.rage)}%
+              {s.ghost.stun > 0 && " · ❄冻结"}
+              {s.ghost.chill > 0 && " · 炮塔被冻结"}
+              {s.ghost.boost > 0 && " · 狂怒强化"}
+            </p>
+          ) : (
+            <p>{s.status === "playing" ? `休整中，下一波 ${s.interLeft} 秒后来袭` : "尚未现身"}</p>
+          )}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="game-title">
+          <h2>守夜记录</h2>
+        </div>
+        <div className="logs">
+          {s.log.slice(0, 6).map((x, i) => (
+            <p key={i}>{x}</p>
+          ))}
+        </div>
+      </section>
+
+      {modal === "shop" && (
+        <Modal title="梦境盲盒商店" onClose={() => setModal(null)}>
+          <p className="muted">概率公示（普通/优秀/稀有/史诗/传说），史诗第 10 抽、传说第 30 抽必得保底。</p>
+          {(Object.keys(boxInfo) as BoxKind[]).map((b) => {
+            const info = boxInfo[b];
+            const costText = [
+              info.coins > 0 ? `${info.coins} 金币` : "",
+              info.tech > 0 ? `${info.tech} 科技` : "",
+              info.energy > 0 ? `${info.energy} 能量` : "",
+              info.shards > 0 ? `${info.shards} 深渊碎片` : "",
+            ]
+              .filter(Boolean)
+              .join(" + ");
+            const afford = s.coins >= info.coins && s.tech >= info.tech && s.teamEnergy >= info.energy && s.abyssShards >= info.shards;
+            return (
+              <div className="box-row" key={b}>
+                <div>
+                  <b>{info.name}</b>
+                  <small>{info.desc}</small>
+                  <small className="prob">
+                    {info.weights.map((w, i) => (
+                      <span key={i} style={{ color: rarityColor[RARITY_ORDER[i]] }}>
+                        {(w / 100).toFixed(w % 100 === 0 ? 0 : 2)}%
+                      </span>
+                    ))}
+                  </small>
+                </div>
+                <button disabled={!afford} title={afford ? "开盒" : "资源不足"} onClick={() => openBox(b)}>
+                  {costText || "免费"}
+                </button>
+              </div>
+            );
+          })}
+        </Modal>
+      )}
+
+      {modal === "book" && (
+        <Modal title="永久收藏图鉴" onClose={() => setModal(null)}>
+          <p className="muted">
+            重复道具与装饰自动转化为金币：{rarityNames.common} {dupeCoins.common} / {rarityNames.uncommon} {dupeCoins.uncommon} /{" "}
+            {rarityNames.rare} {dupeCoins.rare} / {rarityNames.epic} {dupeCoins.epic} / {rarityNames.legendary} {dupeCoins.legendary}
+          </p>
+          {(["legendary", "epic", "rare", "uncommon", "common"] as const).map((r) => (
+            <div key={r} className="book-group">
+              <h3 style={{ color: rarityColor[r] }}>{rarityNames[r]}</h3>
+              <div className="book-grid">
+                {LOOT_POOL.filter((item) => item.rarity === r).map((item) => {
+                  const owned = s.collection[item.id] ?? 0;
+                  return (
+                    <div key={item.id} className={`book-item ${owned > 0 ? "owned" : ""}`} style={{ borderColor: rarityColor[r] }}>
+                      <b>{owned > 0 ? item.name : "???"}</b>
+                      <small>{item.description}</small>
+                      <small className="own-count">{owned > 0 ? `已收集 ×${owned}` : "未获得"}</small>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </Modal>
+      )}
+
+      {modal === "bag" && (
+        <Modal title="道具背包" onClose={() => setModal(null)}>
+          {s.inventory.length === 0 && <p className="muted">背包空空如也。</p>}
+          {s.inventory.map((x) => (
+            <div className="box-row" key={x.id}>
+              <div>
+                <b style={{ color: rarityColor[x.rarity] }}>{x.name}</b>
+                <small>{x.description}</small>
+              </div>
+              <button
+                onClick={() => act({ type: "use-item", itemId: x.id })}
+                title="使用"
+              >
+                使用
+              </button>
+            </div>
+          ))}
+        </Modal>
+      )}
+
+      {drop && (
+        <div className="drop-overlay" onClick={() => setDrop(null)}>
+          {drop.drops.map((d, i) => (
+            <div
+              key={d.id + i}
+              className={`drop-card rarity-${d.rarity}`}
+              style={{ borderColor: rarityColor[d.rarity], animationDelay: `${i * 0.18}s` }}
+            >
+              <div className="burst" style={{ boxShadow: `0 0 60px 10px ${rarityColor[d.rarity]}55` }} />
+              <small style={{ color: rarityColor[d.rarity] }}>{rarityNames[d.rarity]}</small>
+              <b>{d.name}</b>
+              <span>{d.dupCoins ? `重复 → 转化 ${d.dupCoins} 金币` : d.description}</span>
+              {drop.drops.length > 1 && <em>双人共享</em>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className="toast">
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      <footer>服务端权威结算 · Cloudflare Workers + Durable Objects · 不含真实付费</footer>
+    </main>
+  );
+}
+
+function Header({ conn, detail, onLeave, room }: { conn: ConnState; detail?: string; onLeave?: () => void; room?: string }) {
+  return (
+    <header>
+      <div>
+        <div className="eyebrow">CO-OP SURVIVAL · PIXEL DEFENSE</div>
+        <h1>
+          双人躺平 <span>· 猛鬼进化</span>
+        </h1>
+        <p>同床共建，双人守夜；你们成长，猛鬼也在进化。</p>
+      </div>
+      <div className="head-right">
+        <div className={conn === "connected" ? "online" : "offline"}>
+          {conn === "connected"
+            ? "● 已连接"
+            : conn === "reconnecting"
+              ? `◐ 重连中${detail ? `（${detail}）` : ""}`
+              : conn === "connecting"
+                ? "◐ 连接中"
+                : "○ 未连接"}
+        </div>
+        {onLeave && (
+          <button className="secondary small" onClick={onLeave}>
+            退出房间{room ? ` #${room}` : ""}
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button className="secondary small" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
