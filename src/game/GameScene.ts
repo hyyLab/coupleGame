@@ -359,15 +359,15 @@ export class GameScene extends Phaser.Scene {
     const hp = this.add.graphics();
     const ratio = Math.max(0, ghost.hp / ghost.maxHp);
     hp.fillStyle(0x000000, 0.65);
-    hp.fillRoundedRect(target.px - 25, target.py - 31, 50, 7, 3);
+    hp.fillRoundedRect(-25, -31, 50, 7, 3);
     hp.fillStyle(color);
-    hp.fillRoundedRect(target.px - 25, target.py - 31, 50 * ratio, 7, 3);
-    this.layer.add(hp);
-    const label = this.add.text(target.px - 22, target.py - 48, `${Math.ceil(ghost.hp)} HP`, {
+    hp.fillRoundedRect(-25, -31, 50 * ratio, 7, 3);
+    body.add(hp);
+    const label = this.add.text(-22, -48, `${Math.ceil(ghost.hp)} HP`, {
       fontSize: "10px",
       color: "#e8eef8",
       fontStyle: "bold",
     });
-    this.layer.add(label);
+    body.add(label);
   }
 }
