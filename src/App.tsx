@@ -79,8 +79,8 @@ export default function App() {
     setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3600);
   };
 
-  // Phaser 初始化：进入游戏界面（.canvas 容器挂载后）再创建，StrictMode 下卸载即销毁
-  const inGame = s !== null;
+  // Phaser 初始化：仅在非大厅状态渲染 .canvas 容器，容器挂载后再创建；StrictMode 下卸载即销毁
+  const inGame = s !== null && s.status !== "lobby";
   useEffect(() => {
     if (!inGame) return;
     if (!mountRef.current) return;

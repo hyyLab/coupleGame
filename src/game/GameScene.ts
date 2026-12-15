@@ -141,6 +141,8 @@ export class GameScene extends Phaser.Scene {
     this.pulseItems = [];
 
     const g = this.add.graphics();
+    // 先把地图底层加入容器，后续的宿舍名/奖励/猛鬼等元素才能叠加在地图之上
+    this.layer.add(g);
     const s = this.snapshot;
     const viewLayout = this.viewDormId ? DORM_LAYOUTS.find((d) => d.id === this.viewDormId) : undefined;
 
@@ -234,7 +236,6 @@ export class GameScene extends Phaser.Scene {
       txt.setOrigin(1, 0);
       this.layer.add(txt);
     }
-    this.layer.add(g);
   }
 
   private paintDorm(
