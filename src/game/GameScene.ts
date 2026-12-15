@@ -1,6 +1,8 @@
 import Phaser from "phaser";
 import { BUILD_SLOTS, CELL, DOOR_CELLS, GRID_COLS, GRID_ROWS, pathColor } from "./catalog";
-import type { GameState } from "./types";
+import type { GameState, GhostPath } from "./types";
+
+const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
 const WIDTH = GRID_COLS * CELL; // 624
 const HEIGHT = GRID_ROWS * CELL; // 364
@@ -29,10 +31,16 @@ export class GameScene extends Phaser.Scene {
     super("board");
   }
 
+  preload(): void {
+    this.load.spritesheet("ghost-atlas", "/assets/ghosts/ghost-atlas.webp", {
+      frameWidth: 64,
+      frameHeight: 64,
+    });
+  }
+
   create(): void {
     this.layer = this.add.container(0, 0);
     this.scale.setGameSize(WIDTH, HEIGHT);
-    this.createGhostTextures();
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       const cx = Math.floor((pointer.x - OX) / CELL);
@@ -85,45 +93,6 @@ export class GameScene extends Phaser.Scene {
       }
     }
     this.ghostFlash = Math.max(0, this.ghostFlash - delta / 700);
-  }
-
-  /** 通过 Phaser Texture 生成像素风猛鬼贴图，不依赖外链图片或额外素材。 */
-  private createGhostTextures(): void {
-    const variants = [
-      ["brute", 0xe05a5a],
-      ["shade", 0xa86ee0],
-      ["corrosive", 0x7ac74f],
-      ["frost", 0x5fd4e8],
-    ] as const;
-    for (const [route, color] of variants) {
-      const key = `ghost-${route}`;
-      if (this.textures.exists(key)) continue;
-      const art = this.make.graphics({ x: 0, y: 0 });
-      // 暗色描边 + 像素化身体轮廓
-      art.fillStyle(0x101827);
-      art.fillRect(5, 2, 22, 25);
-      art.fillRect(2, 8, 28, 17);
-      art.fillRect(5, 24, 6, 6);
-      art.fillRect(13, 24, 6, 7);
-      art.fillRect(22, 24, 5, 6);
-      art.fillStyle(color);
-      art.fillRect(7, 3, 18, 21);
-      art.fillRect(4, 9, 24, 13);
-      art.fillRect(7, 23, 4, 5);
-      art.fillRect(14, 23, 4, 6);
-      art.fillRect(22, 23, 3, 5);
-      // 眼睛与高光
-      art.fillStyle(0xffffff);
-      art.fillRect(9, 9, 5, 6);
-      art.fillRect(19, 9, 5, 6);
-      art.fillStyle(0x101827);
-      art.fillRect(11, 11, 2, 3);
-      art.fillRect(20, 11, 2, 3);
-      art.fillStyle(0xffffff, 0.65);
-      art.fillRect(8, 5, 5, 2);
-      art.generateTexture(key, 32, 32);
-      art.destroy();
-    }
   }
 
   private cellCenter(x: number, y: number): { px: number; py: number } {
@@ -410,7 +379,7 @@ export class GameScene extends Phaser.Scene {
 
     // 四种进化路线使用不同颜色的像素风贴图。
     const body = this.add.container(start.x, start.y);
-    const sprite = this.add.image(0, 0, `ghost-${ghost.path}`).setDisplaySize(42, 42);
+    const sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(48, 48);
     body.add(sprite);
     if (ghost.rage > 70) {
       const aura = this.add.circle(0, 0, 25, color, 0.22);
