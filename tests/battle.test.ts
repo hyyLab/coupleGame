@@ -831,3 +831,116 @@ describe("多鬼战斗系统", () => {
     expect(g.attack).toBe(atk + 5);
   });
 });
+
+describe("玩家死亡与观战", () => {
+  it("猛鬼在床边逐个击倒角色：优先击倒 AI 并强化猛鬼，同宿舍真人仍可继续守夜", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const d1 = dorm(s, "dorm-1");
+    const ai = s.players.find((p) => p.isAI && p.dormId === "dorm-1")!;
+    expect(ai).toBeTruthy();
+    const bed = dormLayout("dorm-1").bed[0];
+    const g = placeGhost(s, "dorm-1", bed.x, bed.y, {
+      attack: 10,
+      hp: 50,
+      maxHp: 100,
+      killCd: 1,
+      retargetCd: 99,
+    });
+    const atkBefore = g.attack;
+    tick(s);
+    // AI 被击倒，鬼获得强化
+    expect(ai.alive).toBe(false);
+    expect(g.attack).toBe(atkBefore + 3 + Math.floor(s.wave / 2));
+    expect(g.maxHp).toBe(Math.round(100 * 1.08));
+    expect(g.hp).toBeGreaterThan(50);
+    // 同宿舍真人仍然存活，宿舍仍在守夜，可以继续操作
+    const human = s.players.find((p) => p.id === "a")!;
+    expect(human.alive).toBe(true);
+    expect(d1.status).toBe("active");
+    expect(s.status).toBe("playing");
+    const sl = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    expect(d1.buildings).toHaveLength(1);
+  });
+
+  it("同宿舍最后一名真人被击倒后宿舍失守；另一宿舍真人存活时对局继续，阵亡者可观战", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const d1 = dorm(s, "dorm-1");
+    const ai = s.players.find((p) => p.isAI && p.dormId === "dorm-1")!;
+    ai.alive = false; // 先让 AI 阵亡，仅剩真人 A
+    const bed = dormLayout("dorm-1").bed[0];
+    placeGhost(s, "dorm-1", bed.x, bed.y, { attack: 5, killCd: 1, retargetCd: 99 });
+    tick(s);
+    expect(s.players.find((p) => p.id === "a")!.alive).toBe(false);
+    expect(d1.status).toBe("failed");
+    expect(s.players.find((p) => p.id === "b")!.alive).toBe(true);
+    expect(s.status).toBe("playing");
+
+    // A 已阵亡：不能操作，但可以切换观战宿舍
+    const sl = slot("dorm-1", 0);
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y })).toThrow("你已阵亡");
+    expect(() => applyAction(s, "a", { type: "spectate", dormId: "dorm-2" })).not.toThrow();
+    expect(s.players.find((p) => p.id === "a")!.spectatingDormId).toBe("dorm-2");
+    expect(() => applyAction(s, "a", { type: "spectate", dormId: "dorm-404" })).toThrow("宿舍不存在");
+    // 存活真人不能观战
+    expect(() => applyAction(s, "b", { type: "spectate", dormId: "dorm-2" })).toThrow("尚未阵亡");
+  });
+
+  it("床铺被摧毁后同宿舍所有真人一并阵亡，整局结束并记录最高关卡", () => {
+    const s = makePlaying();
+    s.wave = 6;
+    s.highestWave = 6;
+    const d = dorm(s);
+    const bed = dormLayout("dorm-1").bed[0];
+    placeGhost(s, "dorm-1", bed.x, bed.y, { attack: 10, killCd: 99, retargetCd: 99 });
+    d.bedHp = 1;
+    tick(s);
+    expect(d.bedHp).toBe(0);
+    expect(d.status).toBe("failed");
+    expect(s.players.filter((p) => !p.isAI).every((p) => !p.alive)).toBe(true);
+    expect(s.status).toBe("ended");
+    expect(s.endReason).toBe("all-humans-dead");
+    expect(s.highestWave).toBe(6);
+    // 结束后不能再操作，只能重开
+    expect(() => applyAction(s, "a", { type: "upgrade-bed" })).toThrow("当前不在游戏中");
+  });
+
+  it("AI 宿舍失守：AI 阵亡会强化攻击它的猛鬼，但不会结束整局", () => {
+    const s = makePlaying();
+    const ai = s.players.find((p) => p.isAI)!;
+    const aiDorm = dorm(s, ai.dormId!);
+    const bed = dormLayout(aiDorm.id).bed[0];
+    const g = placeGhost(s, aiDorm.id, bed.x, bed.y, {
+      attack: 10,
+      hp: 50,
+      maxHp: 100,
+      killCd: 99,
+      retargetCd: 99,
+    });
+    const atkBefore = g.attack;
+    aiDorm.bedHp = 1;
+    tick(s);
+    expect(aiDorm.status).toBe("failed");
+    expect(ai.alive).toBe(false);
+    expect(g.attack).toBeGreaterThan(atkBefore);
+    expect(s.status).toBe("playing");
+    expect(s.players.filter((p) => !p.isAI).every((p) => p.alive)).toBe(true);
+  });
+
+  it("下一关开始时阵亡角色恢复状态，可重新参战", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const d1 = dorm(s, "dorm-1");
+    failDorm(s, d1, "bed");
+    expect(s.players.find((p) => p.id === "a")!.alive).toBe(false);
+    expect(s.status).toBe("playing");
+    // 剩余猛鬼被击退 → 进入下一关，所有角色恢复
+    s.ghosts.forEach((g) => {
+      g.hp = 0;
+    });
+    tick(s);
+    expect(s.wave).toBe(2);
+    expect(s.players.every((p) => p.alive)).toBe(true);
+    expect(d1.status).toBe("active");
+    expect(s.players.find((p) => p.id === "a")!.spectatingDormId).toBeNull();
+  });
+});

@@ -458,7 +458,15 @@ export default function App() {
                 </span>
               </div>
               <span className={`tag ${s.status}`}>
-                {s.status === "playing" ? (s.interLeft > 0 ? `下一关 ${s.interLeft}s` : "守夜中") : s.status === "ended" ? "守夜结束" : "等待开局"}
+                {s.status === "playing"
+                  ? s.interLeft > 0
+                    ? `下一关 ${s.interLeft}s`
+                    : !alive
+                      ? "观战中"
+                      : "守夜中"
+                  : s.status === "ended"
+                    ? "守夜结束"
+                    : "等待开局"}
               </span>
             </div>
             <div className="canvas" ref={mountRef} />

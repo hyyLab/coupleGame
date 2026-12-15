@@ -477,14 +477,40 @@ function retargetGhost(s: MatchState, ghost: GhostState, excludeId?: string): bo
   return true;
 }
 
+/** 鬼击倒 AI 伙伴后获得强化（攻击与生命上限成长，并回复少量生命）。 */
+function buffGhostFromAIKill(s: MatchState, ghost: GhostState, victim: PlayerState): void {
+  const atkGain = 3 + Math.floor(s.wave / 2);
+  ghost.attack += atkGain;
+  const beforeMax = ghost.maxHp;
+  ghost.maxHp = Math.round(ghost.maxHp * 1.08);
+  ghost.hp = Math.min(ghost.maxHp, ghost.hp + Math.round(ghost.maxHp * 0.12));
+  pushLog(
+    s,
+    `猛鬼击倒 ${victim.name}（AI），获得强化：攻击 +${atkGain}，生命上限 ${beforeMax} → ${ghost.maxHp}`,
+  );
+}
+
 /** 宿舍失守：宿舍内所有存活角色阵亡，攻击该宿舍的猛鬼立刻重新选择目标。 */
-export function failDorm(s: MatchState, dorm: DormState, reason: "door" | "bed" | "all-dead" | "abandoned" = "bed"): void {
+export function failDorm(
+  s: MatchState,
+  dorm: DormState,
+  reason: "door" | "bed" | "all-dead" | "abandoned" = "bed",
+  killer?: GhostState,
+): void {
   if (dorm.status === "failed") return;
   dorm.status = "failed";
   dorm.frozen = 0;
   dorm.groundLoot = [];
   const victims = s.players.filter((p) => p.dormId === dorm.id && p.alive);
   for (const v of victims) v.alive = false;
+  // 宿舍失守时阵亡的 AI 伙伴同样会让击杀者（或正在攻击该宿舍的猛鬼）获得强化
+  const aiVictims = victims.filter((v) => v.isAI);
+  if (aiVictims.length > 0) {
+    const pool = killer && killer.hp > 0 ? [killer] : s.ghosts.filter((g) => g.targetDormId === dorm.id && g.hp > 0);
+    for (const v of aiVictims) {
+      for (const g of pool) buffGhostFromAIKill(s, g, v);
+    }
+  }
   const reasonText =
     reason === "door" ? "房门被攻破" : reason === "bed" ? "床铺被摧毁" : reason === "all-dead" ? "全员阵亡" : "全员离开";
   pushLog(
@@ -521,21 +547,21 @@ export function releaseExpiredSeats(s: MatchState, ids: Set<string>): void {
   checkMatchEnd(s);
 }
 
-function damageDormDoor(s: MatchState, dorm: DormState, amount: number): void {
+function damageDormDoor(s: MatchState, dorm: DormState, amount: number, ghost?: GhostState): void {
   if (dorm.status !== "active") return;
   dorm.doorHp -= amount;
   if (dorm.doorHp <= 0) {
     dorm.doorHp = 0;
-    failDorm(s, dorm, "door");
+    failDorm(s, dorm, "door", ghost);
   }
 }
 
-function damageDormBed(s: MatchState, dorm: DormState, amount: number): void {
+function damageDormBed(s: MatchState, dorm: DormState, amount: number, ghost?: GhostState): void {
   if (dorm.status !== "active") return;
   dorm.bedHp -= amount;
   if (dorm.bedHp <= 0) {
     dorm.bedHp = 0;
-    failDorm(s, dorm, "bed");
+    failDorm(s, dorm, "bed", ghost);
   }
 }
 
@@ -621,7 +647,7 @@ export function spawnWave(s: MatchState): void {
       boost: 0,
       targetDormId: target.id,
       retargetCd: 6 + Math.floor(nextRand(s) * 6),
-      killCd: 8,
+      killCd: 12,
       level: s.wave,
     });
     targetNames.push(target.name);
@@ -696,7 +722,7 @@ function castSkill(s: MatchState, ghost: GhostState, dorm: DormState): void {
       pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：屏障受损`);
       if (target.hp <= 0) destroyBuilding(s, dorm, target);
     } else if (isDormInterior(layout, cx, cy) || (cx === layout.door.x && cy === layout.door.y)) {
-      damageDormDoor(s, dorm, 30);
+      damageDormDoor(s, dorm, 30, ghost);
       pushLog(s, `一只腐蚀猛鬼在 ${dorm.name} 发动【腐蚀喷涌】：房门被侵蚀 30 点`);
     }
   } else {
@@ -746,7 +772,7 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   const onDoor = cx === door.x && cy === door.y;
   // 站在目标宿舍门口：每秒撞击房门（腐蚀路线伤害更高）
   if (onDoor) {
-    damageDormDoor(s, target, atk * (ghost.path === "corrosive" ? 1.25 : 1));
+    damageDormDoor(s, target, atk * (ghost.path === "corrosive" ? 1.25 : 1), ghost);
     if (target.status !== "active") return;
   }
   // 朝目标宿舍的双人床寻路移动
@@ -768,9 +794,33 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
       }
     }
   }
-  // 扑到床边：啃咬床铺
+  // 扑到床边：啃咬床铺，并逐个击倒宿舍里的角色（优先 AI）
   if (target.status === "active" && isAtBed(target, ghost.x, ghost.y)) {
-    damageDormBed(s, target, atk * 1.2);
+    damageDormBed(s, target, atk * 1.2, ghost);
+    if (target.status === "active") killPlayerAtBed(s, ghost, target);
+  }
+}
+
+/**
+ * 猛鬼在床边逐个击倒角色：优先 AI 伙伴（击杀 AI 会强化猛鬼），其次真人。
+ * 床铺被摧毁或宿舍全员阵亡时宿舍失守；所有真人阵亡时整局结束。
+ */
+function killPlayerAtBed(s: MatchState, ghost: GhostState, dorm: DormState): void {
+  if (ghost.killCd > 0) ghost.killCd--;
+  if (ghost.killCd > 0) return;
+  const victims = s.players.filter((p) => p.alive && p.dormId === dorm.id);
+  if (victims.length === 0) return;
+  const victim = victims.find((p) => p.isAI) ?? victims[0];
+  ghost.killCd = 14;
+  victim.alive = false;
+  if (victim.isAI) {
+    buffGhostFromAIKill(s, ghost, victim);
+  } else {
+    pushLog(s, `${victim.name} 在 ${dorm.name} 被猛鬼击倒，可以切换观战其他宿舍`);
+  }
+  // 宿舍内所有角色都已阵亡 → 宿舍失守
+  if (!s.players.some((p) => p.alive && p.dormId === dorm.id)) {
+    failDorm(s, dorm, "all-dead", ghost);
   }
 }
 

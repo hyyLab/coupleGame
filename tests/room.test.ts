@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GameRoom, GRACE_MS } from "../worker/game-room";
+import { failDorm } from "../worker/game";
 import type { GameState, MatchState } from "../src/game/types";
 
 /* ---------- 运行时桩：在 Node 里模拟 Workers 的 WebSocket 升级 ---------- */
@@ -314,6 +315,27 @@ describe("Durable Object 房间生命周期", () => {
     await room.alarm();
     const stored3 = (await state.storage.get<GameState>("game"))!;
     expect(stored3.elapsed).toBe(elapsedAtPause + 1);
+  });
+
+  it("阵亡真人可以切换观战宿舍，状态同步给所有连接", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await join(room, "A");
+    await join(room, "B");
+    const [sa, sb] = state.sockets;
+    await send(room, sa, { type: "ready" });
+    await send(room, sb, { type: "ready" });
+    await send(room, sa, { type: "start" });
+    const runtime = room as unknown as { game: MatchState };
+    // 模拟 dorm-1 床铺被摧毁：宿舍失守，A、B 阵亡，整局结束
+    runtime.game.dorms[0].bedHp = 0;
+    failDorm(runtime.game, runtime.game.dorms[0], "bed");
+    await send(room, sa, { type: "spectate", dormId: "dorm-2" });
+    const afterA = lastState(sa);
+    const afterB = lastState(sb);
+    expect(afterA.status).toBe("ended");
+    expect(afterA.players.find((p) => p.name === "A")!.spectatingDormId).toBe("dorm-2");
+    expect(JSON.stringify(afterA)).toBe(JSON.stringify(afterB));
   });
 
   it("房间状态持久化：模拟 DO 重建后恢复完整六宿舍对局", async () => {
