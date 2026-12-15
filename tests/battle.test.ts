@@ -21,7 +21,7 @@ import {
   dormLayout,
   pickupLimit,
 } from "../src/game/catalog";
-import type { DormState, GhostState, GroundLoot, Loot, MatchState } from "../src/game/types";
+import type { DormState, GhostState, GroundLoot, Loot, MatchState, PlayerState } from "../src/game/types";
 
 function makePlaying(seed = 1, dormA = "dorm-1", dormB = "dorm-1"): MatchState {
   const s = createMatch("ROOM1");
@@ -1040,5 +1040,87 @@ describe("地面奖励品质与类型", () => {
     g.hp = 100;
     applyAction(s, "b", { type: "use-item", itemId: d.inventory[0].id });
     expect(s.ghosts).toHaveLength(0);
+  });
+});
+
+describe("AI 伙伴行为", () => {
+  /** 找一间只有 AI 入住的宿舍（没有真人同住） */
+  function aiOnlyDorm(s: MatchState): { ai: PlayerState; d: DormState } {
+    const ai = s.players.find(
+      (p) => p.isAI && !s.players.some((x) => !x.isAI && x.dormId === p.dormId),
+    )!;
+    return { ai, d: dorm(s, ai.dormId!) };
+  }
+
+  it("AI 会在自己的宿舍定期建造基础炮塔，并扣除本宿舍共享金币", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const { d: aiDorm } = aiOnlyDorm(s);
+    aiDorm.groundLoot = [];
+    aiDorm.buildings = [];
+    aiDorm.coins = 300;
+    for (let i = 0; i < 18; i++) tick(s);
+    const turrets = aiDorm.buildings.filter((b) => b.kind === "turret");
+    expect(turrets).toHaveLength(1);
+    expect(aiDorm.coins).toBe(300 + 18 * 3 - buildingInfo.turret.cost);
+    expect(dormLayout(aiDorm.id).slots).toContainEqual({ x: turrets[0].x, y: turrets[0].y });
+  });
+
+  it("AI 金币不足时不会建造（不绕过服务端资源校验）", () => {
+    const s = makePlaying();
+    const ai = s.players.find((p) => p.isAI)!;
+    const aiDorm = dorm(s, ai.dormId!);
+    aiDorm.groundLoot = [];
+    aiDorm.buildings = [];
+    aiDorm.coins = 0;
+    for (let i = 0; i < 18; i++) tick(s);
+    // 18 秒经济收入 54 金币，仍不足炮塔造价 80
+    expect(aiDorm.coins).toBe(54);
+    expect(aiDorm.buildings).toHaveLength(0);
+  });
+
+  it("AI 不会无限刷资源：收入只来自正常经济与拾取额度", () => {
+    const s = makePlaying();
+    const ai = s.players.find((p) => p.isAI)!;
+    const aiDorm = dorm(s, ai.dormId!);
+    aiDorm.groundLoot = [];
+    aiDorm.buildings = [];
+    aiDorm.coins = 0;
+    for (let i = 0; i < 10; i++) tick(s);
+    expect(aiDorm.coins).toBe(10 * 3);
+  });
+
+  it("阵亡的 AI 不再建造或拾取，同宿舍真人仍可继续守夜", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const ai = s.players.find((p) => p.isAI && p.dormId === "dorm-1")!;
+    const d1 = dorm(s, "dorm-1");
+    const bed = dormLayout("dorm-1").bed[0];
+    placeGhost(s, "dorm-1", bed.x, bed.y, { attack: 5, killCd: 1, retargetCd: 99 });
+    tick(s);
+    expect(ai.alive).toBe(false);
+    expect(s.players.find((p) => p.id === "a")!.alive).toBe(true);
+    expect(d1.status).toBe("active");
+    // 移走猛鬼干扰，重置宿舍后继续推进 18 秒：阵亡 AI 不会建造
+    s.ghosts = [];
+    d1.groundLoot = [];
+    d1.buildings = [];
+    d1.coins = 300;
+    for (let i = 0; i < 18; i++) tick(s);
+    expect(d1.buildings).toHaveLength(0);
+    expect(d1.coins).toBe(300 + 18 * 3);
+    expect(s.players.find((p) => p.id === "a")!.alive).toBe(true);
+  });
+
+  it("AI 与真人同宿舍时参与地面奖励竞争，真人仍可拾取其他奖励", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const ai = s.players.find((p) => p.isAI && p.dormId === "dorm-1")!;
+    const d = dorm(s, "dorm-1");
+    for (let i = 0; i < 4; i++) tick(s);
+    const aiClaimed = d.groundLoot.filter((l) => l.claimedBy === ai.id);
+    expect(aiClaimed).toHaveLength(1);
+    expect(ai.pickupsThisWave).toBe(1);
+    const humanLoot = d.groundLoot.find((l) => !l.claimedBy);
+    expect(humanLoot).toBeTruthy();
+    applyAction(s, "a", { type: "pickup-loot", lootId: humanLoot!.id });
+    expect(humanLoot!.claimedBy).toBe("a");
   });
 });
