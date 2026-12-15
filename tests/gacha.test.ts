@@ -1,14 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createGame, drawLoot, nextRand, setSeed, tick } from "../worker/game";
+import { applyAction, createMatch, drawLoot, nextRand, setSeed, tick } from "../worker/game";
 import { boxInfo, dupeCoins, LOOT_POOL } from "../src/game/catalog";
-import type { BoxKind, GameState, Rarity } from "../src/game/types";
+import type { BoxKind, DormState, MatchState, Rarity } from "../src/game/types";
 
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 
+function playing(seed = 20261215): MatchState {
+  const s = createMatch("ROOM1");
+  s.players = [
+    { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
+    { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-1" },
+  ];
+  setSeed(s, seed);
+  applyAction(s, "a", { type: "start" });
+  return s;
+}
+
+function dorm(s: MatchState, id = "dorm-1"): DormState {
+  return s.dorms.find((d) => d.id === id)!;
+}
+
 /** 史诗保底时仍有 10% 概率直出传说；固定一个 nextRand>=0.1 的种子确保走史诗分支。 */
-function forceEpicPity(s: GameState): void {
+function forceEpicPity(s: MatchState): void {
   for (let seed = 1; seed < 500; seed++) {
-    const probe = { rngState: seed } as GameState;
+    const probe = { rngState: seed } as MatchState;
     if (nextRand(probe) >= 0.1) {
       setSeed(s, seed);
       s.pity.epic = 9;
@@ -18,26 +33,13 @@ function forceEpicPity(s: GameState): void {
   throw new Error("未找到可用种子");
 }
 
-function playing(seed = 20261215): GameState {
-  const s = createGame("ROOM1");
-  s.players = [
-    { id: "a", name: "A", ready: true, alive: true },
-    { id: "b", name: "B", ready: true, alive: true },
-  ];
-  setSeed(s, seed);
-  applyAction(s, "a", { type: "start" });
-  return s;
-}
-
 describe("盲盒概率配置", () => {
   it("五种盒子权重合计均为 10000，且对应稀有度池非空", () => {
     for (const [kind, info] of Object.entries(boxInfo)) {
       expect(info.weights.reduce((a, b) => a + b, 0)).toBe(10000);
       info.weights.forEach((w, i) => {
         if (w > 0) {
-          const hasItem = LOOT_POOL.some(
-            (p) => p.rarity === RARITIES[i] && p.boxes.includes(kind as BoxKind),
-          );
+          const hasItem = LOOT_POOL.some((p) => p.rarity === RARITIES[i] && p.boxes.includes(kind as BoxKind));
           expect(hasItem, `${kind} 在 ${RARITIES[i]} 档缺少奖品`).toBe(true);
         }
       });
@@ -88,39 +90,48 @@ describe("保底机制", () => {
   });
 });
 
-describe("重复物品处理与图鉴", () => {
-  it("首次获得进背包，重复获得转化为金币", () => {
+describe("重复物品处理与图鉴（宿舍共享背包）", () => {
+  it("首次获得进宿舍共享背包，重复获得转化为金币", () => {
     const s = playing();
+    const d = dorm(s);
     // 强制史诗池：普通盒的史诗池只有电磁脉冲
     forceEpicPity(s);
     applyAction(s, "a", { type: "open-box", box: "normal" });
-    expect(s.inventory).toHaveLength(1);
-    expect(s.inventory[0].baseId).toBe("pulse");
+    expect(d.inventory).toHaveLength(1);
+    expect(d.inventory[0].baseId).toBe("pulse");
     expect(s.collection["pulse"]).toBe(1);
-    const coinsAfterFirst = s.coins;
+    const coinsAfterFirst = d.coins;
 
     forceEpicPity(s);
     applyAction(s, "a", { type: "open-box", box: "normal" });
-    expect(s.inventory).toHaveLength(1); // 不重复入包
+    expect(d.inventory).toHaveLength(1); // 不重复入包
     expect(s.collection["pulse"]).toBe(2);
     // 第二次开盒：扣除盒价 100，重复转化 +160
-    expect(s.coins).toBe(coinsAfterFirst - boxInfo.normal.coins + dupeCoins.epic);
+    expect(d.coins).toBe(coinsAfterFirst - boxInfo.normal.coins + dupeCoins.epic);
     expect(s.lastDrops[0].dupCoins).toBe(dupeCoins.epic);
     expect(s.lastDrops[0].baseId).toBe("pulse");
   });
 
+  it("同宿舍玩家共享盲盒背包；另一间宿舍背包独立", () => {
+    const s = playing();
+    forceEpicPity(s);
+    applyAction(s, "a", { type: "open-box", box: "normal" });
+    expect(dorm(s, "dorm-1").inventory).toHaveLength(1);
+    expect(dorm(s, "dorm-2").inventory).toHaveLength(0);
+  });
+
   it("共享盲盒一次开出两件并消耗 3 团队能量", () => {
     const s = playing();
-    s.teamEnergy = 3;
+    const d = dorm(s);
+    d.teamEnergy = 3;
     applyAction(s, "a", { type: "open-box", box: "team" });
     expect(s.lastDrops).toHaveLength(2);
     expect(s.dropSeq).toBe(1);
-    expect(s.teamEnergy).toBe(0);
+    expect(d.teamEnergy).toBe(0);
   });
 
   it("共享盲盒不会开出强化猛鬼的物品", () => {
     const s = playing();
-    s.teamEnergy = 300;
     for (let i = 0; i < 40; i++) {
       const prize = drawLoot("team", s);
       expect(prize.kind).not.toBe("ghost");
@@ -129,27 +140,28 @@ describe("重复物品处理与图鉴", () => {
 
   it("深渊盲盒需要 5 枚深渊碎片，且可能开出危险物品", () => {
     const s = playing();
-    s.abyssShards = 4;
+    const d = dorm(s);
+    d.abyssShards = 4;
     expect(() => applyAction(s, "a", { type: "open-box", box: "abyss" })).toThrow("资源不足");
-    s.abyssShards = 5;
+    d.abyssShards = 5;
     s.pity.legendary = 29;
     applyAction(s, "a", { type: "open-box", box: "abyss" });
     expect(s.lastDrops[0].rarity).toBe("legendary");
     expect(["abyss-heart", "moon-bed", "eternal-light"]).toContain(s.lastDrops[0].baseId);
-    expect(s.abyssShards).toBe(0);
+    expect(d.abyssShards).toBe(0);
   });
 
   it("资源类奖励开盒即结算", () => {
     const s = playing();
-    const before = s.coins;
+    const before = dorm(s).coins;
     s.pity.epic = 9; // 先抽一次垫计数
     drawLoot("normal", s);
     // 通过直接抽卡验证金币袋结算走 open-box 分支
-    s.coins = 1000;
-    s.tech = 0;
+    dorm(s).coins = 1000;
+    dorm(s).tech = 0;
     const base = drawLoot("advanced", s);
     if (base.baseId === "coin-cache") {
-      expect(s.coins).toBe(1000); // drawLoot 本身不结算，open-box 才结算
+      expect(dorm(s).coins).toBe(1000); // drawLoot 本身不结算，open-box 才结算
     }
     expect(base.baseId).toBeTruthy();
     void before;
@@ -157,21 +169,21 @@ describe("重复物品处理与图鉴", () => {
 });
 
 describe("图鉴与重开保留", () => {
-  it("重新开始保留图鉴、保底进度与玩家身份", () => {
+  it("重新开始保留图鉴、保底进度与真人身份，并移除旧 AI", () => {
     const s = playing();
     s.collection["moon-bed"] = 3;
     s.collection["pulse"] = 1;
     s.pity.epic = 7;
     s.pity.legendary = 12;
-    s.status = "won";
+    s.status = "ended";
     applyAction(s, "a", { type: "restart" });
     expect(s.status).toBe("lobby");
     expect(s.collection["moon-bed"]).toBe(3);
     expect(s.pity.epic).toBe(7);
     expect(s.pity.legendary).toBe(12);
     expect(s.players).toHaveLength(2);
-    expect(s.players.every((p) => !p.ready)).toBe(true);
-    expect(s.coins).toBe(300);
+    expect(s.players.every((p) => !p.isAI && !p.ready)).toBe(true);
+    expect(dorm(s).coins).toBe(300);
   });
 
   it("游戏未结束时不能重开", () => {
@@ -183,7 +195,7 @@ describe("图鉴与重开保留", () => {
 describe("开盒资源校验", () => {
   it("金币不足时拒绝开普通盲盒", () => {
     const s = playing();
-    s.coins = 0;
+    dorm(s).coins = 0;
     expect(() => applyAction(s, "a", { type: "open-box", box: "normal" })).toThrow("资源不足");
   });
 
@@ -195,7 +207,7 @@ describe("开盒资源校验", () => {
 
   it("开盒次数被统计", () => {
     const s = playing();
-    s.coins = 5000;
+    dorm(s).coins = 5000;
     applyAction(s, "a", { type: "open-box", box: "normal" });
     applyAction(s, "a", { type: "open-box", box: "normal" });
     expect(s.boxesOpened).toBe(2);
@@ -217,8 +229,8 @@ describe("保底计数在两种抽法间一致", () => {
 
   it("每秒经济 tick 不受盲盒影响", () => {
     const s = playing();
-    const coins = s.coins;
+    const coins = dorm(s).coins;
     tick(s);
-    expect(s.coins).toBeGreaterThan(coins);
+    expect(dorm(s).coins).toBeGreaterThan(coins);
   });
 });

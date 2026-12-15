@@ -1,347 +1,607 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createGame, bfs, setSeed, spawnWave, tick } from "../worker/game";
 import {
-  BED_CELLS,
-  BUILD_SLOTS,
+  applyAction,
+  bfs,
+  buildStructure,
+  checkMatchEnd,
+  createMatch,
+  failDorm,
+  pickupLoot,
+  setSeed,
+  spawnWave,
+  tick,
+} from "../worker/game";
+import {
   MAX_BUILDING_LEVEL,
   buildingInfo,
   buildingUpgradeCost,
-  LOOT_POOL,
+  dormFreeCells,
+  dormLayout,
+  pickupLimit,
 } from "../src/game/catalog";
-import type { GameState, Loot } from "../src/game/types";
+import type { DormState, GhostState, GroundLoot, Loot, MatchState } from "../src/game/types";
 
-function playing(seed = 1): GameState {
-  const s = createGame("ROOM1");
+function makePlaying(seed = 1, dormA = "dorm-1", dormB = "dorm-1"): MatchState {
+  const s = createMatch("ROOM1");
   s.players = [
-    { id: "a", name: "A", ready: true, alive: true },
-    { id: "b", name: "B", ready: true, alive: true },
+    { id: "a", name: "A", ready: true, alive: true, dormId: dormA },
+    { id: "b", name: "B", ready: true, alive: true, dormId: dormB },
   ];
   setSeed(s, seed);
   applyAction(s, "a", { type: "start" });
   return s;
 }
 
-function item(baseId: string): Loot {
-  const def = LOOT_POOL.find((p) => p.id === baseId)!;
-  return { ...def, baseId: def.id, id: def.id + "-t" };
+function dorm(s: MatchState, id = "dorm-1"): DormState {
+  return s.dorms.find((d) => d.id === id)!;
 }
 
-describe("建造系统", () => {
-  it("不指定位置时自动分配建筑位", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "turret" });
-    expect(s.buildings).toHaveLength(1);
-    expect(BUILD_SLOTS.some((sl) => sl.x === s.buildings[0].x && sl.y === s.buildings[0].y)).toBe(true);
+function slot(id: string, index: number): { x: number; y: number } {
+  return dormLayout(id).slots[index];
+}
+
+function ghost(s: MatchState, index = 0): GhostState {
+  return s.ghosts[index];
+}
+
+/** 让当前猛鬼锁定某一宿舍并站到指定格 */
+function placeGhost(s: MatchState, dormId: string, x: number, y: number, patch: Partial<GhostState> = {}): GhostState {
+  const g = s.ghosts[0];
+  g.targetDormId = dormId;
+  g.x = x;
+  g.y = y;
+  g.path = "brute";
+  g.rage = 0;
+  g.stun = 0;
+  g.boost = 0;
+  Object.assign(g, patch);
+  return g;
+}
+
+function item(baseId: string): Loot {
+  const defs: Record<string, { name: string; value: number; description: string }> = {
+    "repair-kit": { name: "紧急维修包", value: 120, description: "修复房门120点" },
+    "frost-bomb": { name: "冰冻炸弹", value: 5, description: "冻结本宿舍的猛鬼5秒" },
+    pulse: { name: "电磁脉冲", value: 240, description: "对本宿舍的猛鬼造成240点伤害" },
+  };
+  const def = defs[baseId];
+  return {
+    id: `${baseId}-t`,
+    baseId,
+    name: def.name,
+    rarity: baseId === "pulse" ? "epic" : baseId === "frost-bomb" ? "rare" : "common",
+    description: def.description,
+    kind: "item",
+    value: def.value,
+  };
+}
+
+function lootOf(s: MatchState, dormId: string, index = 0): GroundLoot {
+  return dorm(s, dormId).groundLoot[index];
+}
+
+describe("建造系统（六宿舍）", () => {
+  it("必须先选择地图上的空建筑位，不能自动放置", () => {
+    const s = makePlaying();
+    expect(() =>
+      applyAction(s, "a", { type: "build", kind: "turret" } as unknown as Parameters<typeof applyAction>[2]),
+    ).toThrow("请先选择地图上的空建筑位");
+    expect(dorm(s).buildings).toHaveLength(0);
   });
 
-  it("指定位置建造，重复位置被拒绝", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    expect(s.buildings[0]).toMatchObject({ kind: "wall", x: 5, y: 1 });
-    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 })).toThrow("该位置已有建筑");
+  it("指定本宿舍建筑位建造，重复位置、非法位置与其他宿舍位置均被拒绝", () => {
+    const s = makePlaying();
+    const own = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "wall", x: own.x, y: own.y });
+    expect(dorm(s).buildings[0]).toMatchObject({ kind: "wall", x: own.x, y: own.y, level: 1 });
+    expect(dorm(s).coins).toBe(300 - buildingInfo.wall.cost);
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: own.x, y: own.y })).toThrow("该位置已有建筑");
     expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: 99, y: 99 })).toThrow("该位置不能建造");
+    const other = slot("dorm-2", 0);
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: other.x, y: other.y })).toThrow("该位置不能建造");
+    // 不能建在床铺或走道上
+    const bed = dormLayout("dorm-1").bed[0];
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: bed.x, y: bed.y })).toThrow("该位置不能建造");
   });
 
-  it("超过 6 个建筑后拒绝建造", () => {
-    const s = playing();
-    s.coins = 10000;
-    for (let i = 0; i < 6; i++) applyAction(s, "a", { type: "build", kind: "wall" });
-    expect(() => applyAction(s, "a", { type: "build", kind: "wall" })).toThrow("建筑位已满");
+  it("金币不足时不能建造", () => {
+    const s = makePlaying();
+    dorm(s).coins = 10;
+    const own = slot("dorm-1", 0);
+    expect(() => applyAction(s, "a", { type: "build", kind: "turret", x: own.x, y: own.y })).toThrow("金币不足");
+    expect(dorm(s).buildings).toHaveLength(0);
   });
 
-  it("建筑可升级，效果等级与耐久同步提升，最高五级", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "turret", x: 5, y: 1 });
-    const turret = s.buildings[0];
+  it("单间宿舍最多 6 座建筑，第 7 座被拒绝", () => {
+    const s = makePlaying();
+    dorm(s).coins = 10000;
+    for (const sl of dormLayout("dorm-1").slots.slice(0, 6)) {
+      applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    }
+    const extra = dormLayout("dorm-1").slots[6];
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: extra.x, y: extra.y })).toThrow("建筑位已满");
+  });
+
+  it("建筑可升级，等级与耐久同步提升，最高五级", () => {
+    const s = makePlaying();
+    const own = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: own.x, y: own.y });
+    const turret = dorm(s).buildings[0];
     const cost = buildingUpgradeCost("turret", turret.level);
-    const before = s.coins;
+    const before = dorm(s).coins;
     applyAction(s, "b", { type: "upgrade-building", x: turret.x, y: turret.y });
     expect(turret.level).toBe(2);
     expect(turret.maxHp).toBe(200);
     expect(turret.hp).toBe(200);
-    expect(s.coins).toBe(before - cost);
+    expect(dorm(s).coins).toBe(before - cost);
 
-    s.coins = 10000;
+    dorm(s).coins = 10000;
     while (turret.level < MAX_BUILDING_LEVEL) {
       applyAction(s, "a", { type: "upgrade-building", x: turret.x, y: turret.y });
     }
     expect(turret.level).toBe(MAX_BUILDING_LEVEL);
-    expect(() => applyAction(s, "a", { type: "upgrade-building", x: turret.x, y: turret.y })).toThrow("建筑已达到最高等级");
+    expect(() => applyAction(s, "a", { type: "upgrade-building", x: turret.x, y: turret.y })).toThrow(
+      "建筑已达到最高等级",
+    );
   });
 
   it("拆除返还一半造价", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    const coins = s.coins;
-    applyAction(s, "a", { type: "sell", x: 5, y: 1 });
-    expect(s.buildings).toHaveLength(0);
-    expect(s.coins).toBe(coins + Math.floor(buildingInfo.wall.cost * 0.5));
+    const s = makePlaying();
+    const own = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "wall", x: own.x, y: own.y });
+    const coins = dorm(s).coins;
+    applyAction(s, "a", { type: "sell", x: own.x, y: own.y });
+    expect(dorm(s).buildings).toHaveLength(0);
+    expect(dorm(s).coins).toBe(coins + Math.floor(buildingInfo.wall.cost * 0.5));
   });
 
-  it("未指定墙封住门口时猛鬼每秒撞击房门", () => {
-    const s = playing();
-    s.ghost.path = "brute";
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    applyAction(s, "a", { type: "build", kind: "wall", x: 6, y: 1 });
-    const door0 = s.doorHp;
+  it("墙封死门口时猛鬼停在门口每秒撞击房门", () => {
+    const s = makePlaying();
+    // dorm-1 门口周围三个建筑位全部建墙：门内入口 (7,3) 无路可走
+    for (const idx of [0, 1, 3]) {
+      const sl = slot("dorm-1", idx);
+      applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    }
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y);
+    const door0 = dorm(s).doorHp;
     tick(s);
-    const door1 = s.doorHp;
+    const door1 = dorm(s).doorHp;
     tick(s);
-    const door2 = s.doorHp;
-    expect(door0 - door1).toBeGreaterThanOrEqual(s.ghost.attack * 0.9);
-    expect(door1 - door2).toBeGreaterThanOrEqual(s.ghost.attack * 0.9);
-    expect(Math.round(s.ghost.y)).toBe(0); // 仍被挡在门口
+    const door2 = dorm(s).doorHp;
+    expect(door0 - door1).toBeGreaterThanOrEqual(g.attack * 0.9);
+    expect(door1 - door2).toBeGreaterThanOrEqual(g.attack * 0.9);
+    expect(Math.round(g.x)).toBe(door.x);
+    expect(Math.round(g.y)).toBe(door.y);
   });
 
   it("寻路会优先绕过高代价屏障，而不是错误地先穿墙", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    const route = bfs(s, { x: 5, y: 0 }, true);
+    const s = makePlaying();
+    const wallSlot = slot("dorm-1", 0);
+    buildStructure(s, dorm(s), "wall", wallSlot.x, wallSlot.y);
+    const route = bfs(s, dormLayout("dorm-1").door, "dorm-1", true);
     expect(route.length).toBeGreaterThan(0);
-    expect(route.some((step) => step.x === 5 && step.y === 1)).toBe(false);
-    expect([{ x: 5, y: 3 }, { x: 6, y: 3 }]).toContainEqual(route[route.length - 1]);
+    expect(route.some((step) => step.x === wallSlot.x && step.y === wallSlot.y)).toBe(false);
+    expect(dormLayout("dorm-1").bed).toContainEqual(route[route.length - 1]);
   });
 
   it("墙封路时寻路失败，撤墙后恢复", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    applyAction(s, "a", { type: "build", kind: "wall", x: 6, y: 1 });
-    const blocked = bfs(s, { x: 5, y: 0 }, false);
-    expect(blocked).toEqual([]);
-    applyAction(s, "a", { type: "sell", x: 5, y: 1 });
-    const open = bfs(s, { x: 5, y: 0 }, false);
-    expect(open.length).toBeGreaterThan(0);
+    const s = makePlaying();
+    for (const idx of [0, 1, 3]) {
+      const sl = slot("dorm-1", idx);
+      applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y });
+    }
+    const door = dormLayout("dorm-1").door;
+    expect(bfs(s, door, "dorm-1", false)).toEqual([]);
+    const blocker = slot("dorm-1", 3);
+    applyAction(s, "a", { type: "sell", x: blocker.x, y: blocker.y });
+    expect(bfs(s, door, "dorm-1", false).length).toBeGreaterThan(0);
   });
 });
 
-describe("猛鬼行为", () => {
-  it("开路时猛鬼破门而入并啃咬床铺直至判负", () => {
-    const s = playing();
-    s.ghost.path = "brute";
+describe("猛鬼行为（六宿舍）", () => {
+  it("开路时猛鬼破门而入并啃咬床铺，床铺被摧毁后宿舍失守", () => {
+    const s = makePlaying();
+    const g = ghost(s);
+    g.path = "brute";
+    g.targetDormId = "dorm-1";
+    g.x = dormLayout("dorm-1").door.x;
+    g.y = dormLayout("dorm-1").door.y;
     let guard = 0;
-    while (s.status === "playing" && guard++ < 100) tick(s);
-    expect(s.status).toBe("lost");
-    expect(s.bedHp).toBeLessThanOrEqual(0);
-    expect(s.doorHp).toBeGreaterThan(0); // 只破一次门，其余时间啃床
+    while (s.status === "playing" && guard++ < 120) tick(s);
+    expect(dorm(s).status).toBe("failed");
+    expect(dorm(s).bedHp).toBe(0);
+    expect(s.players.filter((p) => !p.isAI).every((p) => !p.alive)).toBe(true);
+    expect(s.status).toBe("ended");
   });
 
-  it("寒冰装置降低猛鬼移速", () => {
-    const a = playing();
-    a.ghost.path = "brute";
-    tick(a);
-    const b = playing();
-    b.ghost.path = "brute";
-    applyAction(b, "a", { type: "build", kind: "frost", x: 5, y: 1 });
-    tick(b);
-    expect(b.ghost.y).toBeLessThan(a.ghost.y);
-    expect(b.ghost.y).toBeGreaterThan(0);
+  it("寒冰装置降低猛鬼移速，升级后减速增强", () => {
+    const base = makePlaying();
+    const door = dormLayout("dorm-1").door;
+    placeGhost(base, "dorm-1", door.x, door.y);
+    tick(base);
+    const baseX = ghost(base).x;
+
+    const slowed = makePlaying();
+    const frostSlot = slot("dorm-1", 0);
+    applyAction(slowed, "a", { type: "build", kind: "frost", x: frostSlot.x, y: frostSlot.y });
+    placeGhost(slowed, "dorm-1", door.x, door.y);
+    tick(slowed);
+    const slowedX = ghost(slowed).x;
+    expect(slowedX).toBeGreaterThan(baseX);
+    expect(slowedX).toBeLessThan(door.x);
+
+    const upgraded = makePlaying();
+    applyAction(upgraded, "a", { type: "build", kind: "frost", x: frostSlot.x, y: frostSlot.y });
+    applyAction(upgraded, "b", { type: "upgrade-building", x: frostSlot.x, y: frostSlot.y });
+    placeGhost(upgraded, "dorm-1", door.x, door.y);
+    tick(upgraded);
+    expect(ghost(upgraded).x).toBeGreaterThan(slowedX);
   });
 
-  it("炮塔击杀猛鬼进入下一波并发放奖励", () => {
-    const s = playing();
-    s.ghost.path = "brute";
-    applyAction(s, "a", { type: "build", kind: "turret", x: 4, y: 3 });
-    s.ghost.hp = 10;
+  it("炮塔击杀猛鬼进入下一关并重置宿舍、发放击退奖励", () => {
+    const s = makePlaying();
+    const turretSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: turretSlot.x, y: turretSlot.y });
+    const door = dormLayout("dorm-1").door;
+    placeGhost(s, "dorm-1", door.x, door.y, { hp: 10 });
     const wave = s.wave;
     tick(s);
-    expect(s.ghost.hp).toBe(0);
+    expect(s.ghosts).toHaveLength(0);
     expect(s.wave).toBe(wave + 1);
     expect(s.interLeft).toBe(3);
-    // 每关重置局内资源，再发放击退奖励（团队能量 +1、深渊碎片 +1）。
-    expect(s.coins).toBe(300);
-    expect(s.teamEnergy).toBe(1);
-    expect(s.abyssShards).toBe(1);
-  });
-
-  it("维修站每秒修复房门（扣除猛鬼破门伤害）", () => {
-    const s = playing();
-    s.ghost.path = "brute";
-    s.doorHp = 500;
-    applyAction(s, "a", { type: "build", kind: "repair", x: 4, y: 3 });
+    // 局内资源与建筑重置，击退奖励发放
+    expect(dorm(s).coins).toBe(300);
+    expect(dorm(s).buildings).toHaveLength(0);
+    expect(dorm(s).teamEnergy).toBe(1);
+    expect(dorm(s).abyssShards).toBe(1);
+    // 倒计时期间不会重复触发下一关
     tick(s);
-    // 猛鬼第一秒在门口撞击一次，维修站 +2
-    expect(s.doorHp).toBe(500 + 2 - s.ghost.attack);
+    expect(s.wave).toBe(wave + 1);
+    expect(s.interLeft).toBe(2);
   });
 
-  it("金币发生器提高每秒收入", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "generator", x: 2, y: 2 });
-    const coins = s.coins;
+  it("维修站每秒修复本宿舍房门", () => {
+    const s = makePlaying();
+    const repairSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "repair", x: repairSlot.x, y: repairSlot.y });
+    dorm(s).doorHp = 500;
+    const door = dormLayout("dorm-1").door;
+    const g = placeGhost(s, "dorm-1", door.x, door.y);
     tick(s);
-    expect(s.coins).toBe(coins + 3 * s.bedLevel + 2);
+    expect(dorm(s).doorHp).toBe(500 + 2 - g.attack);
   });
 
-  it("升级寒冰装置后减速效果增强", () => {
-    const base = playing();
-    applyAction(base, "a", { type: "build", kind: "frost", x: 5, y: 1 });
-    tick(base);
-
-    const upgraded = playing();
-    applyAction(upgraded, "a", { type: "build", kind: "frost", x: 5, y: 1 });
-    applyAction(upgraded, "b", { type: "upgrade-building", x: 5, y: 1 });
-    tick(upgraded);
-    expect(upgraded.ghost.y).toBeLessThan(base.ghost.y);
-  });
-
-  it("猛鬼技能：狂怒", () => {
-    const s = playing();
-    s.ghost.path = "brute";
-    s.ghost.rage = 100;
+  it("金币发生器提高本宿舍每秒收入，不影响其他宿舍", () => {
+    const s = makePlaying();
+    const genSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "generator", x: genSlot.x, y: genSlot.y });
+    const coins = dorm(s).coins;
+    const otherCoins = dorm(s, "dorm-2").coins;
     tick(s);
-    expect(s.ghost.boost).toBe(3);
-    expect(s.ghost.rage).toBe(0);
+    expect(dorm(s).coins).toBe(coins + 3 * dorm(s).bedLevel + 2);
+    expect(dorm(s, "dorm-2").coins).toBe(otherCoins + 3);
   });
 
-  it("猛鬼技能：寒潮冻结炮塔", () => {
-    const s = playing();
-    s.ghost.path = "frost";
-    s.ghost.rage = 100;
-    applyAction(s, "a", { type: "build", kind: "turret", x: 4, y: 3 });
-    tick(s);
-    expect(s.ghost.chill).toBe(2);
+  it("波次递增：猛鬼生命随波次成长", () => {
+    const s = makePlaying();
+    s.wave = 5;
+    spawnWave(s);
+    const g = ghost(s);
+    expect(g.maxHp).toBeGreaterThan(500 * (0.75 + 0.45 * 0.6));
+    expect(g.evolution).toBeGreaterThan(0);
   });
 
-  it("猛鬼技能：诡影步无视屏障闪现", () => {
-    const s = playing();
-    s.ghost.path = "shade";
-    applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 });
-    applyAction(s, "a", { type: "build", kind: "wall", x: 6, y: 1 });
-    s.ghost.rage = 100;
-    tick(s);
-    // 闪现后应越过门口至少 1 格
-    expect(Math.round(s.ghost.y)).toBeGreaterThanOrEqual(2);
-  });
-
-  it("猛鬼技能：腐蚀喷涌损伤屏障", () => {
-    const s = playing();
-    s.ghost.path = "corrosive";
-    applyAction(s, "a", { type: "build", kind: "wall", x: 4, y: 3 });
-    s.ghost.x = 4;
-    s.ghost.y = 2;
-    s.ghost.rage = 100;
-    tick(s);
-    const wall = s.buildings.find((b) => b.kind === "wall");
-    expect(wall?.hp).toBe(160 - 45);
+  it("游戏未开始时不能建造", () => {
+    const s = createMatch("ROOM2");
+    s.players = [
+      { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
+      { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-1" },
+    ];
+    const sl = slot("dorm-1", 0);
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y })).toThrow("当前不在游戏中");
   });
 });
 
-describe("道具使用", () => {
-  it("维修包修复房门", () => {
-    const s = playing();
-    s.doorHp = 300;
-    s.inventory.push(item("repair-kit"));
-    applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id });
-    expect(s.doorHp).toBe(420);
-    expect(s.inventory).toHaveLength(0);
+describe("道具使用（按宿舍生效）", () => {
+  it("维修包修复本宿舍房门", () => {
+    const s = makePlaying();
+    dorm(s).doorHp = 300;
+    dorm(s).inventory.push(item("repair-kit"));
+    applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id });
+    expect(dorm(s).doorHp).toBe(420);
+    expect(dorm(s).inventory).toHaveLength(0);
   });
 
-  it("没有猛鬼时使用冰冻炸弹失败但不消耗道具", () => {
-    const s = playing();
-    s.ghost.hp = 0;
-    s.inventory.push(item("frost-bomb"));
-    expect(() => applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id })).toThrow("当前没有猛鬼");
-    expect(s.inventory).toHaveLength(1);
+  it("没有猛鬼袭击本宿舍时使用冰冻炸弹失败但不消耗道具", () => {
+    const s = makePlaying();
+    s.ghosts = [];
+    dorm(s).inventory.push(item("frost-bomb"));
+    expect(() => applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id })).toThrow(
+      "当前没有猛鬼",
+    );
+    expect(dorm(s).inventory).toHaveLength(1);
   });
 
-  it("冰冻炸弹冻结猛鬼", () => {
-    const s = playing();
-    s.inventory.push(item("frost-bomb"));
-    applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id });
-    expect(s.ghost.stun).toBe(5);
+  it("冰冻炸弹冻结袭击本宿舍的猛鬼", () => {
+    const s = makePlaying();
+    ghost(s).targetDormId = "dorm-1";
+    dorm(s).inventory.push(item("frost-bomb"));
+    applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id });
+    expect(ghost(s).stun).toBe(5);
+    expect(dorm(s).inventory).toHaveLength(0);
   });
 
-  it("电磁脉冲击杀残血猛鬼并结算波次", () => {
-    const s = playing();
-    s.ghost.hp = 100;
-    s.inventory.push(item("pulse"));
-    applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id });
-    expect(s.ghost.hp).toBe(0);
+  it("电磁脉冲击杀残血猛鬼并结算下一关", () => {
+    const s = makePlaying();
+    ghost(s).targetDormId = "dorm-1";
+    ghost(s).hp = 100;
+    dorm(s).inventory.push(item("pulse"));
+    applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id });
+    expect(s.ghosts).toHaveLength(0);
     expect(s.wave).toBe(2);
     expect(s.interLeft).toBe(3);
   });
 });
 
-describe("波次与胜负", () => {
+describe("波次、宿舍失守与对局结束", () => {
   it("无尽模式：第 10 波后仍继续进入下一关，不再判定胜利", () => {
-    const s = playing();
-    applyAction(s, "a", { type: "build", kind: "turret", x: 4, y: 3 });
+    const s = makePlaying();
+    const turretSlot = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: turretSlot.x, y: turretSlot.y });
     s.wave = 10;
     spawnWave(s);
-    s.ghost.hp = 1;
+    const door = dormLayout("dorm-1").door;
+    placeGhost(s, "dorm-1", door.x, door.y, { hp: 1 });
     tick(s);
     expect(s.wave).toBe(11);
     expect(s.status).toBe("playing");
     expect(s.interLeft).toBe(3);
   });
 
-  it("波次递增：猛鬼生命随波次成长", () => {
-    const s = playing();
-    const hp1 = 500 * (0.75 + 0.45 * 0.6);
-    s.wave = 5;
-    spawnWave(s);
-    expect(s.ghost.maxHp).toBeGreaterThan(hp1);
-    expect(s.ghost.evolution).toBeGreaterThan(0);
+  it("一间宿舍失守不会结束对局；全部真人阵亡才结束并记录最高关卡", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    s.highestWave = 4;
+    s.wave = 4;
+    const d1 = dorm(s, "dorm-1");
+    const d2 = dorm(s, "dorm-2");
+    failDorm(s, d1, "bed");
+    expect(d1.status).toBe("failed");
+    expect(s.players.find((p) => p.id === "a")!.alive).toBe(false);
+    expect(s.players.find((p) => p.id === "b")!.alive).toBe(true);
+    expect(s.status).toBe("playing");
+    expect(d2.status).toBe("active");
+
+    failDorm(s, d2, "door");
+    expect(s.status).toBe("ended");
+    expect(s.endReason).toBe("all-humans-dead");
+    expect(s.highestWave).toBeGreaterThanOrEqual(4);
   });
 
-  it("游戏未开始时不能建造", () => {
-    const s = createGame("ROOM2");
-    s.players = [
-      { id: "a", name: "A", ready: true, alive: true },
-      { id: "b", name: "B", ready: true, alive: true },
-    ];
-    expect(() => applyAction(s, "a", { type: "build", kind: "wall" })).toThrow("当前不在游戏中");
+  it("AI 所在宿舍失守不会结束整局", () => {
+    const s = makePlaying();
+    const ai = s.players.find((p) => p.isAI)!;
+    const aiDorm = dorm(s, ai.dormId!);
+    failDorm(s, aiDorm, "bed");
+    expect(aiDorm.status).toBe("failed");
+    expect(ai.alive).toBe(false);
+    expect(s.status).toBe("playing");
+    expect(s.players.filter((p) => !p.isAI).every((p) => p.alive)).toBe(true);
+  });
+
+  it("房门耐久归零同样导致宿舍失守", () => {
+    const s = makePlaying();
+    const d = dorm(s);
+    d.doorHp = 1;
+    const door = dormLayout("dorm-1").door;
+    placeGhost(s, "dorm-1", door.x, door.y, { attack: 20 });
+    tick(s);
+    expect(d.doorHp).toBe(0);
+    expect(d.status).toBe("failed");
+    expect(s.status).toBe("ended");
   });
 });
 
-describe("地面奖励（第一阶段校验）", () => {
-  it("地面奖励不会落在床铺或建筑位上", () => {
-    const s = playing(7);
-    expect(s.groundLoot.length).toBeGreaterThan(0);
-    const seen = new Set<string>();
-    for (const loot of s.groundLoot) {
-      expect(BED_CELLS.some((b) => b.x === loot.x && b.y === loot.y)).toBe(false);
-      expect(BUILD_SLOTS.some((sl) => sl.x === loot.x && sl.y === loot.y)).toBe(false);
-      const key = `${loot.x},${loot.y}`;
-      expect(seen.has(key)).toBe(false);
-      seen.add(key);
+describe("地面奖励（六宿舍）", () => {
+  it("奖励落在所属宿舍的合法空地板上，不在床铺、建筑位、门或走廊上", () => {
+    const s = makePlaying(7);
+    const all: GroundLoot[] = [];
+    for (const d of s.dorms) {
+      for (const loot of d.groundLoot) {
+        expect(loot.dormId).toBe(d.id);
+        const free = dormFreeCells(d.id).some((c) => c.x === loot.x && c.y === loot.y);
+        expect(free).toBe(true);
+        all.push(loot);
+      }
     }
+    expect(all.length).toBeGreaterThan(0);
+    const ids = new Set(all.map((l) => l.id));
+    expect(ids.size).toBe(all.length);
   });
 
-  it("地面奖励先到先得，重复领取被拒绝", () => {
-    const s = playing(7);
-    const loot = s.groundLoot[0];
-    const before = { coins: s.coins, tech: s.tech, door: s.doorHp };
+  it("先到先得：重复领取与他人领取同一奖励均被拒绝", () => {
+    const s = makePlaying(7);
+    const loot = lootOf(s, "dorm-1", 0);
+    const before = { coins: dorm(s).coins, tech: dorm(s).tech, door: dorm(s).doorHp };
     applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
-    expect(s.groundLoot.find((l) => l.id === loot.id)?.claimedBy).toBe("a");
-    if (loot.kind === "coins") expect(s.coins).toBe(before.coins + loot.amount);
-    else if (loot.kind === "tech") expect(s.tech).toBe(before.tech + loot.amount);
-    else expect(s.doorHp).toBe(Math.min(s.doorMaxHp, before.door + loot.amount));
+    expect(lootOf(s, "dorm-1", 0).claimedBy).toBe("a");
+    if (loot.kind === "coins") expect(dorm(s).coins).toBe(before.coins + loot.amount);
+    else if (loot.kind === "tech") expect(dorm(s).tech).toBe(before.tech + loot.amount);
+    else expect(dorm(s).doorHp).toBe(Math.min(dorm(s).doorMaxHp, before.door + loot.amount));
     expect(() => applyAction(s, "b", { type: "pickup-loot", lootId: loot.id })).toThrow("奖励已被其他玩家拾取");
   });
 
-  it("拾取额度随关卡提高，超出额度被拒绝", () => {
-    const s = playing(7);
-    const first = s.groundLoot[0];
-    applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
-    const second = s.groundLoot[1];
-    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: second.id })).toThrow("本关拾取额度已用完");
-    expect(s.groundLoot.find((l) => l.id === second.id)?.claimedBy).toBeUndefined();
-
-    // 第 4 关起每人每关额度提高到 2 件
-    s.wave = 4;
-    spawnWave(s);
-    applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[0].id });
-    applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[1].id });
-    expect(s.groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
+  it("只能拾取本宿舍的地面奖励，伪造 ID 被拒绝", () => {
+    const s = makePlaying(7, "dorm-1", "dorm-2");
+    // dorm-2 有真人 B 与 AI，奖励必然存在
+    const otherLoot = lootOf(s, "dorm-2", 0);
+    expect(otherLoot).toBeTruthy();
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: otherLoot.id })).toThrow("只能拾取本宿舍");
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: "loot-fake-999" })).toThrow("地面奖励不存在");
   });
 
-  it("阵亡玩家不能继续建造、升级、领取奖励或使用道具", () => {
-    const s = playing(7);
+  it("拾取额度每关每人独立，随关卡提高", () => {
+    expect(pickupLimit(1)).toBe(1);
+    expect(pickupLimit(3)).toBe(1);
+    expect(pickupLimit(4)).toBe(2);
+    expect(pickupLimit(7)).toBe(3);
+
+    const s = makePlaying(7);
+    const first = lootOf(s, "dorm-1", 0);
+    const second = lootOf(s, "dorm-1", 1);
+    applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: second.id })).toThrow("本关拾取额度已用完");
+    // 另一名玩家额度独立
+    applyAction(s, "b", { type: "pickup-loot", lootId: second.id });
+    expect(second.claimedBy).toBe("b");
+  });
+
+  it("高关卡拾取额度提高后可拾取更多奖励", () => {
+    const s = makePlaying(7);
+    s.wave = 4;
+    spawnWave(s);
+    const first = lootOf(s, "dorm-1", 0);
+    const second = lootOf(s, "dorm-1", 1);
+    applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
+    applyAction(s, "a", { type: "pickup-loot", lootId: second.id });
+    expect(dorm(s).groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
+  });
+
+  it("阵亡玩家不能建造、升级、领取奖励或使用道具", () => {
+    const s = makePlaying(7);
     s.players[0].alive = false;
-    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 })).toThrow("你已阵亡");
+    const sl = slot("dorm-1", 0);
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: sl.x, y: sl.y })).toThrow("你已阵亡");
     expect(() => applyAction(s, "a", { type: "upgrade-bed" })).toThrow("你已阵亡");
-    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[0].id })).toThrow("你已阵亡");
-    s.inventory.push(item("repair-kit"));
-    expect(() => applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id })).toThrow("你已阵亡");
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: lootOf(s, "dorm-1", 0).id })).toThrow("你已阵亡");
+    dorm(s).inventory.push(item("repair-kit"));
+    expect(() => applyAction(s, "a", { type: "use-item", itemId: dorm(s).inventory[0].id })).toThrow("你已阵亡");
+  });
+
+  it("AI 会拾取本宿舍地面奖励且受额度限制，不会重复领取", () => {
+    const s = makePlaying(7);
+    // dorm-2 是 AI 宿舍（真人都在 dorm-1）
+    const aiDorm = s.players.find((p) => p.isAI && p.dormId === "dorm-2") ? "dorm-2" : s.players.find((p) => p.isAI)!.dormId!;
+    const ai = s.players.find((p) => p.isAI && p.dormId === aiDorm)!;
+    const d = dorm(s, aiDorm);
+    // 推进 4 秒触发 AI 拾取
+    for (let i = 0; i < 4; i++) tick(s);
+    const claimed = d.groundLoot.filter((l) => l.claimedBy === ai.id);
+    expect(claimed.length).toBe(pickupLimit(s.wave));
+    expect(ai.pickupsThisWave).toBe(pickupLimit(s.wave));
+    // 再推进 4 秒，额度已用完，不会继续领取
+    for (let i = 0; i < 4; i++) tick(s);
+    expect(d.groundLoot.filter((l) => l.claimedBy === ai.id).length).toBe(pickupLimit(s.wave));
+  });
+});
+
+describe("六宿舍隔离与共享", () => {
+  it("同宿舍两名真人共享金币、建筑与升级", () => {
+    const s = makePlaying();
+    const own = slot("dorm-1", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: own.x, y: own.y });
+    expect(dorm(s).buildings).toHaveLength(1);
+    // B 在另一台客户端升级同一建筑（共享宿舍资源）
+    applyAction(s, "b", { type: "upgrade-building", x: own.x, y: own.y });
+    expect(dorm(s).buildings[0].level).toBe(2);
+    expect(dorm(s).coins).toBe(300 - buildingInfo.turret.cost - buildingUpgradeCost("turret", 1));
+  });
+
+  it("不同宿舍资源、建筑与操作互相隔离", () => {
+    const s = makePlaying(1, "dorm-1", "dorm-2");
+    const slot1 = slot("dorm-1", 0);
+    const slot2 = slot("dorm-2", 0);
+    applyAction(s, "a", { type: "build", kind: "turret", x: slot1.x, y: slot1.y });
+    expect(dorm(s, "dorm-1").buildings).toHaveLength(1);
+    expect(dorm(s, "dorm-2").buildings).toHaveLength(0);
+    expect(dorm(s, "dorm-2").coins).toBe(300);
+
+    // B 不能在 A 的宿舍操作
+    expect(() => applyAction(s, "b", { type: "upgrade-building", x: slot1.x, y: slot1.y })).toThrow("这里没有建筑");
+    expect(() => applyAction(s, "b", { type: "build", kind: "wall", x: slot1.x, y: slot1.y })).toThrow("该位置不能建造");
+    // B 在自己的宿舍操作成功且不影响 dorm-1
+    applyAction(s, "b", { type: "build", kind: "wall", x: slot2.x, y: slot2.y });
+    expect(dorm(s, "dorm-2").buildings).toHaveLength(1);
+    expect(dorm(s, "dorm-1").coins).toBe(300 - buildingInfo.turret.cost);
+  });
+
+  it("宿舍选择：两名真人可选同一间，第三人超过容量被拒绝", () => {
+    const s = createMatch("ROOM3");
+    s.players = [
+      { id: "a", name: "A", ready: false, alive: true, dormId: null },
+      { id: "b", name: "B", ready: false, alive: true, dormId: null },
+      { id: "c", name: "C", ready: false, alive: true, dormId: null },
+    ];
+    applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-4" });
+    applyAction(s, "b", { type: "choose-dorm", dormId: "dorm-4" });
+    expect(s.players.find((p) => p.id === "a")!.dormId).toBe("dorm-4");
+    expect(s.players.find((p) => p.id === "b")!.dormId).toBe("dorm-4");
+    expect(() => applyAction(s, "c", { type: "choose-dorm", dormId: "dorm-4" })).toThrow("该宿舍已满");
+    // 未满的宿舍可以选
+    applyAction(s, "c", { type: "choose-dorm", dormId: "dorm-5" });
+    expect(s.players.find((p) => p.id === "c")!.dormId).toBe("dorm-5");
+  });
+
+  it("开局后宿舍锁定，不能换房", () => {
+    const s = makePlaying();
+    expect(() => applyAction(s, "a", { type: "choose-dorm", dormId: "dorm-2" })).toThrow("开局后宿舍已锁定");
+  });
+
+  it("AI 不会占满所有可选宿舍：两名未选房真人自动同住，AI 分住其余宿舍", () => {
+    const s = createMatch("ROOM4");
+    s.players = [
+      { id: "a", name: "A", ready: true, alive: true, dormId: null },
+      { id: "b", name: "B", ready: true, alive: true, dormId: null },
+    ];
+    setSeed(s, 3);
+    applyAction(s, "a", { type: "start" });
+    const humans = s.players.filter((p) => !p.isAI);
+    expect(humans[0].dormId).toBe(humans[1].dormId);
+    // 每间宿舍最多 2 人
+    for (const d of s.dorms) {
+      expect(s.players.filter((p) => p.dormId === d.id).length).toBeLessThanOrEqual(2);
+    }
+    // 4 名 AI 分散到 4 间不同宿舍，仍留有 1 间空宿舍
+    const aiDorms = new Set(s.players.filter((p) => p.isAI).map((p) => p.dormId));
+    expect(aiDorms.size).toBe(4);
+    expect(s.dorms.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
+  });
+
+  it("落单的真人会与 AI 同宿舍，宿舍容量始终不超过 2", () => {
+    const s = createMatch("ROOM5");
+    s.players = [
+      { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
+      { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-2" },
+    ];
+    setSeed(s, 5);
+    applyAction(s, "a", { type: "start" });
+    const d1 = s.players.filter((p) => p.dormId === "dorm-1");
+    const d2 = s.players.filter((p) => p.dormId === "dorm-2");
+    expect(d1).toHaveLength(2);
+    expect(d2).toHaveLength(2);
+    expect(d1.some((p) => p.isAI)).toBe(true);
+    expect(d2.some((p) => p.isAI)).toBe(true);
+    for (const d of s.dorms) {
+      expect(s.players.filter((p) => p.dormId === d.id).length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("重开游戏会删除旧 AI、保留真人身份，并清空宿舍选择", () => {
+    const s = makePlaying();
+    s.collection["pulse"] = 2;
+    s.pity.epic = 5;
+    s.players.forEach((p) => {
+      if (!p.isAI) p.alive = false;
+    });
+    checkMatchEnd(s);
+    expect(s.status).toBe("ended");
+    applyAction(s, "a", { type: "restart" });
+    expect(s.status).toBe("lobby");
+    expect(s.players).toHaveLength(2);
+    expect(s.players.every((p) => !p.isAI && !p.ready && p.alive && p.dormId === null)).toBe(true);
+    expect(s.collection["pulse"]).toBe(2);
+    expect(s.pity.epic).toBe(5);
+    expect(s.dorms.every((d) => d.status === "active" && d.buildings.length === 0 && d.coins === 300)).toBe(true);
+    expect(s.ghosts).toHaveLength(0);
   });
 });

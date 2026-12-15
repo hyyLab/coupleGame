@@ -3,10 +3,19 @@ export type BuildingKind = "turret" | "frost" | "repair" | "generator" | "wall";
 export type GhostPath = "brute" | "shade" | "corrosive" | "frost";
 export type BoxKind = "normal" | "advanced" | "dream" | "team" | "abyss";
 
+/** 整局状态：lobby 选房准备 → playing 守夜中 → ended 所有真人阵亡 */
+export type MatchStatus = "lobby" | "playing" | "ended";
+/** 单间宿舍状态：active 正常守夜 / failed 失守（全员阵亡或门床被毁） */
+export type DormStatus = "active" | "failed";
+/** 地面奖励四档品质 */
+export type LootQuality = "common" | "rare" | "epic" | "legendary";
+export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item";
+
 export interface Building {
   id: string;
   kind: BuildingKind;
   level: number;
+  /** 全局地图格坐标（属于某一间宿舍的建筑位） */
   x: number;
   y: number;
   hp: number;
@@ -32,60 +41,97 @@ export interface PlayerState {
   token?: string;
   connected?: boolean;
   lastSeen?: number;
-  /** 系统控制的弱 AI 假人，仅用于补足六人对局展示。 */
+  /** 系统控制的 AI 伙伴；不占真人席位、没有 token。 */
   isAI?: boolean;
+  /** 本关已拾取的地面奖励数量（每关重置，额度随关卡提高）。 */
   pickupsThisWave?: number;
-  /** 所在宿舍 id（六宿舍架构；大厅选房后写入，开局锁定）。 */
+  /** 所在宿舍 id：大厅选房后写入，开局锁定，重开清空。 */
   dormId?: string | null;
+  /** 阵亡后正在观战的宿舍 id（服务端记录，重连可恢复视角）。 */
+  spectatingDormId?: string | null;
 }
 
 export interface GhostState {
+  id: string;
   hp: number;
   maxHp: number;
   attack: number;
   path: GhostPath;
   evolution: number;
   rage: number;
+  /** 全局地图格坐标（浮点，服务端权威） */
   x: number;
   y: number;
   speed: number;
   stun: number;
   boost: number;
-  chill: number;
+  /** 当前攻击目标宿舍 id */
+  targetDormId: string;
+  /** 距离下次尝试切换目标还剩多少 tick */
+  retargetCd: number;
+  /** 在床边还需多少 tick 击杀一名角色 */
+  killCd: number;
+  /** 生成时的关卡 */
+  level: number;
 }
 
 export interface GroundLoot {
   id: string;
-  kind: "coins" | "tech" | "repair";
+  dormId: string;
+  kind: GroundLootKind;
+  quality: LootQuality;
   amount: number;
+  /** 全局地图格坐标（落在所属宿舍的合法空地板上） */
   x: number;
   y: number;
-  claimedBy?: string;
+  claimedBy?: string | null;
+  /** kind=item 时的道具 baseId */
+  itemBaseId?: string;
 }
 
-export interface GameState {
-  roomId: string;
-  status: "lobby" | "playing" | "won" | "lost";
-  wave: number;
-  elapsed: number;
-  interLeft: number;
+export interface DormState {
+  id: string;
+  name: string;
+  index: number;
+  status: DormStatus;
+  /** 同宿舍玩家共享的局内资源 */
+  coins: number;
+  tech: number;
+  teamEnergy: number;
+  abyssShards: number;
   doorHp: number;
   doorMaxHp: number;
   bedHp: number;
   bedMaxHp: number;
   bedLevel: number;
-  coins: number;
-  tech: number;
-  teamEnergy: number;
-  abyssShards: number;
+  /** 炮塔被冻结的剩余 tick（寒冰鬼技能） */
+  frozen: number;
   buildings: Building[];
-  /** 本关地面奖励；claimedBy 由服务端首次拾取动作写入，避免重复领取。 */
   groundLoot: GroundLoot[];
-  players: PlayerState[];
-  /** 猛鬼始终存在：hp<=0 表示休整中/尚未现身 */
-  ghost: GhostState;
   inventory: Loot[];
+}
+
+/**
+ * 整局对局状态（服务端权威）。
+ * 六间宿舍各自持有独立的资源、门、床、建筑、奖励与背包；不存在全局 doorHp/bedHp/coins/ghost。
+ */
+export interface MatchState {
+  roomId: string;
+  status: MatchStatus;
+  endReason?: "all-humans-dead" | null;
+  /** 当前关卡（无尽） */
+  wave: number;
+  /** 本局到达过的最高关卡 */
+  highestWave: number;
+  elapsed: number;
+  /** 下一关倒计时（秒）；0 表示战斗中 */
+  interLeft: number;
+  dorms: DormState[];
+  ghosts: GhostState[];
+  players: PlayerState[];
+  /** 永久图鉴：跨关、跨局保留 */
   collection: Record<string, number>;
+  /** 盲盒保底计数：跨关、跨局保留 */
   pity: { epic: number; legendary: number };
   rngState: number;
   dropSeq: number;
@@ -94,12 +140,17 @@ export interface GameState {
   log: string[];
 }
 
+/** 兼容别名：根状态已升级为 MatchState，旧代码仍可用 GameState 名称引用。 */
+export type GameState = MatchState;
+
 export type ClientAction =
   | { type: "ready" }
   | { type: "start" }
+  | { type: "choose-dorm"; dormId: string }
+  | { type: "spectate"; dormId: string | null }
   | { type: "upgrade-bed" }
   | { type: "upgrade-building"; x: number; y: number }
-  | { type: "build"; kind: BuildingKind; x?: number; y?: number }
+  | { type: "build"; kind: BuildingKind; x: number; y: number }
   | { type: "sell"; x: number; y: number }
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }
@@ -119,4 +170,19 @@ export const pathNames: Record<GhostPath, string> = {
   shade: "诡影",
   corrosive: "腐蚀",
   frost: "寒冰",
+};
+
+export const lootQualityNames: Record<LootQuality, string> = {
+  common: "普通",
+  rare: "稀有",
+  epic: "史诗",
+  legendary: "传说",
+};
+
+export const lootKindNames: Record<GroundLootKind, string> = {
+  coins: "金币",
+  tech: "科技",
+  repair: "维修物资",
+  tower: "免费炮塔",
+  item: "道具",
 };

@@ -1,3 +1,108 @@
-import{describe,it,expect}from"vitest";import{createGame,applyAction,drawLoot,evolve,tick}from"../worker/game";import type{GameState}from"../src/game/types";
-function playing():GameState{const s=createGame("ROOM1");s.players=[{id:"a",name:"A",ready:true,alive:true},{id:"b",name:"B",ready:true,alive:true}];applyAction(s,"a",{type:"start"});return s}
-describe("game core",()=>{it("requires two players",()=>{const s=createGame("A");s.players=[{id:"a",name:"A",ready:false,alive:true}];expect(()=>applyAction(s,"a",{type:"start"})).toThrow()});it("starts two-player match",()=>expect(playing().status).toBe("playing"));it("upgrades shared bed",()=>{const s=playing();applyAction(s,"a",{type:"upgrade-bed"});expect(s.bedLevel).toBe(2);expect(s.coins).toBe(150)});it("rejects unaffordable building",()=>{const s=playing();s.coins=0;expect(()=>applyAction(s,"a",{type:"build",kind:"turret"})).toThrow()});it("caps building slots",()=>{const s=playing();s.coins=10000;for(let i=0;i<6;i++)applyAction(s,"a",{type:"build",kind:"wall"});expect(()=>applyAction(s,"a",{type:"build",kind:"wall"})).toThrow()});it("draws loot and tracks pity",()=>{const s=playing();expect(drawLoot("normal",s).id).toBeTruthy();expect(s.pity.legendary).toBe(1)});it("epic pity guarantees epic or better",()=>{const s=playing();s.pity.epic=9;expect(["epic","legendary"]).toContain(drawLoot("normal",s).rarity)});it("evolves ghost stats",()=>{const s=playing(),hp=s.ghost.maxHp;evolve(s,"corrosive");expect(s.ghost.maxHp).toBeGreaterThan(hp)});it("ticks economy",()=>{const s=playing(),coins=s.coins;tick(s);expect(s.coins).toBeGreaterThan(coins)});it("loses when door reaches zero",()=>{const s=playing();s.doorHp=1;s.elapsed=3;tick(s);expect(s.status).toBe("lost")})});
+import { describe, expect, it } from "vitest";
+import { applyAction, createMatch, drawLoot, setSeed, spawnWave, tick } from "../worker/game";
+import { dormLayout } from "../src/game/catalog";
+import type { DormState, MatchState } from "../src/game/types";
+
+function lobby(): MatchState {
+  const s = createMatch("ROOM1");
+  s.players = [
+    { id: "a", name: "A", ready: true, alive: true, dormId: "dorm-1" },
+    { id: "b", name: "B", ready: true, alive: true, dormId: "dorm-1" },
+  ];
+  return s;
+}
+
+function playing(): MatchState {
+  const s = lobby();
+  setSeed(s, 1);
+  applyAction(s, "a", { type: "start" });
+  return s;
+}
+
+function dorm(s: MatchState, id = "dorm-1"): DormState {
+  return s.dorms.find((d) => d.id === id)!;
+}
+
+describe("game core（六宿舍基线）", () => {
+  it("requires two players", () => {
+    const s = createMatch("A");
+    s.players = [{ id: "a", name: "A", ready: false, alive: true, dormId: "dorm-1" }];
+    expect(() => applyAction(s, "a", { type: "start" })).toThrow();
+  });
+
+  it("starts two-player match with four AI companions", () => {
+    const s = playing();
+    expect(s.status).toBe("playing");
+    expect(s.players).toHaveLength(6);
+    expect(s.players.filter((p) => !p.isAI)).toHaveLength(2);
+    expect(s.players.filter((p) => p.isAI)).toHaveLength(4);
+    expect(s.dorms).toHaveLength(6);
+  });
+
+  it("upgrades shared bed inside the player's dorm", () => {
+    const s = playing();
+    applyAction(s, "a", { type: "upgrade-bed" });
+    expect(dorm(s).bedLevel).toBe(2);
+    expect(dorm(s).coins).toBe(150);
+    expect(dorm(s, "dorm-2").bedLevel).toBe(1);
+  });
+
+  it("rejects unaffordable building", () => {
+    const s = playing();
+    const slot = dormLayout("dorm-1").slots[0];
+    dorm(s).coins = 0;
+    expect(() => applyAction(s, "a", { type: "build", kind: "turret", x: slot.x, y: slot.y })).toThrow("金币不足");
+  });
+
+  it("caps building slots per dorm", () => {
+    const s = playing();
+    dorm(s).coins = 10000;
+    for (const slot of dormLayout("dorm-1").slots.slice(0, 6)) {
+      applyAction(s, "a", { type: "build", kind: "wall", x: slot.x, y: slot.y });
+    }
+    const extra = dormLayout("dorm-1").slots[6];
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: extra.x, y: extra.y })).toThrow("建筑位已满");
+  });
+
+  it("draws loot and tracks pity", () => {
+    const s = playing();
+    expect(drawLoot("normal", s).id).toBeTruthy();
+    expect(s.pity.legendary).toBe(1);
+  });
+
+  it("epic pity guarantees epic or better", () => {
+    const s = playing();
+    s.pity.epic = 9;
+    expect(["epic", "legendary"]).toContain(drawLoot("normal", s).rarity);
+  });
+
+  it("ghost stats grow with wave level", () => {
+    const s = playing();
+    const hp1 = s.ghosts[0].maxHp;
+    s.wave = 5;
+    spawnWave(s);
+    expect(s.ghosts[0].maxHp).toBeGreaterThan(hp1);
+  });
+
+  it("ticks economy", () => {
+    const s = playing();
+    const coins = dorm(s).coins;
+    tick(s);
+    expect(dorm(s).coins).toBeGreaterThan(coins);
+  });
+
+  it("ends match when all human players die", () => {
+    const s = playing();
+    const d = dorm(s);
+    const ghost = s.ghosts[0];
+    ghost.targetDormId = d.id;
+    ghost.path = "brute";
+    ghost.x = dormLayout(d.id).bed[0].x;
+    ghost.y = dormLayout(d.id).bed[0].y;
+    d.bedHp = 1;
+    tick(s);
+    expect(s.status).toBe("ended");
+    expect(s.endReason).toBe("all-humans-dead");
+    expect(s.players.filter((p) => !p.isAI).every((p) => !p.alive)).toBe(true);
+  });
+});

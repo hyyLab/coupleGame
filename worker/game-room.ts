@@ -1,5 +1,12 @@
-import { applyAction, createGame, tick } from "./game";
-import type { GameState } from "../src/game/types";
+import {
+  applyAction,
+  autoAssignDorm,
+  createMatch,
+  normalizeMatchState,
+  releaseExpiredSeats,
+  tick,
+} from "./game";
+import type { MatchState } from "../src/game/types";
 
 /** 重连宽限期：断线后该玩家席位保留的时长 */
 export const GRACE_MS = 60_000;
@@ -16,15 +23,16 @@ interface Attachment {
 
 export class GameRoom {
   private state: DurableObjectState;
-  private game: GameState;
+  private game: MatchState;
   private ready: Promise<void>;
 
   constructor(state: DurableObjectState) {
     this.state = state;
-    // 先放一个占位对象，blockConcurrencyWhile 内完成恢复
-    this.game = createGame("ROOM");
+    // 先放一个占位对象，blockConcurrencyWhile 内完成恢复（含旧版单宿舍状态迁移）
+    this.game = createMatch("ROOM");
     this.ready = state.blockConcurrencyWhile(async () => {
-      this.game = (await state.storage.get<GameState>("game")) ?? createGame("ROOM");
+      const stored = await state.storage.get<unknown>("game");
+      this.game = normalizeMatchState(stored) ?? createMatch("ROOM");
     });
   }
 
@@ -44,10 +52,13 @@ export class GameRoom {
       return Response.json({
         roomId: this.game.roomId,
         status: this.game.status,
+        wave: this.game.wave,
+        highestWave: this.game.highestWave,
         players: this.game.players.map((p) => ({
           name: p.name,
           connected: p.connected ?? false,
           isAI: Boolean(p.isAI),
+          alive: p.alive,
           dormId: p.dormId ?? null,
         })),
       });
@@ -76,8 +87,13 @@ export class GameRoom {
         token: token || crypto.randomUUID(),
         connected: false,
         lastSeen: Date.now(),
+        dormId: null,
+        pickupsThisWave: 0,
+        spectatingDormId: null,
       };
       this.game.players.push(player);
+      // 对局进行中新加入的真人自动安排宿舍（不影响大厅选房）
+      if (this.game.status === "playing") autoAssignDorm(this.game, player);
       this.game.log.unshift(`${player.name} 加入了宿舍`);
     }
 
@@ -111,7 +127,11 @@ export class GameRoom {
       return;
     }
     if (text === "ping" || text === '{"type":"ping"}') {
-      try { ws.send("pong"); } catch { /* ignore */ }
+      try {
+        ws.send("pong");
+      } catch {
+        /* ignore */
+      }
       return;
     }
 
@@ -181,7 +201,9 @@ export class GameRoom {
         tick(this.game);
         await this.persist();
         this.broadcast();
-        await this.state.storage.setAlarm(now + TICK_MS);
+        if (this.game.status === "playing") {
+          await this.state.storage.setAlarm(now + TICK_MS);
+        }
       } else {
         // 全员离线：暂停走秒；如有过期席位则先持久化释放结果。
         if (expiredSeats) {
@@ -199,7 +221,7 @@ export class GameRoom {
       const idleFor = now - lastSeen;
       if (this.game.players.length === 0 || idleFor > EMPTY_RESET_MS) {
         const roomId = this.game.roomId;
-        this.game = createGame(roomId);
+        this.game = createMatch(roomId);
         this.game.log.unshift("房间长时间无人，已自动清理");
         await this.state.storage.deleteAll();
         await this.persist();
@@ -213,7 +235,7 @@ export class GameRoom {
     }
   }
 
-  /** 清除超过 60 秒重连宽限期的离线席位，允许新的队友加入。 */
+  /** 清除超过 60 秒重连宽限期的离线真人席位（AI 不参与），允许新的队友加入。 */
   private expireDisconnectedPlayers(now: number): boolean {
     const expired = this.game.players.filter(
       (player) =>
@@ -223,12 +245,7 @@ export class GameRoom {
         now - player.lastSeen > GRACE_MS,
     );
     if (expired.length === 0) return false;
-
-    const expiredIds = new Set(expired.map((player) => player.id));
-    this.game.players = this.game.players.filter((player) => !expiredIds.has(player.id));
-    for (const player of expired) {
-      this.game.log.unshift(`${player.name} 超过重连宽限期，席位已释放`);
-    }
+    releaseExpiredSeats(this.game, new Set(expired.map((player) => player.id)));
     return true;
   }
 

@@ -299,3 +299,105 @@ button.upgrade-building {
 button.upgrade-building:disabled {
   opacity: 0.48;
 }
+
+/* ------------------------------------------------------------------ */
+/* 六宿舍界面                                                          */
+/* ------------------------------------------------------------------ */
+.canvas {
+  height: clamp(320px, 62vw, 640px);
+}
+.tag.lobby { color: #a8bbd1; border-color: #40536b; }
+.tag.ended { color: #ff9298; border-color: #8a3f45; }
+.tag.failed { color: #ff9298; border-color: #8a3f45; }
+.tag.ok { color: #7ee2a0; border-color: #3f7a55; }
+.p-dead { color: #7d8a9c; text-decoration: line-through; }
+
+.dorm-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.dorm-card {
+  background: #0f1b2b;
+  border: 1px solid #2e4057;
+  border-radius: 12px;
+  padding: 11px 12px;
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: #a9bdd4;
+}
+.dorm-card.mine { border-color: #6b9bd0; background: #12233a; }
+.dorm-card.active { border-color: #ffd36a; box-shadow: 0 0 0 1px #ffd36a55; }
+.dorm-card.failed { opacity: 0.72; border-color: #6d3038; }
+.dorm-card.clickable { cursor: pointer; }
+.dorm-card.clickable:hover { border-color: #91b9e7; }
+.dorm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dorm-head b { color: #e8eef8; font-size: 13px; }
+.dorm-card small { font-size: 11px; line-height: 1.5; }
+.dorm-card button { padding: 7px 10px; font-size: 12px; }
+.mini-bars { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: #8fb0d4; }
+
+.spectator-banner {
+  display: grid;
+  gap: 10px;
+  border-color: #8a6b2f;
+  background: linear-gradient(135deg, #2a2a3e, #1c2236);
+}
+.spectator-banner b { color: #ffd98a; }
+.spectator-banner small { display: block; margin-top: 4px; color: #b9c9dc; }
+.spectator-banner .actions { margin-top: 0; }
+
+.loot-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #b9c9dc;
+}
+.loot-legend .quota { color: #7ee2a0; font-weight: 700; }
+.loot-legend .quota.spent { color: #ff9298; }
+
+.ghost-list { display: grid; gap: 8px; margin-top: 10px; }
+.ghost-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #0f1b2b;
+  border: 1px solid #2e4057;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 12px;
+  color: #c3d0df;
+}
+.ghost-row em {
+  font-style: normal;
+  color: #8cecff;
+  border: 1px solid #3f7a8a;
+  border-radius: 99px;
+  padding: 1px 8px;
+  font-size: 11px;
+}
+.ghost-row .hpbar {
+  flex: 1 1 80px;
+  min-width: 70px;
+  height: 6px;
+  background: #0a1220;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.ghost-row .hpbar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #e05a5a, #ff9298);
+  border-radius: 99px;
+}
+
+@media (max-width: 760px) {
+  .dorm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ghost-row { gap: 8px; }
+}

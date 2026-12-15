@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GameRoom, GRACE_MS } from "../worker/game-room";
-import type { GameState } from "../src/game/types";
+import type { GameState, MatchState } from "../src/game/types";
 
 /* ---------- 运行时桩：在 Node 里模拟 Workers 的 WebSocket 升级 ---------- */
 class FakeSocket {
@@ -91,6 +91,8 @@ class TestResponse {
 
 /* ---------- 测试工具 ---------- */
 const UP = { Upgrade: "websocket" };
+/** dorm-1 的第一个建筑位 (7,2) */
+const DORM1_SLOT = { x: 7, y: 2 };
 
 function join(room: GameRoom, name: string, token?: string) {
   const q = token ? `&token=${encodeURIComponent(token)}` : "";
@@ -100,9 +102,16 @@ function join(room: GameRoom, name: string, token?: string) {
   return room.fetch(req) as unknown as Promise<TestResponse>;
 }
 
-function lastState(ws: FakeSocket): GameState {
-  const raw = ws.sent[ws.sent.length - 1];
-  return (JSON.parse(raw) as { state: GameState }).state;
+function lastState(ws: FakeSocket): MatchState {
+  for (let i = ws.sent.length - 1; i >= 0; i--) {
+    try {
+      const m = JSON.parse(ws.sent[i]) as { type?: string; state?: MatchState };
+      if (m.type === "state" && m.state) return m.state;
+    } catch {
+      /* 跳过非 JSON 消息 */
+    }
+  }
+  throw new Error("尚未收到权威状态");
 }
 
 function send(room: GameRoom, ws: FakeSocket, action: unknown): Promise<void> {
@@ -127,7 +136,7 @@ describe("Durable Object 房间生命周期", () => {
     expect(JSON.stringify(s1)).toBe(JSON.stringify(s2));
     expect(s1.players[0].name).toBe("小明");
     expect(s1.players[1].name).toBe("小红");
-    void r1;
+    expect(s1.dorms).toHaveLength(6);
     void r2;
   });
 
@@ -140,6 +149,39 @@ describe("Durable Object 房间生命周期", () => {
     expect(res.status).toBe(409);
   });
 
+  it("两名真人可以选择同一宿舍，开局后宿舍锁定并补足 4 名 AI", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await join(room, "A");
+    await join(room, "B");
+    const [sa, sb] = state.sockets;
+
+    await send(room, sa, { type: "choose-dorm", dormId: "dorm-3" });
+    await send(room, sb, { type: "choose-dorm", dormId: "dorm-3" });
+    const picked = lastState(sa);
+    expect(picked.players.find((p) => p.name === "A")!.dormId).toBe("dorm-3");
+    expect(picked.players.find((p) => p.name === "B")!.dormId).toBe("dorm-3");
+
+    await send(room, sa, { type: "ready" });
+    await send(room, sb, { type: "ready" });
+    await send(room, sa, { type: "start" });
+    const started = lastState(sa);
+    expect(started.status).toBe("playing");
+    expect(started.players).toHaveLength(6);
+    expect(started.players.filter((p) => p.isAI)).toHaveLength(4);
+    expect(started.players.filter((p) => p.dormId === "dorm-3").map((p) => p.name).sort()).toEqual(["A", "B"]);
+    // 每间宿舍最多 2 人，AI 不会占满所有宿舍
+    for (const d of started.dorms) {
+      expect(started.players.filter((p) => p.dormId === d.id).length).toBeLessThanOrEqual(2);
+    }
+    expect(started.dorms.some((d) => !started.players.some((p) => p.dormId === d.id))).toBe(true);
+
+    // 开局后不能换房
+    await send(room, sa, { type: "choose-dorm", dormId: "dorm-4" });
+    expect(lastState(sa).players.find((p) => p.name === "A")!.dormId).toBe("dorm-3");
+    expect(sa.sent.some((m) => m.includes("开局后宿舍已锁定"))).toBe(true);
+  });
+
   it("游戏内操作后所有连接收到同一份权威状态；非法操作只回执给发送者", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
@@ -149,18 +191,20 @@ describe("Durable Object 房间生命周期", () => {
     await send(room, sa, { type: "ready" });
     await send(room, sb, { type: "ready" });
     await send(room, sa, { type: "start" });
-    await send(room, sa, { type: "build", kind: "wall" });
+    // 未选房的两名真人自动同住 dorm-1
+    expect(lastState(sa).players.filter((p) => !p.isAI).every((p) => p.dormId === "dorm-1")).toBe(true);
+    await send(room, sa, { type: "build", kind: "wall", ...DORM1_SLOT });
 
     const latestA = lastState(sa);
     const latestB = lastState(sb);
     expect(latestA.status).toBe("playing");
-    expect(latestA.buildings).toHaveLength(1);
+    expect(latestA.dorms[0].buildings).toHaveLength(1);
     expect(JSON.stringify(latestA)).toBe(JSON.stringify(latestB));
 
-    // 非法操作：金币不足
+    // 非法操作：金币不足（第一次升级花 150 剩 150，第二次需要 300）
     const errCountBefore = sb.sent.filter((m) => m.includes('"error"')).length;
-    await send(room, sb, { type: "upgrade-bed" }); // 300 金币，床 150 → 应成功
-    await send(room, sb, { type: "upgrade-bed" }); // 再升级需 300，金币 0 → 失败
+    await send(room, sb, { type: "upgrade-bed" });
+    await send(room, sb, { type: "upgrade-bed" });
     const sbErrors = sb.sent.filter((m) => m.includes('"error"'));
     expect(sbErrors.length).toBe(errCountBefore + 1);
     expect(sbErrors[0]).toContain("金币不足");
@@ -176,7 +220,7 @@ describe("Durable Object 房间生命周期", () => {
     await room.webSocketClose(sb as unknown as WebSocket);
     state.closeSocket(sb);
     // alarm 直接使用房间实例内存中的 game；在运行态造出过期时间。
-    const runtime = room as unknown as { game: GameState };
+    const runtime = room as unknown as { game: MatchState };
     runtime.game.players.find((p) => p.name === "B")!.lastSeen = Date.now() - GRACE_MS - 1;
 
     await room.alarm();
@@ -187,28 +231,49 @@ describe("Durable Object 房间生命周期", () => {
     expect(lastState(sa).players.map((p) => p.name)).toEqual(["A", "C"]);
   });
 
-  it("断线后席位保留，同一 token 重连恢复身份", async () => {
+  it("断线后席位保留，同一 token 重连恢复身份与宿舍", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
     await join(room, "A");
     await join(room, "B");
-    const [sa] = state.sockets;
-    const tokenA = lastState(sa).players[0].token!;
+    const [sa, sb] = state.sockets;
+    await send(room, sa, { type: "choose-dorm", dormId: "dorm-2" });
+    await send(room, sb, { type: "choose-dorm", dormId: "dorm-2" });
+    await send(room, sa, { type: "ready" });
+    await send(room, sb, { type: "ready" });
+    await send(room, sa, { type: "start" });
+    const tokenA = lastState(sa).players.find((p) => p.name === "A")!.token!;
 
     // 断线
     await room.webSocketClose(sa as unknown as WebSocket);
     state.closeSocket(sa);
     const mid = lastState(state.sockets[0]);
-    expect(mid.players[0].connected).toBe(false);
-    expect(mid.players).toHaveLength(2);
+    expect(mid.players.find((p) => p.token === tokenA)!.connected).toBe(false);
+    expect(mid.players).toHaveLength(6);
 
     // 用相同 token 重连
     const re = await join(room, "A", tokenA);
     expect(re.status).toBe(101);
-    const after = lastState(state.sockets[0]);
-    expect(after.players[0].connected).toBe(true);
-    expect(after.players[0].token).toBe(tokenA);
-    expect(after.players).toHaveLength(2);
+    const after = lastState(state.sockets[state.sockets.length - 1]);
+    const me = after.players.find((p) => p.token === tokenA)!;
+    expect(me.connected).toBe(true);
+    expect(me.dormId).toBe("dorm-2");
+    expect(after.players).toHaveLength(6);
+  });
+
+  it("AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await join(room, "A");
+    await join(room, "B");
+    const [sa] = state.sockets;
+    await send(room, sa, { type: "ready" });
+    await send(room, state.sockets[1], { type: "ready" });
+    await send(room, sa, { type: "start" });
+    // AI 没有 token，任何未知 token 都不能命中 AI 席位
+    const res = await join(room, "闯入者", "not-an-ai-token");
+    expect(res.status).toBe(409);
+    expect(lastState(sa).players.filter((p) => !p.isAI)).toHaveLength(2);
   });
 
   it("游戏进行中 alarm 每秒推进，全员断线后暂停，重连恢复", async () => {
@@ -244,14 +309,14 @@ describe("Durable Object 房间生命周期", () => {
     expect(stored2.elapsed).toBe(elapsedAtPause);
 
     // 重连恢复
-    const tokenA = stored.players[0].token!;
+    const tokenA = stored.players.find((p) => !p.isAI)!.token!;
     await join(room, "A", tokenA);
     await room.alarm();
     const stored3 = (await state.storage.get<GameState>("game"))!;
     expect(stored3.elapsed).toBe(elapsedAtPause + 1);
   });
 
-  it("房间状态持久化：模拟 DO 重建后恢复", async () => {
+  it("房间状态持久化：模拟 DO 重建后恢复完整六宿舍对局", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
     await join(room, "A");
@@ -260,37 +325,83 @@ describe("Durable Object 房间生命周期", () => {
     await send(room, sa, { type: "ready" });
     await send(room, state.sockets[1], { type: "ready" });
     await send(room, sa, { type: "start" });
-    await send(room, sa, { type: "build", kind: "wall" });
+    await send(room, sa, { type: "build", kind: "wall", ...DORM1_SLOT });
 
     // 模拟实例被驱逐后重建
     const room2 = new GameRoom(state as unknown as DurableObjectState);
     const info = (await room2.fetch(new Request("https://room.internal/info?roomId=AB12"))) as Response;
     const body = (await info.json()) as {
       status: string;
-      players: { name: string; connected: boolean; isAI: boolean }[];
+      wave: number;
+      players: { name: string; connected: boolean; isAI: boolean; dormId: string | null }[];
     };
     expect(body.status).toBe("playing");
     // 开局后为 2 名真人 + 4 名 AI 假人
     expect(body.players).toHaveLength(6);
     expect(body.players.filter((p) => !p.isAI)).toHaveLength(2);
     expect(body.players.filter((p) => p.isAI)).toHaveLength(4);
-    const stored = (await state.storage.get<GameState>("game"))!;
-    expect(stored.buildings).toHaveLength(1);
+    const stored = (await state.storage.get<MatchState>("game"))!;
+    expect(stored.dorms).toHaveLength(6);
+    expect(stored.dorms[0].buildings).toHaveLength(1);
+    expect(stored.ghosts.length).toBeGreaterThan(0);
   });
 
-  it("AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
+  it("旧版单宿舍状态从存储恢复时自动迁移为六宿舍对局", async () => {
     const state = new FakeState();
+    const legacy = {
+      roomId: "OLD1",
+      status: "playing",
+      wave: 3,
+      elapsed: 5,
+      interLeft: 0,
+      coins: 555,
+      tech: 4,
+      teamEnergy: 1,
+      abyssShards: 2,
+      doorHp: 800,
+      doorMaxHp: 1000,
+      bedHp: 300,
+      bedMaxHp: 400,
+      bedLevel: 2,
+      buildings: [{ id: "w1", kind: "wall", level: 1, x: 5, y: 1, hp: 160, maxHp: 160 }],
+      groundLoot: [{ id: "l1", kind: "coins", amount: 50, x: 3, y: 3 }],
+      players: [
+        { id: "h1", name: "H1", ready: true, alive: true, token: "t1", connected: true },
+        { id: "h2", name: "H2", ready: true, alive: true, token: "t2", connected: true },
+        { id: "ai-1", name: "小筑", ready: true, alive: true, connected: false, isAI: true },
+      ],
+      ghost: { hp: 100, maxHp: 200, attack: 20, path: "brute", evolution: 1, rage: 0, x: 5, y: 1, speed: 1, stun: 0, boost: 0, chill: 0 },
+      inventory: [],
+      collection: { pulse: 2 },
+      pity: { epic: 1, legendary: 2 },
+      rngState: 123,
+      dropSeq: 0,
+      lastDrops: [],
+      boxesOpened: 0,
+      log: ["old log"],
+    };
+    await state.storage.put("game", legacy);
     const room = new GameRoom(state as unknown as DurableObjectState);
-    await join(room, "A");
-    await join(room, "B");
-    const [sa] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, state.sockets[1], { type: "ready" });
-    await send(room, sa, { type: "start" });
-    // AI 没有 token，任何未知 token 都不能命中 AI 席位
-    const res = await join(room, "闯入者", "not-an-ai-token");
-    expect(res.status).toBe(409);
-    expect(lastState(sa).players.filter((p) => !p.isAI)).toHaveLength(2);
+    const info = (await room.fetch(new Request("https://room.internal/info?roomId=OLD1"))) as Response;
+    const body = (await info.json()) as { status: string; players: { name: string; isAI: boolean; dormId: string | null }[] };
+    expect(body.status).toBe("playing");
+    expect(body.players).toHaveLength(3);
+    expect(body.players.filter((p) => !p.isAI).every((p) => p.dormId === "dorm-1")).toBe(true);
+    expect(body.players.find((p) => p.isAI)!.dormId).not.toBe("dorm-1");
+
+    const runtime = room as unknown as { game: MatchState };
+    const migrated = runtime.game;
+    expect(migrated.dorms).toHaveLength(6);
+    expect(migrated.dorms[0].coins).toBe(555);
+    expect(migrated.dorms[0].bedLevel).toBe(2);
+    expect(migrated.dorms[0].buildings).toHaveLength(1);
+    expect(migrated.dorms[0].groundLoot[0]).toMatchObject({ dormId: "dorm-1", quality: "common" });
+    expect(migrated.ghosts).toHaveLength(1);
+    expect(migrated.ghosts[0].targetDormId).toBe("dorm-1");
+    expect(migrated.collection["pulse"]).toBe(2);
+    // 旧的全局字段不再存在于权威状态
+    expect((migrated as unknown as Record<string, unknown>).coins).toBeUndefined();
+    expect((migrated as unknown as Record<string, unknown>).ghost).toBeUndefined();
   });
 
   it("大厅长时间无人后自动清理房间（模拟实例重建后触发）", async () => {

@@ -1,31 +1,60 @@
 import Phaser from "phaser";
-import { BUILD_SLOTS, CELL, DOOR_CELLS, GRID_COLS, GRID_ROWS, pathColor } from "./catalog";
-import type { GameState, GhostPath } from "./types";
+import {
+  CELL,
+  DORM_LAYOUTS,
+  GRID_COLS,
+  GRID_ROWS,
+  lootQualityColor,
+  pathColor,
+  type DormLayout,
+} from "./catalog";
+import type { Building, DormState, GhostPath, GroundLoot, MatchState } from "./types";
 
 const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
-const WIDTH = GRID_COLS * CELL; // 624
-const HEIGHT = GRID_ROWS * CELL; // 364
-const OX = 0;
-const OY = 0;
+const WIDTH = GRID_COLS * CELL; // 768
+const HEIGHT = GRID_ROWS * CELL; // 608
+
+const LOOT_GLYPH: Record<GroundLoot["kind"], string> = {
+  coins: "币",
+  tech: "科",
+  repair: "修",
+  tower: "塔",
+  item: "具",
+};
+
+interface GhostVisual {
+  container: Phaser.GameObjects.Container;
+  sprite: Phaser.GameObjects.Image;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  startTime: number;
+  duration: number;
+  moving: boolean;
+  phase: number;
+  flashUntil: number;
+}
+
+interface PulseItem {
+  obj: Phaser.GameObjects.Container;
+  phase: number;
+  speed: number;
+}
 
 export class GameScene extends Phaser.Scene {
-  private snapshot?: GameState;
+  private snapshot?: MatchState;
+  private viewDormId?: string;
   private layer?: Phaser.GameObjects.Container;
-  private ghostBody?: Phaser.GameObjects.Container;
-  private ghostTarget = { x: 0, y: 0 };
-  private ghostMotion?: {
-    from: { x: number; y: number };
-    to: { x: number; y: number };
-    startTime: number;
-    duration: number;
-  };
-  private ghostFlash = 0;
-  private flashTimer = 0;
-  /** React 注入：点击建筑位回调 */
-  public slotPick?: (x: number, y: number) => void;
-  /** 当前选中建筑位（React 同步进来用于高亮） */
-  public selectedSlot?: { x: number; y: number };
+  private ghostVisuals = new Map<string, GhostVisual>();
+  private ghostPrevHp = new Map<string, number>();
+  private flashGhosts = new Set<string>();
+  private pulseItems: PulseItem[] = [];
+  /** React 注入：点击地图格回调（全局格坐标） */
+  public cellClick?: (x: number, y: number) => void;
+  /** 当前选中建筑位（全局格坐标，用于高亮） */
+  public selectedSlot?: { x: number; y: number } | null;
 
   constructor() {
     super("board");
@@ -43,248 +72,336 @@ export class GameScene extends Phaser.Scene {
     this.scale.setGameSize(WIDTH, HEIGHT);
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-      const cx = Math.floor((pointer.x - OX) / CELL);
-      const cy = Math.floor((pointer.y - OY) / CELL);
-      if (BUILD_SLOTS.some((s) => s.x === cx && s.y === cy)) this.slotPick?.(cx, cy);
+      const cx = Math.floor(pointer.x / CELL);
+      const cy = Math.floor(pointer.y / CELL);
+      if (cx >= 0 && cx < GRID_COLS && cy >= 0 && cy < GRID_ROWS) this.cellClick?.(cx, cy);
     });
   }
 
-  setState(s: GameState): void {
-    if (this.snapshot && s.ghost.hp > 0 && this.snapshot.ghost.hp - s.ghost.hp > 0) {
-      this.ghostFlash = 1;
-      this.flashTimer = 0;
+  setState(s: MatchState, viewDormId: string, selectedSlot?: { x: number; y: number } | null): void {
+    // 检测猛鬼掉血用于受击闪白
+    for (const g of s.ghosts) {
+      const prev = this.ghostPrevHp.get(g.id);
+      if (prev !== undefined && g.hp > 0 && prev - g.hp > 0) this.flashGhosts.add(g.id);
     }
+    this.ghostPrevHp = new Map(s.ghosts.map((g) => [g.id, g.hp]));
     this.snapshot = s;
+    this.viewDormId = viewDormId;
+    this.selectedSlot = selectedSlot ?? null;
     if (this.sys.isActive()) this.paint();
   }
 
-  update(time: number, delta: number): void {
-    // 服务端每秒广播权威坐标；客户端在两次快照之间逐帧插值，避免一格一跳。
-    const ghost = this.ghostBody;
-    if (!ghost) return;
-    const motion = this.ghostMotion;
-    if (motion) {
-      // 在相邻服务端快照之间按真实时间线性移动；快照仍是唯一权威坐标。
-      const progress = Math.min(1, Math.max(0, (time - motion.startTime) / motion.duration));
-      ghost.x = motion.from.x + (motion.to.x - motion.from.x) * progress;
-      ghost.y = motion.from.y + (motion.to.y - motion.from.y) * progress;
-      if (progress >= 1) this.ghostMotion = undefined;
-    }
-    if (!this.ghostMotion) {
-      ghost.x = this.ghostTarget.x;
-      ghost.y = this.ghostTarget.y + Math.sin(time / 160) * 2.5;
-    }
-    const moving = this.ghostMotion !== undefined;
-    // list[0] 通常是猛鬼贴图（Image，支持 tint）；怒气 >70% 时光环 Arc 会被 sendToBack
-    // 到 list[0]，而 Shape 没有 setTint/clearTint，直接调用会在游戏循环里抛错，
-    // 导致 rAF 中断、画布永久停摆（无 WebGL 回退的设备必现）。
-    const sprite = ghost.list[0] as Phaser.GameObjects.Image | undefined;
-    if (sprite) {
-      const pulse = Math.sin(time / 260) * 0.045;
-      sprite.setScale(1 + pulse, 1 - pulse);
-      sprite.setAngle(Math.sin(time / (moving ? 78 : 420)) * (moving ? 4 : 1.5));
-      if (this.ghostFlash > 0) {
-        this.flashTimer += delta;
-        if (typeof sprite.setTint === "function") {
-          sprite.setTint(Math.floor(this.flashTimer / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
+  update(time: number): void {
+    // 服务端每秒广播权威坐标；客户端在相邻快照间按真实时间插值，快照仍是唯一权威来源。
+    for (const visual of this.ghostVisuals.values()) {
+      let x = visual.toX;
+      let y = visual.toY;
+      if (visual.moving) {
+        const progress = Math.min(1, Math.max(0, (time - visual.startTime) / visual.duration));
+        x = visual.fromX + (visual.toX - visual.fromX) * progress;
+        y = visual.fromY + (visual.toY - visual.fromY) * progress;
+        if (progress >= 1) visual.moving = false;
+      }
+      visual.container.x = x;
+      visual.container.y = y + Math.sin(time / 170 + visual.phase) * 1.6;
+
+      const moving = visual.moving;
+      const pulse = Math.sin(time / 260 + visual.phase) * 0.045;
+      visual.sprite.setScale(1 + pulse, 1 - pulse);
+      visual.sprite.setAngle(Math.sin(time / (moving ? 78 : 420) + visual.phase) * (moving ? 4 : 1.5));
+      if (time < visual.flashUntil) {
+        if (typeof visual.sprite.setTint === "function") {
+          visual.sprite.setTint(Math.floor(time / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
         }
-      } else if (typeof sprite.clearTint === "function") {
-        sprite.clearTint();
+      } else if (typeof visual.sprite.clearTint === "function") {
+        visual.sprite.clearTint();
       }
     }
-    this.ghostFlash = Math.max(0, this.ghostFlash - delta / 700);
+    // 高品质地面奖励的呼吸光效
+    for (const item of this.pulseItems) {
+      const k = 1 + Math.sin(time / item.speed + item.phase) * 0.14;
+      item.obj.setScale(k);
+    }
   }
 
   private cellCenter(x: number, y: number): { px: number; py: number } {
-    return { px: OX + (x + 0.5) * CELL, py: OY + (y + 0.5) * CELL };
+    return { px: (x + 0.5) * CELL, py: (y + 0.5) * CELL };
   }
 
   private paint(): void {
     if (!this.layer) return;
-    // 保留上一帧猛鬼的屏幕坐标。之前每次状态广播都会销毁并重建鬼，
-    // 导致插值起点丢失，视觉上像瞬移；现在新快照从旧位置平滑追到新位置。
-    const previousGhostPosition = this.ghostBody
-      ? { x: this.ghostBody.x, y: this.ghostBody.y }
-      : undefined;
+    // 保留上一帧各猛鬼的屏幕坐标，避免每次广播重建时瞬移
+    const prevPositions = new Map<string, { x: number; y: number }>();
+    for (const [id, visual] of this.ghostVisuals) {
+      prevPositions.set(id, { x: visual.container.x, y: visual.container.y });
+    }
     this.tweens.killAll();
     this.layer.removeAll(true);
-    this.ghostBody = undefined;
-    this.ghostMotion = undefined;
+    this.ghostVisuals.clear();
+    this.pulseItems = [];
+
     const g = this.add.graphics();
     const s = this.snapshot;
+    const viewLayout = this.viewDormId ? DORM_LAYOUTS.find((d) => d.id === this.viewDormId) : undefined;
 
-    // 地板与外墙
-    g.fillStyle(0x18253a);
+    // 背景与走廊地板
+    g.fillStyle(0x0c1421);
     g.fillRect(0, 0, WIDTH, HEIGHT);
-    g.fillStyle(0x1f3050);
-    for (let x = 1; x < GRID_COLS - 1; x++) {
-      for (let y = 1; y < GRID_ROWS - 1; y++) {
-        g.fillStyle((x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
-        g.fillRect(OX + x * CELL + 2, OY + y * CELL + 2, CELL - 4, CELL - 4);
-        g.fillStyle(0x2a405b, 0.42);
-        g.fillRect(OX + x * CELL + 5, OY + y * CELL + 5, CELL - 10, 2);
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 9; x <= 14; x++) {
+        g.fillStyle((x + y) % 2 === 0 ? 0x1b2b42 : 0x18263b);
+        g.fillRect(x * CELL, y * CELL, CELL, CELL);
       }
     }
-    g.lineStyle(1, 0x273c5e, 1);
-    for (let x = 1; x < GRID_COLS; x++) g.lineBetween(OX + x * CELL, OY + CELL, OX + x * CELL, OY + HEIGHT - CELL);
-    for (let y = 1; y < GRID_ROWS; y++) g.lineBetween(OX + CELL, OY + y * CELL, OX + WIDTH - CELL, OY + y * CELL);
-    g.fillStyle(0x0e1626);
-    g.fillRect(0, 0, WIDTH, CELL);
-    g.fillRect(0, HEIGHT - CELL, WIDTH, CELL);
-    g.fillRect(0, CELL, CELL, HEIGHT - 2 * CELL);
-    g.fillRect(WIDTH - CELL, CELL, CELL, HEIGHT - 2 * CELL);
-    // 墙面窗户与壁灯，让地图更像一间宿舍而不是纯网格。
-    for (const wx of [CELL + 7, WIDTH - 2 * CELL + 7]) {
-      g.fillStyle(0x354d68);
-      g.fillRoundedRect(wx, 13, 38, 25, 4);
-      g.fillStyle(0x6bb7d0);
-      g.fillRect(wx + 4, 17, 30, 17);
-      g.lineStyle(2, 0x24364e, 1);
-      g.lineBetween(wx + 19, 17, wx + 19, 34);
-      g.lineBetween(wx + 4, 25, wx + 34, 25);
+    // 走廊顶部：猛鬼入口
+    g.fillStyle(0x4a2230, 0.85);
+    g.fillRect(9 * CELL, 0, 6 * CELL, CELL);
+    g.fillStyle(0x7a3040, 0.9);
+    for (let x = 9; x <= 14; x++) {
+      g.fillTriangle(x * CELL + 8, 6, x * CELL + CELL - 8, 6, x * CELL + CELL / 2, CELL - 7);
     }
-    for (const lx of [CELL * 3 + 8, CELL * 8 + 8]) {
-      g.fillStyle(0xffd36a, 0.16);
-      g.fillCircle(lx + 10, 25, 16);
-      g.fillStyle(0xffd36a);
-      g.fillCircle(lx + 10, 25, 4);
+    // 走廊中轴装饰线
+    g.lineStyle(1, 0x2c4360, 0.9);
+    g.lineBetween(12 * CELL, CELL, 12 * CELL, HEIGHT);
+    for (let y = 1; y < GRID_ROWS; y++) {
+      g.fillStyle(0x273c5e, 0.7);
+      g.fillRect(12 * CELL - 1, y * CELL, 2, 2);
     }
-    g.lineStyle(2, 0x334c68, 0.9);
-    g.strokeRect(CELL + 2, CELL + 2, WIDTH - CELL * 2 - 4, HEIGHT - CELL * 2 - 4);
-    this.layer.add(g);
 
-    // 房门
-    const doorRatio = s ? s.doorHp / s.doorMaxHp : 1;
-    for (const d of DOOR_CELLS) {
-      g.fillStyle(doorRatio > 0.5 ? 0x4f8f5f : 0xa04545);
-      g.fillRect(OX + d.x * CELL + 6, OY + d.y * CELL + 10, CELL - 12, CELL - 18);
-      g.fillStyle(0x0b1220);
-      g.fillRect(OX + d.x * CELL + 10, OY + d.y * CELL + 14, CELL - 20, CELL - 26);
+    // 六间宿舍
+    for (const layout of DORM_LAYOUTS) {
+      const dorm = s?.dorms.find((d) => d.id === layout.id);
+      this.paintDorm(g, layout, dorm, s, layout.id === this.viewDormId);
     }
-    g.fillStyle(0x000000, 0.55);
-    g.fillRect(OX + 5 * CELL + 2, OY + 2, 2 * CELL - 4, 6);
-    g.fillStyle(doorRatio > 0.5 ? 0x66d68b : 0xe66b75);
-    g.fillRect(OX + 5 * CELL + 2, OY + 2, (2 * CELL - 4) * doorRatio, 6);
 
-    // 双人床：统一床架、双枕头、被褥与床头板。
-    const bedX = OX + 5 * CELL + 3;
-    const bedY = OY + 3 * CELL + 3;
-    const bedW = CELL * 2 - 6;
-    g.fillStyle(0x0c1421, 0.6);
-    g.fillRoundedRect(bedX - 2, bedY + 3, bedW + 4, CELL - 2, 8);
-    g.fillStyle(0x68433f);
-    g.fillRoundedRect(bedX, bedY, bedW, CELL - 6, 7);
-    g.fillStyle(0xd7b8a0);
-    g.fillRoundedRect(bedX + 5, bedY + 5, bedW - 10, CELL - 16, 5);
-    g.fillStyle(0x7c9ab8);
-    g.fillRoundedRect(bedX + 8, bedY + 20, bedW - 16, 19, 4);
-    g.fillStyle(0x9fb4cb);
-    g.fillRoundedRect(bedX + 10, bedY + 8, 22, 12, 4);
-    g.fillRoundedRect(bedX + bedW - 32, bedY + 8, 22, 12, 4);
-    g.fillStyle(0x526d8b);
-    g.fillRect(bedX + bedW / 2 - 1, bedY + 21, 2, 17);
-    const bedPips = s?.bedLevel ?? 1;
-    for (let i = 0; i < bedPips; i++) {
-      g.fillStyle(0xffd36a);
-      g.fillCircle(OX + 5.5 * CELL - 14 + i * 10, OY + 3.5 * CELL + 18, 3);
-    }
+    // 地面奖励标记
     if (s) {
-      const bedRatio = Math.max(0, s.bedHp / s.bedMaxHp);
-      g.fillStyle(0x000000, 0.55);
-      g.fillRect(OX + 5 * CELL + 2, OY + 4 * CELL - 8, 2 * CELL - 4, 5);
-      g.fillStyle(0x7ac74f);
-      g.fillRect(OX + 5 * CELL + 2, OY + 4 * CELL - 8, (2 * CELL - 4) * bedRatio, 5);
-    }
-
-    // 建筑位标记
-    for (const sl of BUILD_SLOTS) {
-      const c = this.cellCenter(sl.x, sl.y);
-      const occupied = s?.buildings.some((b) => b.x === sl.x && b.y === sl.y);
-      if (!occupied) {
-        g.lineStyle(1, 0x3a506b, 0.8);
-        g.strokeCircle(c.px, c.py, 10);
-      }
-      if (this.selectedSlot && this.selectedSlot.x === sl.x && this.selectedSlot.y === sl.y) {
-        g.lineStyle(2, 0xffd36a, 1);
-        g.strokeRect(OX + sl.x * CELL + 3, OY + sl.y * CELL + 3, CELL - 6, CELL - 6);
+      for (const layout of DORM_LAYOUTS) {
+        const dorm = s.dorms.find((d) => d.id === layout.id);
+        if (!dorm) continue;
+        for (const loot of dorm.groundLoot) {
+          if (!loot.claimedBy) this.paintLoot(loot);
+        }
       }
     }
 
     // 建筑
     if (s) {
-      for (const b of s.buildings) {
-        const c = this.cellCenter(b.x, b.y);
-        this.paintBuilding(
-          g,
-          b,
-          c.px,
-          c.py,
-          s.ghost.hp > 0 ? this.cellCenter(s.ghost.x, s.ghost.y) : undefined,
-        );
-        if (b.kind === "wall" && b.hp < b.maxHp) {
-          const r = Math.max(0, b.hp / b.maxHp);
-          g.fillStyle(0x000000, 0.5);
-          g.fillRect(c.px - 16, c.py - 20, 32, 4);
-          g.fillStyle(0xe66b75);
-          g.fillRect(c.px - 16, c.py - 20, 32 * r, 4);
+      for (const layout of DORM_LAYOUTS) {
+        const dorm = s.dorms.find((d) => d.id === layout.id);
+        if (!dorm) continue;
+        for (const b of dorm.buildings) {
+          const c = this.cellCenter(b.x, b.y);
+          const aim = s.ghosts
+            .filter((ghost) => ghost.hp > 0)
+            .sort(
+              (a, b2) =>
+                Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
+            )[0];
+          this.paintBuilding(g, b, c.px, c.py, aim ? this.cellCenter(aim.x, aim.y) : undefined);
         }
       }
     }
 
-    // 炮塔射击光线（受击瞬间）
-    if (s && s.ghost.hp > 0 && this.ghostFlash > 0.55) {
-      const shooter = s.buildings
-        .filter((b) => b.kind === "turret")
-        .sort(
-          (a, b) =>
-            Math.hypot(a.x - s.ghost.x, a.y - s.ghost.y) - Math.hypot(b.x - s.ghost.x, b.y - s.ghost.y),
-        )[0];
-      if (shooter) {
-        const c = this.cellCenter(shooter.x, shooter.y);
-        const beam = this.add.line(
-          0,
-          0,
-          c.px,
-          c.py,
-          OX + (s.ghost.x + 0.5) * CELL,
-          OY + (s.ghost.y + 0.5) * CELL,
-          0x64c5ff,
-          0.8,
-        );
-        beam.setLineWidth(2, 2);
-        this.tweens.add({ targets: beam, alpha: 0, duration: 320, onComplete: () => beam.destroy() });
-        this.layer.add(beam);
+    // 猛鬼（多只同时渲染）
+    if (s && s.status === "playing") {
+      for (const ghost of s.ghosts) {
+        if (ghost.hp <= 0) continue;
+        const flash = this.flashGhosts.has(ghost.id);
+        this.flashGhosts.delete(ghost.id);
+        this.paintGhost(ghost, prevPositions.get(ghost.id), flash);
       }
     }
 
-    // 猛鬼
-    if (s && s.status === "playing" && s.ghost.hp > 0) {
-      this.paintGhost(s, previousGhostPosition);
-    }
-
-    // 波次文字
+    // 底部状态文字
     if (s) {
       const label =
-        s.status === "playing"
-          ? s.ghost.hp > 0
-            ? `第 ${s.wave} 波`
-            : `下一波 ${s.interLeft}s`
-          : s.status === "lobby"
-            ? "等待开局"
-            : s.status === "won"
-              ? "守夜成功"
-              : "守夜失败";
-      const txt = this.add.text(OX + 10, OY + HEIGHT - CELL + 12, label, {
-        fontSize: "13px",
-        color: "#9fb1c6",
-      });
+        s.status === "lobby"
+          ? "等待开局"
+          : s.status === "ended"
+            ? `守夜结束 · 最高第 ${s.highestWave} 关`
+            : s.interLeft > 0
+              ? `第 ${s.wave} 关 · 下一关 ${s.interLeft}s`
+              : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
+      const txt = this.add.text(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
       this.layer.add(txt);
+    }
+    if (viewLayout && s) {
+      const txt = this.add.text(WIDTH - 10, HEIGHT - 22, `视角：${viewLayout.name}`, {
+        fontSize: "12px",
+        color: "#ffd36a",
+      });
+      txt.setOrigin(1, 0);
+      this.layer.add(txt);
+    }
+    this.layer.add(g);
+  }
+
+  private paintDorm(
+    g: Phaser.GameObjects.Graphics,
+    layout: DormLayout,
+    dorm: DormState | undefined,
+    s: MatchState | undefined,
+    active: boolean,
+  ): void {
+    const x0 = layout.ox * CELL;
+    const y0 = layout.oy * CELL;
+    const w = 7 * CELL;
+    const h = 5 * CELL;
+
+    // 地板
+    for (let x = layout.ox; x < layout.ox + 7; x++) {
+      for (let y = layout.oy; y < layout.oy + 5; y++) {
+        g.fillStyle((x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
+        g.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+      }
+    }
+    // 墙体描边
+    g.lineStyle(3, 0x334c68, 1);
+    g.strokeRect(x0 - 1.5, y0 - 1.5, w + 3, h + 3);
+
+    // 宿舍名
+    const nameText = this.add.text(x0 + 4, y0 + 2, layout.name.replace(" 宿舍", ""), {
+      fontSize: "9px",
+      color: "#7f97b4",
+      fontStyle: "bold",
+    });
+    this.layer?.add(nameText);
+
+    if (dorm) {
+      // 房门（按耐久变色）
+      const door = layout.door;
+      const doorRatio = Math.max(0, Math.min(1, dorm.doorHp / dorm.doorMaxHp));
+      const dx = door.x * CELL;
+      const dy = door.y * CELL;
+      g.fillStyle(doorRatio > 0.5 ? 0x4f8f5f : doorRatio > 0.25 ? 0xb08a3a : 0xa04545);
+      g.fillRoundedRect(dx + 5, dy + 5, CELL - 10, CELL - 10, 3);
+      g.fillStyle(0x0b1220);
+      g.fillRect(dx + 9, dy + 9, CELL - 18, CELL - 18);
+      // 门血条（贴在门上方）
+      g.fillStyle(0x000000, 0.6);
+      g.fillRect(dx + 3, dy + 1, CELL - 6, 3);
+      g.fillStyle(doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
+      g.fillRect(dx + 3, dy + 1, (CELL - 6) * doorRatio, 3);
+
+      // 双人床（两格）
+      const bedXs = layout.bed.map((b) => b.x);
+      const bedX = Math.min(...bedXs) * CELL + 2;
+      const bedY = layout.bed[0].y * CELL + 3;
+      const bedW = 2 * CELL - 4;
+      const bedH = CELL - 6;
+      g.fillStyle(0x0c1421, 0.6);
+      g.fillRoundedRect(bedX - 1, bedY + 2, bedW + 2, bedH, 5);
+      g.fillStyle(0x68433f);
+      g.fillRoundedRect(bedX, bedY, bedW, bedH - 3, 4);
+      g.fillStyle(0xd7b8a0);
+      g.fillRoundedRect(bedX + 3, bedY + 3, bedW - 6, bedH - 10, 3);
+      g.fillStyle(0x7c9ab8);
+      g.fillRoundedRect(bedX + 5, bedY + 12, bedW - 10, 10, 2);
+      g.fillStyle(0x9fb4cb);
+      g.fillRoundedRect(bedX + 6, bedY + 5, 12, 6, 2);
+      g.fillRoundedRect(bedX + bedW - 18, bedY + 5, 12, 6, 2);
+      // 床等级刻度
+      for (let i = 0; i < Math.min(5, dorm.bedLevel); i++) {
+        g.fillStyle(0xffd36a);
+        g.fillCircle(bedX + 6 + i * 7, bedY + bedH - 7, 2);
+      }
+      // 床血条
+      const bedRatio = Math.max(0, Math.min(1, dorm.bedHp / dorm.bedMaxHp));
+      g.fillStyle(0x000000, 0.55);
+      g.fillRect(bedX, bedY + bedH + 1, bedW, 4);
+      g.fillStyle(bedRatio > 0.5 ? 0x7ac74f : bedRatio > 0.25 ? 0xffd36a : 0xe66b75);
+      g.fillRect(bedX, bedY + bedH + 1, bedW * bedRatio, 4);
+
+      // 建筑位标记（空位画空心圆）
+      for (const sl of layout.slots) {
+        const c = this.cellCenter(sl.x, sl.y);
+        const occupied = dorm.buildings.some((b) => b.x === sl.x && b.y === sl.y);
+        if (!occupied) {
+          g.lineStyle(1, 0x3a506b, 0.85);
+          g.strokeCircle(c.px, c.py, 6);
+        }
+        if (this.selectedSlot && this.selectedSlot.x === sl.x && this.selectedSlot.y === sl.y) {
+          g.lineStyle(2, 0xffd36a, 1);
+          g.strokeRect(sl.x * CELL + 2, sl.y * CELL + 2, CELL - 4, CELL - 4);
+        }
+      }
+
+      // 失守遮罩
+      if (dorm.status === "failed") {
+        g.fillStyle(0x3a0f16, 0.55);
+        g.fillRect(x0, y0, w, h);
+        const failText = this.add.text(x0 + w / 2, y0 + h / 2 - 6, "失守", {
+          fontSize: "16px",
+          color: "#ff9298",
+          fontStyle: "bold",
+        });
+        failText.setOrigin(0.5, 0.5);
+        this.layer?.add(failText);
+      } else if (dorm.frozen > 0) {
+        g.fillStyle(0x5fd4e8, 0.12);
+        g.fillRect(x0, y0, w, h);
+      }
+    } else {
+      // 尚未加载对局时也画出建筑位
+      for (const sl of layout.slots) {
+        const c = this.cellCenter(sl.x, sl.y);
+        g.lineStyle(1, 0x3a506b, 0.85);
+        g.strokeCircle(c.px, c.py, 6);
+      }
+    }
+
+    // 当前视角高亮
+    if (active) {
+      g.lineStyle(2.5, 0xffd36a, 0.95);
+      g.strokeRect(x0 - 4, y0 - 4, w + 8, h + 8);
+    }
+    void s;
+  }
+
+  private paintLoot(loot: GroundLoot): void {
+    if (!this.layer) return;
+    const c = this.cellCenter(loot.x, loot.y);
+    const color = lootQualityColor[loot.quality];
+    const container = this.add.container(c.px, c.py);
+
+    // 品质光环：高品质奖励有更明显的光圈与呼吸动画
+    const glow = this.add.circle(0, 0, loot.quality === "legendary" ? 13 : loot.quality === "epic" ? 12 : 11, color, loot.quality === "legendary" ? 0.32 : 0.2);
+    container.add(glow);
+    const diamond = this.add.polygon(0, 0, [0, -9, 9, 0, 0, 9, -9, 0], color, 0.95);
+    container.add(diamond);
+    const inner = this.add.polygon(0, 0, [0, -5, 5, 0, 0, 5, -5, 0], 0x0f1b2b, 0.85);
+    container.add(inner);
+    if (loot.quality === "legendary") {
+      const ring = this.add.circle(0, 0, 14, 0xffd36a, 0);
+      ring.setStrokeStyle(2, 0xffd36a, 0.9);
+      container.add(ring);
+    } else if (loot.quality === "epic") {
+      const ring = this.add.circle(0, 0, 13, 0xbd83ff, 0);
+      ring.setStrokeStyle(1.5, 0xbd83ff, 0.85);
+      container.add(ring);
+    }
+    const glyph = this.add.text(0, 0, LOOT_GLYPH[loot.kind], {
+      fontSize: "9px",
+      color: "#0f1b2b",
+      fontStyle: "bold",
+    });
+    glyph.setOrigin(0.5, 0.5);
+    container.add(glyph);
+
+    this.layer.add(container);
+    if (loot.quality === "epic" || loot.quality === "legendary") {
+      this.pulseItems.push({
+        obj: container,
+        phase: (loot.x * 0.7 + loot.y * 1.3) % Math.PI,
+        speed: loot.quality === "legendary" ? 260 : 360,
+      });
     }
   }
 
   private paintBuilding(
     g: Phaser.GameObjects.Graphics,
-    b: { kind: string; hp: number; maxHp: number; level: number },
+    b: Building,
     px: number,
     py: number,
     target?: { px: number; py: number },
@@ -292,128 +409,130 @@ export class GameScene extends Phaser.Scene {
     switch (b.kind) {
       case "turret": {
         g.fillStyle(0x2c4a6e);
-        g.fillCircle(px, py, 16);
+        g.fillCircle(px, py, 11);
         g.fillStyle(0x64c5ff);
-        g.fillCircle(px, py, 10);
+        g.fillCircle(px, py, 7);
         const angle = target ? Math.atan2(target.py - py, target.px - px) : -Math.PI / 2;
-        g.lineStyle(5, 0x9fdcff, 1);
+        g.lineStyle(4, 0x9fdcff, 1);
         g.lineBetween(
           px + Math.cos(angle) * 2,
           py + Math.sin(angle) * 2,
-          px + Math.cos(angle) * 21,
-          py + Math.sin(angle) * 21,
+          px + Math.cos(angle) * 15,
+          py + Math.sin(angle) * 15,
         );
         break;
       }
       case "frost": {
         g.fillStyle(0x23404f);
-        g.fillCircle(px, py, 15);
-        g.lineStyle(3, 0x8cecff, 1);
+        g.fillCircle(px, py, 11);
+        g.lineStyle(2.5, 0x8cecff, 1);
         for (let i = 0; i < 6; i++) {
           const a = (Math.PI / 3) * i;
-          g.lineBetween(px, py, px + Math.cos(a) * 12, py + Math.sin(a) * 12);
+          g.lineBetween(px, py, px + Math.cos(a) * 8, py + Math.sin(a) * 8);
         }
         g.fillStyle(0xd9f7ff);
-        g.fillCircle(px, py, 4);
+        g.fillCircle(px, py, 3);
         break;
       }
       case "repair": {
         g.fillStyle(0x1d4635);
-        g.fillRoundedRect(px - 15, py - 15, 30, 30, 6);
+        g.fillRoundedRect(px - 11, py - 11, 22, 22, 5);
         g.fillStyle(0x70d69a);
-        g.fillRect(px - 4, py - 10, 8, 20);
-        g.fillRect(px - 10, py - 4, 20, 8);
+        g.fillRect(px - 2.5, py - 7, 5, 14);
+        g.fillRect(px - 7, py - 2.5, 14, 5);
         break;
       }
       case "generator": {
         g.fillStyle(0x4a3f1d);
-        g.fillRoundedRect(px - 15, py - 15, 30, 30, 6);
+        g.fillRoundedRect(px - 11, py - 11, 22, 22, 5);
         g.fillStyle(0xffd36a);
-        g.fillCircle(px, py - 4, 7);
+        g.fillCircle(px, py - 3, 5);
         g.fillStyle(0xb98a2f);
-        g.fillCircle(px, py + 8, 5);
+        g.fillCircle(px, py + 6, 3.5);
         break;
       }
       case "wall": {
         g.fillStyle(0x3d3654);
-        g.fillRoundedRect(px - 17, py - 17, 34, 34, 4);
+        g.fillRoundedRect(px - 12, py - 12, 24, 24, 3);
         g.fillStyle(0xb7a0ff);
         for (let r = 0; r < 3; r++) {
-          g.fillRect(px - 15, py - 13 + r * 10, 30, 7);
+          g.fillRect(px - 10, py - 9 + r * 7, 20, 4);
         }
         g.fillStyle(0x3d3654);
-        g.fillRect(px - 2, py - 13, 4, 7);
-        g.fillRect(px + 6, py - 3, 4, 7);
-        g.fillRect(px - 10, py - 3, 4, 7);
-        g.fillRect(px - 2, py + 7, 4, 7);
+        g.fillRect(px - 1.5, py - 9, 3, 4);
+        g.fillRect(px + 4, py - 2, 3, 4);
+        g.fillRect(px - 7, py - 2, 3, 4);
+        g.fillRect(px - 1.5, py + 5, 3, 4);
         break;
       }
       default:
         break;
     }
-    // 金色等级刻度：升级后在建筑底部显示成长等级。
+    // 等级刻度
     for (let i = 0; i < Math.min(5, b.level); i++) {
       g.fillStyle(i < 3 ? 0xffd36a : 0xffefad);
-      g.fillRect(px - 11 + i * 5, py + 19, 3, 3);
+      g.fillRect(px - 8 + i * 4, py + 13, 2.5, 2.5);
+    }
+    // 受损血条
+    if (b.hp < b.maxHp) {
+      const ratio = Math.max(0, b.hp / b.maxHp);
+      g.fillStyle(0x000000, 0.55);
+      g.fillRect(px - 12, py - 16, 24, 3);
+      g.fillStyle(ratio > 0.5 ? 0x66d68b : 0xe66b75);
+      g.fillRect(px - 12, py - 16, 24 * ratio, 3);
     }
   }
 
   private paintGhost(
-    s: GameState,
+    ghost: MatchState["ghosts"][number],
     previousPosition?: { x: number; y: number },
+    flash = false,
   ): void {
     if (!this.layer) return;
-    const ghost = s.ghost;
     const color = pathColor[ghost.path];
     const target = this.cellCenter(ghost.x, ghost.y);
-    this.ghostTarget = { x: target.px, y: target.py };
     const start = previousPosition ?? { x: target.px, y: target.py };
-    if (previousPosition && Math.hypot(target.px - start.x, target.py - start.y) > 1.5) {
-      this.ghostMotion = {
-        from: { x: start.x, y: start.y },
-        to: { x: target.px, y: target.py },
-        startTime: this.time.now,
-        duration: 960,
-      };
-    }
+    const distance = Math.hypot(target.px - start.x, target.py - start.y);
+    const moving = Boolean(previousPosition) && distance > 1.5;
 
-    // 四种进化路线使用不同颜色的像素风贴图。
     const body = this.add.container(start.x, start.y);
-    const sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(48, 48);
-    body.add(sprite);
+    // 目标宿舍指示环
+    const ring = this.add.circle(0, 0, 13, color, 0.16);
+    body.add(ring);
     if (ghost.rage > 70) {
-      const aura = this.add.circle(0, 0, 25, color, 0.22);
+      const aura = this.add.circle(0, 0, 16, color, 0.24);
       body.add(aura);
       body.sendToBack(aura);
-      this.tweens.add({
-        targets: aura,
-        scale: { from: 1, to: 1.28 },
-        alpha: { from: 0.25, to: 0.05 },
-        yoyo: true,
-        repeat: -1,
-        duration: 420,
-      });
     }
     if (ghost.stun > 0) {
-      const ice = this.add.circle(0, -2, 24, 0x8cecff, 0.32);
+      const ice = this.add.circle(0, 0, 15, 0x8cecff, 0.35);
       body.add(ice);
       body.sendToBack(ice);
     }
-    this.ghostBody = body;
-    this.layer.add(body);
+    const sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(28, 28);
+    body.add(sprite);
 
     const hp = this.add.graphics();
     const ratio = Math.max(0, ghost.hp / ghost.maxHp);
     hp.fillStyle(0x000000, 0.65);
-    hp.fillRoundedRect(-25, -31, 50, 7, 3);
+    hp.fillRoundedRect(-15, -19, 30, 4, 2);
     hp.fillStyle(color);
-    hp.fillRoundedRect(-25, -31, 50 * ratio, 7, 3);
+    hp.fillRoundedRect(-15, -19, 30 * ratio, 4, 2);
     body.add(hp);
-    const label = this.add.text(-22, -48, `${Math.ceil(ghost.hp)} HP`, {
-      fontSize: "10px",
-      color: "#e8eef8",
-      fontStyle: "bold",
+
+    this.layer.add(body);
+    this.ghostVisuals.set(ghost.id, {
+      container: body,
+      sprite,
+      fromX: start.x,
+      fromY: start.y,
+      toX: target.px,
+      toY: target.py,
+      startTime: this.time.now,
+      duration: 900,
+      moving,
+      phase: (ghost.x * 1.7 + ghost.y * 0.9) % Math.PI,
+      flashUntil: flash ? this.time.now + 220 : 0,
     });
-    body.add(label);
   }
 }
