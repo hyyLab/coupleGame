@@ -230,7 +230,7 @@ export default function App() {
         )}
         <div className="canvas" ref={mountRef} />
         {s.status === "playing" && (
-          <p className="map-hint">操作提示：点地图上的空心圆选位置 → 点下方建筑按钮建造；点已有建筑可查看/拆除。猛鬼会从上方入口实时向床铺移动。</p>
+          <p className="map-hint">操作提示：点空心圆选择空位并建造；点已有建筑查看等级与耐久，可升级或拆除。猛鬼会从上方入口实时向床铺移动。</p>
         )}
         <div className="players">
           {s.players.length > 0
@@ -275,7 +275,7 @@ export default function App() {
           <p className="muted">
             {selectedSlot
               ? selectedBuilding
-                ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} · Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp}`
+                ? `已选中 (${selectedSlot.x},${selectedSlot.y})：${buildingInfo[selectedBuilding.kind].name} · Lv${selectedBuilding.level} · 耐久 ${Math.ceil(selectedBuilding.hp)}/${selectedBuilding.maxHp}；可升级或拆除`
                 : `已选中空位 (${selectedSlot.x},${selectedSlot.y})，点击下方建筑建造`
               : "点击地图上的建筑位可指定位置；不选则自动放置"}
           </p>

@@ -52,6 +52,7 @@ export class GameRoom {
       return new Response("Expected WebSocket", { status: 426 });
     }
 
+    this.expireDisconnectedPlayers(Date.now());
     const name = (url.searchParams.get("name") || "玩家").slice(0, 12);
     const token = url.searchParams.get("token") || "";
 
@@ -167,6 +168,8 @@ export class GameRoom {
     const now = Date.now();
     const sockets = this.state.getWebSockets();
 
+    const expiredSeats = this.expireDisconnectedPlayers(now);
+
     if (this.game.status === "playing") {
       if (sockets.length > 0) {
         tick(this.game);
@@ -174,7 +177,11 @@ export class GameRoom {
         this.broadcast();
         await this.state.storage.setAlarm(now + TICK_MS);
       } else {
-        // 全员离线：暂停走秒，改为低频检查（重连时 scheduleTick 会恢复）
+        // 全员离线：暂停走秒；如有过期席位则先持久化释放结果。
+        if (expiredSeats) {
+          await this.persist();
+          this.broadcast();
+        }
         await this.state.storage.setAlarm(now + PAUSE_CHECK_MS);
       }
       return;
@@ -194,6 +201,28 @@ export class GameRoom {
       }
       await this.state.storage.setAlarm(now + Math.min(EMPTY_RESET_MS - idleFor, 5 * 60_000));
     }
+    if (expiredSeats) {
+      await this.persist();
+      this.broadcast();
+    }
+  }
+
+  /** 清除超过 60 秒重连宽限期的离线席位，允许新的队友加入。 */
+  private expireDisconnectedPlayers(now: number): boolean {
+    const expired = this.game.players.filter(
+      (player) =>
+        player.connected === false &&
+        typeof player.lastSeen === "number" &&
+        now - player.lastSeen > GRACE_MS,
+    );
+    if (expired.length === 0) return false;
+
+    const expiredIds = new Set(expired.map((player) => player.id));
+    this.game.players = this.game.players.filter((player) => !expiredIds.has(player.id));
+    for (const player of expired) {
+      this.game.log.unshift(`${player.name} 超过重连宽限期，席位已释放`);
+    }
+    return true;
   }
 
   private async scheduleTick(): Promise<void> {

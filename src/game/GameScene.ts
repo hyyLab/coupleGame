@@ -1,5 +1,5 @@
 import Phaser from "phaser";
-import { BED_CELLS, BUILD_SLOTS, CELL, DOOR_CELLS, GRID_COLS, GRID_ROWS, pathColor } from "./catalog";
+import { BUILD_SLOTS, CELL, DOOR_CELLS, GRID_COLS, GRID_ROWS, pathColor } from "./catalog";
 import type { GameState } from "./types";
 
 const WIDTH = GRID_COLS * CELL; // 624

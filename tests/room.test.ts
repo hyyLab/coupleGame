@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GameRoom } from "../worker/game-room";
+import { GameRoom, GRACE_MS } from "../worker/game-room";
 import type { GameState } from "../src/game/types";
 
 /* ---------- 运行时桩：在 Node 里模拟 Workers 的 WebSocket 升级 ---------- */
@@ -164,6 +164,27 @@ describe("Durable Object 房间生命周期", () => {
     const sbErrors = sb.sent.filter((m) => m.includes('"error"'));
     expect(sbErrors.length).toBe(errCountBefore + 1);
     expect(sbErrors[0]).toContain("金币不足");
+  });
+
+  it("断线超过 60 秒后席位释放，新玩家可以加入", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await join(room, "A");
+    await join(room, "B");
+    const [sa, sb] = state.sockets;
+
+    await room.webSocketClose(sb as unknown as WebSocket);
+    state.closeSocket(sb);
+    const stored = (await state.storage.get<GameState>("game"))!;
+    stored.players.find((p) => p.name === "B")!.lastSeen = Date.now() - GRACE_MS - 1;
+    await state.storage.put("game", stored);
+
+    await room.alarm();
+    expect(lastState(sa).players.map((p) => p.name)).toEqual(["A"]);
+
+    const newcomer = await join(room, "C");
+    expect(newcomer.status).toBe(101);
+    expect(lastState(sa).players.map((p) => p.name)).toEqual(["A", "C"]);
   });
 
   it("断线后席位保留，同一 token 重连恢复身份", async () => {
