@@ -34,6 +34,7 @@ export interface PlayerState {
   lastSeen?: number;
   /** 系统控制的弱 AI 假人，仅用于补足六人对局展示。 */
   isAI?: boolean;
+  pickupsThisWave?: number;
 }
 
 export interface GhostState {
@@ -49,6 +50,15 @@ export interface GhostState {
   stun: number;
   boost: number;
   chill: number;
+}
+
+export interface GroundLoot {
+  id: string;
+  kind: "coins" | "tech" | "repair";
+  amount: number;
+  x: number;
+  y: number;
+  claimedBy?: string;
 }
 
 export interface GameState {
@@ -67,6 +77,8 @@ export interface GameState {
   teamEnergy: number;
   abyssShards: number;
   buildings: Building[];
+  /** 本关地面奖励；claimedBy 由服务端首次拾取动作写入，避免重复领取。 */
+  groundLoot: GroundLoot[];
   players: PlayerState[];
   /** 猛鬼始终存在：hp<=0 表示休整中/尚未现身 */
   ghost: GhostState;
@@ -89,6 +101,7 @@ export type ClientAction =
   | { type: "sell"; x: number; y: number }
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }
+  | { type: "pickup-loot"; lootId: string }
   | { type: "restart" };
 
 export const rarityNames: Record<Rarity, string> = {

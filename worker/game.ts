@@ -153,6 +153,7 @@ export function createGame(roomId: string): GameState {
     teamEnergy: 0,
     abyssShards: 0,
     buildings: [],
+    groundLoot: [],
     players: [],
     ghost: {
       hp: 0,
@@ -207,6 +208,31 @@ export function evolve(s: GameState, p: GhostPath): void {
   pushLog(s, "猛鬼进化：" + p);
 }
 
+/** 每关生成独立地面奖励；奖励先到先得，高关卡提高每人拾取额度。 */
+function spawnGroundLoot(s: GameState): void {
+  const occupied = new Set<string>();
+  const drops: GameState["groundLoot"] = [];
+  for (let i = 0; i < 8; i++) {
+    let x = 1, y = 1, key = "";
+    for (let attempt = 0; attempt < 30; attempt++) {
+      x = 1 + Math.floor(nextRand(s) * 10);
+      y = 1 + Math.floor(nextRand(s) * 5);
+      key = `${x},${y}`;
+      if (!occupied.has(key) && !BUILD_SLOTS.some((slot) => slot.x === x && slot.y === y)) break;
+    }
+    occupied.add(key);
+    const roll = nextRand(s);
+    drops.push({
+      id: `loot-${s.wave}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
+      kind: roll < 0.62 ? "coins" : roll < 0.88 ? "tech" : "repair",
+      amount: roll < 0.62 ? 35 + s.wave * 5 : roll < 0.88 ? 1 + Math.floor(s.wave / 4) : 60 + s.wave * 8,
+      x, y,
+    });
+  }
+  s.groundLoot = drops;
+  for (const player of s.players) player.pickupsThisWave = 0;
+}
+
 /** 波次生成：动态难度 + AI 自选进化路线 */
 export function spawnWave(s: GameState): void {
   const power =
@@ -233,7 +259,8 @@ export function spawnWave(s: GameState): void {
   };
   ghost.hp = ghost.maxHp;
   s.ghost = ghost;
-  pushLog(s, `第 ${s.wave} 波：猛鬼逼近（路线：${route}）`);
+  spawnGroundLoot(s);
+  pushLog(s, `第 ${s.wave} 波：猛鬼逼近（路线：${route}），地面奖励已刷新`);
 }
 
 function onGhostDown(s: GameState): void {
@@ -251,6 +278,7 @@ function onGhostDown(s: GameState): void {
   s.bedMaxHp = 400;
   s.bedHp = s.bedMaxHp;
   s.inventory = [];
+  s.groundLoot = [];
   s.lastDrops = [];
   s.ghost.hp = 0;
   s.ghost.maxHp = 0;
@@ -314,6 +342,22 @@ export function tick(s: GameState): void {
   if (s.status !== "playing") return;
   s.elapsed++;
   s.coins += 3 * s.bedLevel + s.buildings.filter((b) => b.kind === "generator").reduce((n, b) => n + b.level * 2, 0);
+
+  // AI 假人会尝试拾取地面奖励；每人每关额度随关卡提升。
+  const pickupLimit = 1 + Math.floor((s.wave - 1) / 3);
+  if (s.elapsed % 5 === 0) {
+    for (const player of s.players.filter((x) => x.isAI && x.alive)) {
+      if ((player.pickupsThisWave ?? 0) >= pickupLimit) continue;
+      const loot = s.groundLoot.find((x) => !x.claimedBy);
+      if (!loot) break;
+      loot.claimedBy = player.id;
+      player.pickupsThisWave = (player.pickupsThisWave ?? 0) + 1;
+      if (loot.kind === "coins") s.coins += loot.amount;
+      else if (loot.kind === "tech") s.tech += loot.amount;
+      else s.doorHp = Math.min(s.doorMaxHp, s.doorHp + loot.amount);
+      pushLog(s, `${player.name} 拾取地面奖励`);
+    }
+  }
 
   // 弱 AI 假人每隔一段时间尝试补一座基础炮塔，不进行复杂策略决策。
   if (s.elapsed % 18 === 0 && s.buildings.length < MAX_BUILDINGS && s.coins >= buildingInfo.turret.cost) {
@@ -557,6 +601,20 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
   if (s.status !== "playing" && a.type !== "open-box") throw new Error("当前不在游戏中");
 
   switch (a.type) {
+    case "pickup-loot": {
+      const loot = s.groundLoot.find((x) => x.id === a.lootId);
+      if (!loot) throw new Error("地面奖励不存在");
+      if (loot.claimedBy) throw new Error("奖励已被其他玩家拾取");
+      const limit = 1 + Math.floor((s.wave - 1) / 3);
+      if ((p.pickupsThisWave ?? 0) >= limit) throw new Error(`本关拾取额度已用完（${limit} 件）`);
+      loot.claimedBy = p.id;
+      p.pickupsThisWave = (p.pickupsThisWave ?? 0) + 1;
+      if (loot.kind === "coins") s.coins += loot.amount;
+      else if (loot.kind === "tech") s.tech += loot.amount;
+      else s.doorHp = Math.min(s.doorMaxHp, s.doorHp + loot.amount);
+      pushLog(s, `${p.name} 抢到地面奖励：${loot.kind === "coins" ? "金币" : loot.kind === "tech" ? "科技" : "维修物资"}`);
+      break;
+    }
     case "upgrade-bed": {
       const n = 150 * s.bedLevel;
       if (s.coins < n) throw new Error("金币不足");
