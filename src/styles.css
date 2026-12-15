@@ -186,7 +186,7 @@ footer { text-align: center; color: #647891; font-size: 11px; padding: 22px 0; }
 .book-item small { font-size: 11px; }
 .own-count { color: #ffd36a; font-weight: 700; }
 
-/* 开盒动画 */
+/* 开盒动画：全屏展示但不拦截点击，2.6s 后自动消失，不阻塞地图/按钮操作 */
 .drop-overlay {
   position: fixed;
   inset: 0;
@@ -197,7 +197,7 @@ footer { text-align: center; color: #647891; font-size: 11px; padding: 22px 0; }
   justify-content: center;
   gap: 22px;
   flex-wrap: wrap;
-  cursor: pointer;
+  pointer-events: none;
   padding: 20px;
 }
 .drop-card {
@@ -261,6 +261,8 @@ footer { text-align: center; color: #647891; font-size: 11px; padding: 22px 0; }
   gap: 8px;
   z-index: 60;
   max-width: min(320px, 80vw);
+  /* 提示气泡仅作信息展示，不拦截其下方的地图/按钮点击 */
+  pointer-events: none;
 }
 .toast {
   background: #1c2c44;
@@ -473,10 +475,10 @@ button.upgrade-building:disabled {
 .game-panel > .game-title h2 { letter-spacing: .02em; }
 .canvas {
   position: relative;
-  width: min(100%, 960px);
+  /* 把 78vh/760px 的高度上限折算进宽度，任何视口下都严格保持 24:19，不拉伸变形 */
+  width: min(100%, 960px, calc(min(78vh, 760px) * 24 / 19));
   height: auto;
   aspect-ratio: 24 / 19;
-  max-height: min(78vh, 760px);
   margin: 16px auto 0;
   border: 1px solid rgba(126, 166, 210, .42);
   border-radius: 14px;
@@ -513,4 +515,9 @@ button.upgrade-building:disabled {
     border-radius: 10px;
   }
   .game-panel { padding: 12px; }
+  /* 移动端标题区允许换行：避免长说明把标题挤成竖排 */
+  .game-title { flex-wrap: wrap; gap: 8px 12px; }
+  .game-title h2 { font-size: 20px; margin: 2px 0; }
+  .game-title h3 { margin: 2px 0; }
+  .ground-loot .game-title small { flex-basis: 100%; }
 }

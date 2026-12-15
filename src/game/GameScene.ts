@@ -56,7 +56,7 @@ export class GameScene extends Phaser.Scene {
   /** 当前选中建筑位（全局格坐标，用于高亮） */
   public selectedSlot?: { x: number; y: number } | null;
 
-  constructor() {
+  constructor(private renderScale = 1) {
     super("board");
   }
 
@@ -69,13 +69,28 @@ export class GameScene extends Phaser.Scene {
 
   create(): void {
     this.layer = this.add.container(0, 0);
-    this.scale.setGameSize(WIDTH, HEIGHT);
+    // 画布后备分辨率为 逻辑尺寸×渲染倍率；相机 zoom=渲染倍率 并居中，世界坐标仍是 768×608
+    this.scale.setGameSize(WIDTH * this.renderScale, HEIGHT * this.renderScale);
+    this.cameras.main.setZoom(this.renderScale);
+    this.cameras.main.centerOn(WIDTH / 2, HEIGHT / 2);
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-      const cx = Math.floor(pointer.x / CELL);
-      const cy = Math.floor(pointer.y / CELL);
+      // 用相机逆变换取世界坐标，兼容 DPR、FIT 缩放与任意浏览器缩放
+      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const cx = Math.floor(world.x / CELL);
+      const cy = Math.floor(world.y / CELL);
       if (cx >= 0 && cx < GRID_COLS && cy >= 0 && cy < GRID_ROWS) this.cellClick?.(cx, cy);
     });
+  }
+
+  /** 按 DPR 栅格化文本，避免高分屏下文字被相机放大后发虚 */
+  private label(
+    x: number,
+    y: number,
+    text: string,
+    style: Phaser.Types.GameObjects.Text.TextStyle,
+  ): Phaser.GameObjects.Text {
+    return this.add.text(x, y, text, { resolution: this.renderScale, ...style });
   }
 
   setState(s: MatchState, viewDormId: string, selectedSlot?: { x: number; y: number } | null): void {
@@ -247,11 +262,11 @@ export class GameScene extends Phaser.Scene {
             : s.interLeft > 0
               ? `第 ${s.wave} 关 · 下一关 ${s.interLeft}s`
               : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
-      const txt = this.add.text(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
+      const txt = this.label(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
       this.layer.add(txt);
     }
     if (viewLayout && s) {
-      const txt = this.add.text(WIDTH - 10, HEIGHT - 22, `视角：${viewLayout.name}`, {
+      const txt = this.label(WIDTH - 10, HEIGHT - 22, `视角：${viewLayout.name}`, {
         fontSize: "12px",
         color: "#ffd36a",
       });
@@ -284,7 +299,7 @@ export class GameScene extends Phaser.Scene {
     g.strokeRect(x0 - 1.5, y0 - 1.5, w + 3, h + 3);
 
     // 宿舍名
-    const nameText = this.add.text(x0 + 4, y0 + 2, layout.name.replace(" 宿舍", ""), {
+    const nameText = this.label(x0 + 4, y0 + 2, layout.name.replace(" 宿舍", ""), {
       fontSize: "9px",
       color: "#7f97b4",
       fontStyle: "bold",
@@ -354,7 +369,7 @@ export class GameScene extends Phaser.Scene {
       if (dorm.status === "failed") {
         g.fillStyle(0x3a0f16, 0.55);
         g.fillRect(x0, y0, w, h);
-        const failText = this.add.text(x0 + w / 2, y0 + h / 2 - 6, "失守", {
+        const failText = this.label(x0 + w / 2, y0 + h / 2 - 6, "失守", {
           fontSize: "16px",
           color: "#ff9298",
           fontStyle: "bold",
@@ -404,7 +419,7 @@ export class GameScene extends Phaser.Scene {
       ring.setStrokeStyle(1.5, 0xbd83ff, 0.85);
       container.add(ring);
     }
-    const glyph = this.add.text(0, 0, LOOT_GLYPH[loot.kind], {
+    const glyph = this.label(0, 0, LOOT_GLYPH[loot.kind], {
       fontSize: "9px",
       color: "#0f1b2b",
       fontStyle: "bold",

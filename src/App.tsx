@@ -79,20 +79,38 @@ export default function App() {
     setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3600);
   };
 
+  // 渲染倍率：让画布后备像素 ≥ 容器 CSS 宽 × 设备像素比（向上取整到 0.05，限制在 1~2.5，兼顾清晰度与移动端性能）
+  const readScale = (el?: HTMLElement | null) => {
+    const cssW = el?.clientWidth || Math.min(Math.max(window.innerWidth - 32, 320), 960);
+    const want = (cssW * (window.devicePixelRatio || 1)) / 768;
+    return Math.min(2.5, Math.max(1, Math.ceil(want * 20) / 20));
+  };
+  const [renderScale, setRenderScale] = useState(() => readScale(null));
+  useEffect(() => {
+    const onResize = () => setRenderScale(readScale(mountRef.current));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   // Phaser 初始化：仅在非大厅状态渲染 .canvas 容器，容器挂载后再创建；StrictMode 下卸载即销毁
   const inGame = s !== null && s.status !== "lobby";
   useEffect(() => {
     if (!inGame) return;
     if (!mountRef.current) return;
-    const scene = new GameScene();
+    // 容器挂载后按真实宽度重新测量渲染倍率，若与当前值不同则触发一次重建
+    const measured = readScale(mountRef.current);
+    if (Math.abs(measured - renderScale) > 0.01) {
+      setRenderScale(measured);
+      return;
+    }
+    const scene = new GameScene(renderScale);
     const game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: mountRef.current,
-      width: 768,
-      height: 608,
+      // Phaser 3 没有 resolution 配置项：用 逻辑尺寸×渲染倍率 作为画布后备分辨率，场景内相机 zoom=渲染倍率 还原世界坐标
+      width: 768 * renderScale,
+      height: 608 * renderScale,
       backgroundColor: "#0c1421",
-      // 使用设备像素比渲染，避免高分屏上 768×608 的逻辑画布被低分辨率拉伸发糊。
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
       antialias: true,
       roundPixels: false,
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
@@ -104,7 +122,8 @@ export default function App() {
       game.destroy(true);
       sceneRef.current = null;
     };
-  }, [inGame]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inGame, renderScale]);
 
   // 派生身份与视角（在渲染阶段计算，供 effect 与事件处理共用）
   const myToken = s
@@ -149,7 +168,7 @@ export default function App() {
       setTimeout(() => setDrop((cur) => (cur?.seq === seq ? null : cur)), 2600);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, viewDormId, selectedSlot]);
+  }, [s, viewDormId, selectedSlot, renderScale]);
 
   // 切换视角时清空选址
   useEffect(() => {
