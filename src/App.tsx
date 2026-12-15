@@ -406,9 +406,22 @@ export default function App() {
 
   if (!s) {
     return (
-      <main className="shell">
+      <main className="shell entry-shell">
         <Header conn={conn} detail={connDetail} />
-        <section className="connect panel">
+        <section className="entry-hero">
+          <div className="entry-copy">
+            <span className="entry-kicker"><i /> CO-OP NIGHT DEFENSE</span>
+            <h2>把夜晚守到天亮</h2>
+            <p>和队友住进同一间宿舍，分配资源、搭建防线，一起迎接不断进化的猛鬼。</p>
+            <div className="entry-features">
+              <span><b>02</b> 真人协作</span><span><b>06</b> 可选宿舍</span><span><b>∞</b> 无尽关卡</span>
+            </div>
+          </div>
+          <div className="entry-emblem" aria-hidden="true">
+            <span className="emblem-orbit orbit-one" /><span className="emblem-orbit orbit-two" /><span className="emblem-core">守</span>
+          </div>
+        </section>
+        <section className="connect panel connect-card">
           <label>
             玩家昵称
             <input value={name} maxLength={12} onChange={(e) => setName(e.target.value)} />
@@ -484,12 +497,12 @@ export default function App() {
           : "先点击地图上自己宿舍的空心圆选择空位，再点击下方建筑按钮建造";
 
   return (
-    <main className="shell">
+    <main className="shell match-shell">
       <Header conn={conn} detail={connDetail} onLeave={leave} room={s.roomId} />
 
       {s.status === "lobby" ? (
-        <section className="panel lobby-panel">
-          <div className="game-title">
+        <section className="panel lobby-panel lobby-screen">
+          <div className="game-title lobby-title">
             <div>
               <h2>选择宿舍 · 房间 #{s.roomId}</h2>
               <span>六间宿舍每间最多 2 人；两名真人可以选择同一间。AI 伙伴将在开局时自动入住空位。</span>
@@ -560,7 +573,7 @@ export default function App() {
         </section>
       ) : (
         <>
-          <section className="hud">
+          <section className="hud resource-hud">
             <div>
               <small>当前视角</small>
               <b>
@@ -632,7 +645,7 @@ export default function App() {
             </section>
           )}
 
-          <section className="game-panel panel">
+          <section className="game-panel panel game-stage">
             <div className="game-title">
               <div>
                 <h2>
@@ -782,8 +795,8 @@ export default function App() {
 
       {s.status !== "lobby" && (
         <>
-          <section className="columns">
-            <div className="panel">
+          <section className="columns action-columns">
+            <div className="panel build-panel">
               <h2>建造与升级 · {myDorm ? myDorm.name : "未选宿舍"}</h2>
               <p className="muted">{buildHint}</p>
               <div className="actions">
@@ -819,7 +832,7 @@ export default function App() {
                     myDorm.buildings.length >= MAX_BUILDINGS;
                   return (
                     <button
-                      className="secondary"
+                      className={`secondary build-option build-option-${k}`}
                       key={k}
                       disabled={disabled}
                       title={needSlot ? "请先在地图上点击一个空建筑位" : buildingInfo[k].desc}
@@ -862,7 +875,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="panel">
+            <div className="panel economy-panel">
               <div className="game-title">
                 <h2>梦境盲盒 · {myDorm ? myDorm.name : "未选宿舍"}</h2>
                 <div className="actions">
@@ -900,7 +913,7 @@ export default function App() {
             </div>
           </section>
 
-          <section className="panel ghost">
+          <section className="panel ghost threat-panel">
             <div className="game-title">
               <h2>猛鬼情报（服务端 AI 控制）</h2>
               <span className="tag">
@@ -940,7 +953,7 @@ export default function App() {
             )}
           </section>
 
-          <section className="panel">
+          <section className="panel dorm-overview">
             <div className="game-title">
               <h2>六宿舍总览</h2>
               <small>金色边框为当前视角；阵亡后可点击任意宿舍切换观战</small>
@@ -955,6 +968,15 @@ export default function App() {
                   <div
                     key={d.id}
                     className={`dorm-card ${activeView ? "active" : ""} ${d.status === "failed" ? "failed" : ""} ${clickable ? "clickable" : ""}`}
+                    role={clickable ? "button" : undefined}
+                    tabIndex={clickable ? 0 : undefined}
+                    aria-pressed={clickable ? activeView : undefined}
+                    onKeyDown={(e) => {
+                      if (clickable && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        switchSpectate(d.id);
+                      }
+                    }}
                     onClick={() => {
                       if (clickable) switchSpectate(d.id);
                     }}
@@ -1012,7 +1034,7 @@ export default function App() {
             </div>
           </section>
 
-          <section className="panel">
+          <section className="panel event-panel">
             <div className="game-title">
               <h2>守夜记录</h2>
             </div>
@@ -1118,7 +1140,7 @@ export default function App() {
       )}
 
       {drop && (
-        <div className="drop-overlay" onClick={() => setDrop(null)}>
+        <div className="drop-overlay" role="status" aria-live="polite" onClick={() => setDrop(null)}>
           {drop.drops.map((d, i) => (
             <div
               key={d.id + i}
@@ -1135,7 +1157,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="toasts">
+      <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className="toast">
             {t.text}
@@ -1190,10 +1212,10 @@ function Header({
 
 function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-mask" onClick={onClose} role="presentation">
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>{title}</h2>
+          <h2 id="modal-title">{title}</h2>
           <button className="secondary small" onClick={onClose}>
             关闭
           </button>
