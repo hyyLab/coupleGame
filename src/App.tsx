@@ -91,6 +91,10 @@ export default function App() {
       width: 768,
       height: 608,
       backgroundColor: "#0c1421",
+      // 使用设备像素比渲染，避免高分屏上 768×608 的逻辑画布被低分辨率拉伸发糊。
+      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      antialias: true,
+      roundPixels: false,
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
       scene: [scene],
     });
