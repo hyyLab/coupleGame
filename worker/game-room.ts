@@ -44,7 +44,12 @@ export class GameRoom {
       return Response.json({
         roomId: this.game.roomId,
         status: this.game.status,
-        players: this.game.players.map((p) => ({ name: p.name, connected: p.connected ?? false })),
+        players: this.game.players.map((p) => ({
+          name: p.name,
+          connected: p.connected ?? false,
+          isAI: Boolean(p.isAI),
+          dormId: p.dormId ?? null,
+        })),
       });
     }
 
@@ -56,8 +61,8 @@ export class GameRoom {
     const name = (url.searchParams.get("name") || "玩家").slice(0, 12);
     const token = url.searchParams.get("token") || "";
 
-    // 重连：按 token 找回原有席位（断线宽限期内身份保留）
-    let player = token ? this.game.players.find((p) => p.token === token) : undefined;
+    // 重连：按 token 找回原有真人席位（断线宽限期内身份保留；AI 没有 token，不会占用真人席位）
+    let player = token ? this.game.players.find((p) => !p.isAI && p.token === token) : undefined;
     if (!player) {
       const humanCount = this.game.players.filter((p) => !p.isAI).length;
       if (humanCount >= 2) {
@@ -212,6 +217,7 @@ export class GameRoom {
   private expireDisconnectedPlayers(now: number): boolean {
     const expired = this.game.players.filter(
       (player) =>
+        !player.isAI &&
         player.connected === false &&
         typeof player.lastSeen === "number" &&
         now - player.lastSeen > GRACE_MS,

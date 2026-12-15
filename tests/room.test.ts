@@ -265,11 +265,32 @@ describe("Durable Object 房间生命周期", () => {
     // 模拟实例被驱逐后重建
     const room2 = new GameRoom(state as unknown as DurableObjectState);
     const info = (await room2.fetch(new Request("https://room.internal/info?roomId=AB12"))) as Response;
-    const body = (await info.json()) as { status: string; players: { name: string; connected: boolean }[] };
+    const body = (await info.json()) as {
+      status: string;
+      players: { name: string; connected: boolean; isAI: boolean }[];
+    };
     expect(body.status).toBe("playing");
-    expect(body.players).toHaveLength(2);
+    // 开局后为 2 名真人 + 4 名 AI 假人
+    expect(body.players).toHaveLength(6);
+    expect(body.players.filter((p) => !p.isAI)).toHaveLength(2);
+    expect(body.players.filter((p) => p.isAI)).toHaveLength(4);
     const stored = (await state.storage.get<GameState>("game"))!;
     expect(stored.buildings).toHaveLength(1);
+  });
+
+  it("AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await join(room, "A");
+    await join(room, "B");
+    const [sa] = state.sockets;
+    await send(room, sa, { type: "ready" });
+    await send(room, state.sockets[1], { type: "ready" });
+    await send(room, sa, { type: "start" });
+    // AI 没有 token，任何未知 token 都不能命中 AI 席位
+    const res = await join(room, "闯入者", "not-an-ai-token");
+    expect(res.status).toBe(409);
+    expect(lastState(sa).players.filter((p) => !p.isAI)).toHaveLength(2);
   });
 
   it("大厅长时间无人后自动清理房间（模拟实例重建后触发）", async () => {

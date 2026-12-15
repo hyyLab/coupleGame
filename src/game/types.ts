@@ -35,6 +35,8 @@ export interface PlayerState {
   /** 系统控制的弱 AI 假人，仅用于补足六人对局展示。 */
   isAI?: boolean;
   pickupsThisWave?: number;
+  /** 所在宿舍 id（六宿舍架构；大厅选房后写入，开局锁定）。 */
+  dormId?: string | null;
 }
 
 export interface GhostState {

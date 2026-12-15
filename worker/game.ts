@@ -210,23 +210,26 @@ export function evolve(s: GameState, p: GhostPath): void {
 
 /** 每关生成独立地面奖励；奖励先到先得，高关卡提高每人拾取额度。 */
 function spawnGroundLoot(s: GameState): void {
-  const occupied = new Set<string>();
-  const drops: GameState["groundLoot"] = [];
-  for (let i = 0; i < 8; i++) {
-    let x = 1, y = 1, key = "";
-    for (let attempt = 0; attempt < 30; attempt++) {
-      x = 1 + Math.floor(nextRand(s) * 10);
-      y = 1 + Math.floor(nextRand(s) * 5);
-      key = `${x},${y}`;
-      if (!occupied.has(key) && !BUILD_SLOTS.some((slot) => slot.x === x && slot.y === y)) break;
+  // 只从可用地板格中抽取：排除建筑位与床铺，避免奖励落在不可达/不可交互的格子上。
+  const candidates: { x: number; y: number }[] = [];
+  for (let x = 1; x <= 10; x++) {
+    for (let y = 1; y <= 5; y++) {
+      if (BUILD_SLOTS.some((slot) => slot.x === x && slot.y === y)) continue;
+      if (BED_CELLS.some((bed) => bed.x === x && bed.y === y)) continue;
+      candidates.push({ x, y });
     }
-    occupied.add(key);
+  }
+  const drops: GameState["groundLoot"] = [];
+  const count = Math.min(8, candidates.length);
+  for (let i = 0; i < count; i++) {
+    const cell = candidates.splice(Math.floor(nextRand(s) * candidates.length), 1)[0];
     const roll = nextRand(s);
     drops.push({
       id: `loot-${s.wave}-${i}-${Math.floor(nextRand(s) * 1679616).toString(36)}`,
       kind: roll < 0.62 ? "coins" : roll < 0.88 ? "tech" : "repair",
       amount: roll < 0.62 ? 35 + s.wave * 5 : roll < 0.88 ? 1 + Math.floor(s.wave / 4) : 60 + s.wave * 8,
-      x, y,
+      x: cell.x,
+      y: cell.y,
     });
   }
   s.groundLoot = drops;
@@ -287,8 +290,11 @@ function onGhostDown(s: GameState): void {
   s.ghost.boost = 0;
   s.ghost.chill = 0;
   s.interLeft = 3;
+  // 击退奖励：每清一关发放 1 点团队能量与 1 枚深渊碎片，供下一关兑换盲盒。
+  s.teamEnergy += 1;
+  s.abyssShards += 1;
   pushLog(s, `击退猛鬼！第 ${s.wave} 关开始前，局内资源与建筑已重置`);
-  pushLog(s, `第 ${s.wave} 关将在 3 秒后来袭`);
+  pushLog(s, `获得击退奖励：团队能量 +1、深渊碎片 +1；第 ${s.wave} 关将在 3 秒后来袭`);
 }
 
 function castSkill(s: GameState): void {
@@ -599,6 +605,7 @@ export function applyAction(s: GameState, id: string, a: ClientAction): void {
   }
 
   if (s.status !== "playing" && a.type !== "open-box") throw new Error("当前不在游戏中");
+  if (a.type !== "open-box" && !p.alive) throw new Error("你已阵亡，只能观战");
 
   switch (a.type) {
     case "pickup-loot": {

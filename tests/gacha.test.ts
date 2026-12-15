@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createGame, drawLoot, setSeed, tick } from "../worker/game";
+import { applyAction, createGame, drawLoot, nextRand, setSeed, tick } from "../worker/game";
 import { boxInfo, dupeCoins, LOOT_POOL } from "../src/game/catalog";
 import type { BoxKind, GameState, Rarity } from "../src/game/types";
 
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
+
+/** 史诗保底时仍有 10% 概率直出传说；固定一个 nextRand>=0.1 的种子确保走史诗分支。 */
+function forceEpicPity(s: GameState): void {
+  for (let seed = 1; seed < 500; seed++) {
+    const probe = { rngState: seed } as GameState;
+    if (nextRand(probe) >= 0.1) {
+      setSeed(s, seed);
+      s.pity.epic = 9;
+      return;
+    }
+  }
+  throw new Error("未找到可用种子");
+}
 
 function playing(seed = 20261215): GameState {
   const s = createGame("ROOM1");
@@ -79,14 +92,14 @@ describe("重复物品处理与图鉴", () => {
   it("首次获得进背包，重复获得转化为金币", () => {
     const s = playing();
     // 强制史诗池：普通盒的史诗池只有电磁脉冲
-    s.pity.epic = 9;
+    forceEpicPity(s);
     applyAction(s, "a", { type: "open-box", box: "normal" });
     expect(s.inventory).toHaveLength(1);
     expect(s.inventory[0].baseId).toBe("pulse");
     expect(s.collection["pulse"]).toBe(1);
     const coinsAfterFirst = s.coins;
 
-    s.pity.epic = 9;
+    forceEpicPity(s);
     applyAction(s, "a", { type: "open-box", box: "normal" });
     expect(s.inventory).toHaveLength(1); // 不重复入包
     expect(s.collection["pulse"]).toBe(2);

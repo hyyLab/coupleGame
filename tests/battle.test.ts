@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { applyAction, createGame, bfs, setSeed, spawnWave, tick } from "../worker/game";
 import {
+  BED_CELLS,
   BUILD_SLOTS,
   MAX_BUILDING_LEVEL,
-  WIN_WAVE,
   buildingInfo,
   buildingUpgradeCost,
   LOOT_POOL,
@@ -143,12 +143,12 @@ describe("猛鬼行为", () => {
     applyAction(s, "a", { type: "build", kind: "turret", x: 4, y: 3 });
     s.ghost.hp = 10;
     const wave = s.wave;
-    const coins = s.coins;
     tick(s);
     expect(s.ghost.hp).toBe(0);
     expect(s.wave).toBe(wave + 1);
     expect(s.interLeft).toBe(3);
-    expect(s.coins).toBeGreaterThan(coins);
+    // 每关重置局内资源，再发放击退奖励（团队能量 +1、深渊碎片 +1）。
+    expect(s.coins).toBe(300);
     expect(s.teamEnergy).toBe(1);
     expect(s.abyssShards).toBe(1);
   });
@@ -262,16 +262,16 @@ describe("道具使用", () => {
 });
 
 describe("波次与胜负", () => {
-  it("守住十波后判胜", () => {
+  it("无尽模式：第 10 波后仍继续进入下一关，不再判定胜利", () => {
     const s = playing();
     applyAction(s, "a", { type: "build", kind: "turret", x: 4, y: 3 });
-    let guard = 0;
-    while (s.status === "playing" && guard++ < 90) {
-      if (s.ghost.hp > 0 && s.interLeft === 0) s.ghost.hp = 1; // 测试加速：残血即秒
-      tick(s);
-    }
-    expect(s.status).toBe("won");
-    expect(s.wave).toBe(WIN_WAVE + 1);
+    s.wave = 10;
+    spawnWave(s);
+    s.ghost.hp = 1;
+    tick(s);
+    expect(s.wave).toBe(11);
+    expect(s.status).toBe("playing");
+    expect(s.interLeft).toBe(3);
   });
 
   it("波次递增：猛鬼生命随波次成长", () => {
@@ -290,5 +290,58 @@ describe("波次与胜负", () => {
       { id: "b", name: "B", ready: true, alive: true },
     ];
     expect(() => applyAction(s, "a", { type: "build", kind: "wall" })).toThrow("当前不在游戏中");
+  });
+});
+
+describe("地面奖励（第一阶段校验）", () => {
+  it("地面奖励不会落在床铺或建筑位上", () => {
+    const s = playing(7);
+    expect(s.groundLoot.length).toBeGreaterThan(0);
+    const seen = new Set<string>();
+    for (const loot of s.groundLoot) {
+      expect(BED_CELLS.some((b) => b.x === loot.x && b.y === loot.y)).toBe(false);
+      expect(BUILD_SLOTS.some((sl) => sl.x === loot.x && sl.y === loot.y)).toBe(false);
+      const key = `${loot.x},${loot.y}`;
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+    }
+  });
+
+  it("地面奖励先到先得，重复领取被拒绝", () => {
+    const s = playing(7);
+    const loot = s.groundLoot[0];
+    const before = { coins: s.coins, tech: s.tech, door: s.doorHp };
+    applyAction(s, "a", { type: "pickup-loot", lootId: loot.id });
+    expect(s.groundLoot.find((l) => l.id === loot.id)?.claimedBy).toBe("a");
+    if (loot.kind === "coins") expect(s.coins).toBe(before.coins + loot.amount);
+    else if (loot.kind === "tech") expect(s.tech).toBe(before.tech + loot.amount);
+    else expect(s.doorHp).toBe(Math.min(s.doorMaxHp, before.door + loot.amount));
+    expect(() => applyAction(s, "b", { type: "pickup-loot", lootId: loot.id })).toThrow("奖励已被其他玩家拾取");
+  });
+
+  it("拾取额度随关卡提高，超出额度被拒绝", () => {
+    const s = playing(7);
+    const first = s.groundLoot[0];
+    applyAction(s, "a", { type: "pickup-loot", lootId: first.id });
+    const second = s.groundLoot[1];
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: second.id })).toThrow("本关拾取额度已用完");
+    expect(s.groundLoot.find((l) => l.id === second.id)?.claimedBy).toBeUndefined();
+
+    // 第 4 关起每人每关额度提高到 2 件
+    s.wave = 4;
+    spawnWave(s);
+    applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[0].id });
+    applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[1].id });
+    expect(s.groundLoot.filter((l) => l.claimedBy === "a")).toHaveLength(2);
+  });
+
+  it("阵亡玩家不能继续建造、升级、领取奖励或使用道具", () => {
+    const s = playing(7);
+    s.players[0].alive = false;
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: 5, y: 1 })).toThrow("你已阵亡");
+    expect(() => applyAction(s, "a", { type: "upgrade-bed" })).toThrow("你已阵亡");
+    expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: s.groundLoot[0].id })).toThrow("你已阵亡");
+    s.inventory.push(item("repair-kit"));
+    expect(() => applyAction(s, "a", { type: "use-item", itemId: s.inventory[0].id })).toThrow("你已阵亡");
   });
 });
