@@ -25,7 +25,10 @@ const LOOT_GLYPH: Record<GroundLoot["kind"], string> = {
 
 interface GhostVisual {
   container: Phaser.GameObjects.Container;
-  sprite: Phaser.GameObjects.Image;
+  /** 位图精灵（ghost-atlas 加载成功时） */
+  sprite?: Phaser.GameObjects.Image;
+  /** 矢量回退形态（位图加载失败时使用，保证不出现丢失贴图方块） */
+  vector?: Phaser.GameObjects.Container;
   fromX: number;
   fromY: number;
   toX: number;
@@ -41,6 +44,26 @@ interface PulseItem {
   obj: Phaser.GameObjects.Container;
   phase: number;
   speed: number;
+}
+
+interface OrbitItem {
+  obj: Phaser.GameObjects.Container;
+  /** 旋转一周所需毫秒 */
+  speed: number;
+  phase: number;
+}
+
+interface FxEffect {
+  obj: Phaser.GameObjects.Container;
+  ring: Phaser.GameObjects.Arc;
+  core: Phaser.GameObjects.Arc;
+  sparks: Phaser.GameObjects.Arc[];
+  angles: number[];
+  start: number;
+  duration: number;
+  fromR: number;
+  toR: number;
+  sparkDist: number;
 }
 
 interface PlayerVisual {
@@ -65,6 +88,14 @@ export class GameScene extends Phaser.Scene {
   private flashGhosts = new Set<string>();
   private playerVisuals = new Map<string, PlayerVisual>();
   private pulseItems: PulseItem[] = [];
+  private orbitItems: OrbitItem[] = [];
+  /** 特效层独立于每帧重建的地图层，避免特效被快照重绘清除 */
+  private fxLayer?: Phaser.GameObjects.Container;
+  private fx: FxEffect[] = [];
+  /** 上一份快照的建筑 / 地面奖励 / 猛鬼，用于生成被毁、被拾取、被击退的矢量反馈特效 */
+  private prevBuildings = new Map<string, { x: number; y: number }>();
+  private prevLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
+  private prevGhosts = new Map<string, { x: number; y: number; hp: number; color: number }>();
   /** React 注入：点击地图格回调（全局格坐标） */
   public cellClick?: (x: number, y: number) => void;
   /** React 注入：当前玩家 id（高亮自己） */
@@ -85,6 +116,7 @@ export class GameScene extends Phaser.Scene {
 
   create(): void {
     this.layer = this.add.container(0, 0);
+    this.fxLayer = this.add.container(0, 0);
     // 画布后备分辨率为 逻辑尺寸×渲染倍率；相机 zoom=渲染倍率 并居中，世界坐标仍是 768×608
     this.scale.setGameSize(WIDTH * this.renderScale, HEIGHT * this.renderScale);
     this.cameras.main.setZoom(this.renderScale);
@@ -116,6 +148,7 @@ export class GameScene extends Phaser.Scene {
       if (prev !== undefined && g.hp > 0 && prev - g.hp > 0) this.flashGhosts.add(g.id);
     }
     this.ghostPrevHp = new Map(s.ghosts.map((g) => [g.id, g.hp]));
+    this.emitStateFx(s);
     this.snapshot = s;
     this.viewDormId = viewDormId;
     this.selectedSlot = selectedSlot ?? null;
@@ -138,20 +171,46 @@ export class GameScene extends Phaser.Scene {
 
       const moving = visual.moving;
       const pulse = Math.sin(time / 260 + visual.phase) * 0.045;
-      visual.sprite.setScale(1 + pulse, 1 - pulse);
-      visual.sprite.setAngle(Math.sin(time / (moving ? 78 : 420) + visual.phase) * (moving ? 4 : 1.5));
-      if (time < visual.flashUntil) {
-        if (typeof visual.sprite.setTint === "function") {
+      const art = visual.sprite ?? visual.vector;
+      if (art) {
+        art.setScale(1 + pulse, 1 - pulse);
+        art.setAngle(Math.sin(time / (moving ? 78 : 420) + visual.phase) * (moving ? 4 : 1.5));
+      }
+      if (visual.sprite) {
+        if (time < visual.flashUntil) {
           visual.sprite.setTint(Math.floor(time / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
+        } else {
+          visual.sprite.clearTint();
         }
-      } else if (typeof visual.sprite.clearTint === "function") {
-        visual.sprite.clearTint();
       }
     }
-    // 高品质地面奖励的呼吸光效
+    // 高品质地面奖励的呼吸光效与环绕光点
     for (const item of this.pulseItems) {
       const k = 1 + Math.sin(time / item.speed + item.phase) * 0.14;
       item.obj.setScale(k);
+    }
+    for (const orbit of this.orbitItems) {
+      orbit.obj.setAngle((time / orbit.speed) * 360 + orbit.phase * 40);
+    }
+    // 轻量矢量反馈特效：扩散光环 + 飞散火花（建筑被毁 / 奖励被拾取 / 猛鬼被击退或出现）
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const e = this.fx[i];
+      const t = Math.min(1, Math.max(0, (time - e.start) / e.duration));
+      const ease = 1 - Math.pow(1 - t, 3);
+      e.ring.setRadius(e.fromR + (e.toR - e.fromR) * ease);
+      e.ring.setAlpha((1 - t) * 0.95);
+      e.core.setAlpha((1 - t) * 0.6);
+      e.core.setScale(1 - t * 0.6);
+      for (let k = 0; k < e.sparks.length; k++) {
+        const a = e.angles[k];
+        const d = e.sparkDist * ease;
+        e.sparks[k].setPosition(Math.cos(a) * d, Math.sin(a) * d);
+        e.sparks[k].setAlpha((1 - t) * 0.95);
+      }
+      if (t >= 1) {
+        e.obj.destroy(true);
+        this.fx.splice(i, 1);
+      }
     }
     // 玩家角色：在相邻快照之间插值，移动时轻微弹跳，上床后静止
     for (const visual of this.playerVisuals.values()) {
@@ -189,6 +248,7 @@ export class GameScene extends Phaser.Scene {
     this.ghostVisuals.clear();
     this.playerVisuals.clear();
     this.pulseItems = [];
+    this.orbitItems = [];
 
     const g = this.add.graphics();
     // 先把地图底层加入容器，后续的宿舍名/奖励/猛鬼等元素才能叠加在地图之上
@@ -477,6 +537,27 @@ export class GameScene extends Phaser.Scene {
         phase: (loot.x * 0.7 + loot.y * 1.3) % Math.PI,
         speed: loot.quality === "legendary" ? 260 : 360,
       });
+      // 史诗/传说品质：额外环绕光点（纯矢量，无贴图依赖）
+      const orbit = this.add.container(0, 0);
+      const dots = loot.quality === "legendary" ? 3 : 2;
+      for (let i = 0; i < dots; i++) {
+        const a = (Math.PI * 2 * i) / dots;
+        orbit.add(
+          this.add.circle(
+            Math.cos(a) * 15,
+            Math.sin(a) * 15,
+            loot.quality === "legendary" ? 1.8 : 1.4,
+            loot.quality === "legendary" ? 0xffe9a8 : 0xd9b8ff,
+            0.95,
+          ),
+        );
+      }
+      container.add(orbit);
+      this.orbitItems.push({
+        obj: orbit,
+        speed: loot.quality === "legendary" ? 900 : 1300,
+        phase: (loot.x + loot.y) * 0.4,
+      });
     }
   }
 
@@ -623,6 +704,103 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  /** 位图图集不可用时的矢量猛鬼回退形态（与图集同样的 28×28 视觉尺寸） */
+  private buildGhostVector(color: number): Phaser.GameObjects.Container {
+    const c = this.add.container(0, 0);
+    c.add(this.add.ellipse(0, -1, 22, 22, color, 0.96));
+    c.add(this.add.circle(-6, 10, 5, color, 0.96));
+    c.add(this.add.circle(0, 12, 5.5, color, 0.96));
+    c.add(this.add.circle(6, 10, 5, color, 0.96));
+    c.add(this.add.circle(-4.2, -2.5, 2.6, 0x0b1626, 0.95));
+    c.add(this.add.circle(4.2, -2.5, 2.6, 0x0b1626, 0.95));
+    c.add(this.add.circle(-3.4, -3.3, 0.9, 0xffffff, 0.9));
+    c.add(this.add.circle(5.0, -3.3, 0.9, 0xffffff, 0.9));
+    return c;
+  }
+
+  /** 对比相邻快照，为建筑被毁 / 奖励被拾取 / 猛鬼被击退或出现生成轻量矢量特效 */
+  private emitStateFx(s: MatchState): void {
+    const nextBuildings = new Map<string, { x: number; y: number }>();
+    const nextLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
+    for (const dorm of s.dorms) {
+      for (const b of dorm.buildings) nextBuildings.set(b.id, { x: b.x, y: b.y });
+      for (const l of dorm.groundLoot) {
+        nextLoot.set(l.id, { x: l.x, y: l.y, claimed: Boolean(l.claimedBy), color: lootQualityColor[l.quality] });
+      }
+    }
+    const hasPrev = this.prevBuildings.size + this.prevLoot.size + this.prevGhosts.size > 0;
+    if (s.status === "playing" && hasPrev) {
+      for (const [id, prev] of this.prevBuildings) {
+        if (!nextBuildings.has(id)) {
+          const c = this.cellCenter(prev.x, prev.y);
+          this.spawnFx("destroy", c.px, c.py, 0xff9a5c);
+        }
+      }
+      for (const [id, prev] of this.prevLoot) {
+        const cur = nextLoot.get(id);
+        if (!prev.claimed && (!cur || cur.claimed)) {
+          const c = this.cellCenter(prev.x, prev.y);
+          this.spawnFx("pickup", c.px, c.py, prev.color);
+        }
+      }
+      const nextGhostIds = new Set(s.ghosts.map((g) => g.id));
+      for (const [id, prev] of this.prevGhosts) {
+        if (!nextGhostIds.has(id) && prev.hp > 0) {
+          const c = this.cellCenter(prev.x, prev.y);
+          this.spawnFx("defeat", c.px, c.py, prev.color);
+        }
+      }
+      for (const g of s.ghosts) {
+        if (!this.prevGhosts.has(g.id) && g.hp > 0) {
+          const c = this.cellCenter(g.x, g.y);
+          this.spawnFx("pickup", c.px, c.py, pathColor[g.path]);
+        }
+      }
+    }
+    this.prevBuildings = nextBuildings;
+    this.prevLoot = nextLoot;
+    this.prevGhosts = new Map(s.ghosts.map((g) => [g.id, { x: g.x, y: g.y, hp: g.hp, color: pathColor[g.path] }]));
+  }
+
+  /** 生成一次性矢量特效：扩散光环 + 中心亮点 + 飞散火花，结束后自动销毁 */
+  private spawnFx(kind: "destroy" | "pickup" | "defeat", px: number, py: number, color: number): void {
+    if (!this.fxLayer || this.fx.length >= 24) return;
+    const conf =
+      kind === "destroy"
+        ? { from: 8, to: 36, duration: 520, sparks: 8, sparkDist: 30, core: 5 }
+        : kind === "defeat"
+          ? { from: 6, to: 30, duration: 460, sparks: 8, sparkDist: 26, core: 4.5 }
+          : { from: 4, to: 18, duration: 380, sparks: 5, sparkDist: 16, core: 3 };
+    const obj = this.add.container(px, py);
+    const ring = this.add.circle(0, 0, conf.from, color, 0);
+    ring.setStrokeStyle(kind === "pickup" ? 2 : 2.5, color, 0.95);
+    obj.add(ring);
+    const core = this.add.circle(0, 0, conf.core, color, 0.55);
+    obj.add(core);
+    const sparks: Phaser.GameObjects.Arc[] = [];
+    const angles: number[] = [];
+    for (let i = 0; i < conf.sparks; i++) {
+      const a = (Math.PI * 2 * i) / conf.sparks + (kind === "destroy" ? 0.3 : 0.1);
+      angles.push(a);
+      const dot = this.add.circle(0, 0, kind === "pickup" ? 1.6 : 2.2, i % 2 === 0 ? color : 0xfff2c8, 0.95);
+      obj.add(dot);
+      sparks.push(dot);
+    }
+    this.fxLayer.add(obj);
+    this.fx.push({
+      obj,
+      ring,
+      core,
+      sparks,
+      angles,
+      start: this.time.now,
+      duration: conf.duration,
+      fromR: conf.from,
+      toR: conf.to,
+      sparkDist: conf.sparkDist,
+    });
+  }
+
   private paintGhost(
     ghost: MatchState["ghosts"][number],
     previousPosition?: { x: number; y: number },
@@ -636,6 +814,8 @@ export class GameScene extends Phaser.Scene {
     const moving = Boolean(previousPosition) && distance > 1.5;
 
     const body = this.add.container(start.x, start.y);
+    // 地面阴影（矢量椭圆，增加纵深；随本体一起浮动）
+    body.add(this.add.ellipse(0, 11, 24, 8, 0x000000, 0.3));
     // 目标宿舍指示环
     const ring = this.add.circle(0, 0, 13, color, 0.16);
     body.add(ring);
@@ -649,8 +829,16 @@ export class GameScene extends Phaser.Scene {
       body.add(ice);
       body.sendToBack(ice);
     }
-    const sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(28, 28);
-    body.add(sprite);
+    // 优先使用 WebP 精灵图集；若图片加载失败（纹理不存在）则回退为矢量猛鬼，保证地图不缺元素
+    let sprite: Phaser.GameObjects.Image | undefined;
+    let vector: Phaser.GameObjects.Container | undefined;
+    if (this.textures.exists("ghost-atlas")) {
+      sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(28, 28);
+      body.add(sprite);
+    } else {
+      vector = this.buildGhostVector(color);
+      body.add(vector);
+    }
 
     const hp = this.add.graphics();
     const ratio = Math.max(0, ghost.hp / ghost.maxHp);
@@ -664,6 +852,7 @@ export class GameScene extends Phaser.Scene {
     this.ghostVisuals.set(ghost.id, {
       container: body,
       sprite,
+      vector,
       fromX: start.x,
       fromY: start.y,
       toX: target.px,
