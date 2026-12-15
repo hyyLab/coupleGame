@@ -93,7 +93,7 @@ export class GameScene extends Phaser.Scene {
     for (const [route, color] of variants) {
       const key = `ghost-${route}`;
       if (this.textures.exists(key)) continue;
-      const art = this.make.graphics({ x: 0, y: 0, add: false });
+      const art = this.make.graphics({ x: 0, y: 0 });
       // 暗色描边 + 像素化身体轮廓
       art.fillStyle(0x101827);
       art.fillRect(5, 2, 22, 25);
@@ -393,7 +393,7 @@ export class GameScene extends Phaser.Scene {
     const color = pathColor[ghost.path];
     const target = this.cellCenter(ghost.x, ghost.y);
     this.ghostTarget = { x: target.px, y: target.py };
-    const start = previousPosition ?? target;
+    const start = previousPosition ?? { x: target.px, y: target.py };
     if (previousPosition && Math.hypot(target.px - start.x, target.py - start.y) > 1.5) {
       this.ghostMotion = {
         from: { x: start.x, y: start.y },
