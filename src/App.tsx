@@ -155,7 +155,7 @@ export default function App() {
             />
           </label>
           <button disabled={busy} onClick={() => connect(true)}>
-            创建双人房间
+            创建双人房间（AI 队友补位）
           </button>
           <button className="secondary" disabled={busy} onClick={() => connect(false)}>
             加入房间
@@ -183,7 +183,10 @@ export default function App() {
   const pityLegendaryLeft = Math.max(0, 30 - s.pity.legendary);
   const readyCount = s.players.filter((p) => p.ready).length;
   const connectedCount = s.players.filter((p) => p.connected).length;
-  const bothReady = s.players.length === 2 && readyCount === 2;
+  const humanPlayers = s.players.filter((p) => !p.isAI);
+  const bothReady = humanPlayers.length === 2 && humanPlayers.every((p) => p.ready);
+  const pickupLimit = 1 + Math.floor((s.wave - 1) / 3);
+  const myPlayer = humanPlayers[0];
 
   const build = (kind: BuildingKind) => {
     act({ type: "build", kind, x: selectedSlot?.x, y: selectedSlot?.y });
@@ -210,7 +213,7 @@ export default function App() {
         <div className="game-title">
           <div>
             <h2>共同宿舍 {s.roomId && `#${s.roomId}`}</h2>
-            <span>两位玩家共用床铺 · 建筑位 {s.buildings.length}/{MAX_BUILDINGS}</span>
+            <span>双人共享资源 · AI 队友 {s.players.filter((p) => p.isAI).length}/4 · 建筑位 {s.buildings.length}/{MAX_BUILDINGS}</span>
           </div>
           <span className={`tag ${s.status}`}>
             {s.status === "playing" ? "守夜中" : s.status === "won" ? "胜利" : s.status === "lost" ? "失败" : "等待开局"}
@@ -232,11 +235,35 @@ export default function App() {
         {s.status === "playing" && (
           <p className="map-hint">操作提示：点空心圆选择空位并建造；点已有建筑查看等级与耐久，可升级或拆除。猛鬼会从上方入口实时向床铺移动。</p>
         )}
+
+        {s.status === "playing" && (
+          <section className="ground-loot panel">
+            <div className="game-title">
+              <h3>本关地面奖励</h3>
+              <small>每人本关最多拾取 {pickupLimit} 件；每 3 关增加 1 件，先点先得。</small>
+            </div>
+            <div className="actions">
+              {s.groundLoot.length === 0 && <small>本关奖励已被拾取完毕。</small>}
+              {s.groundLoot.map((loot) => (
+                <button
+                  key={loot.id}
+                  className="secondary"
+                  disabled={Boolean(loot.claimedBy) || (myPlayer?.pickupsThisWave ?? 0) >= pickupLimit}
+                  title={loot.claimedBy ? `已被 ${s.players.find((p) => p.id === loot.claimedBy)?.name ?? "其他玩家"} 拾取` : `坐标 (${loot.x},${loot.y})`}
+                  onClick={() => act({ type: "pickup-loot", lootId: loot.id })}
+                >
+                  {loot.claimedBy ? "已领取" : loot.kind === "coins" ? `金币 +${loot.amount}` : loot.kind === "tech" ? `科技 +${loot.amount}` : `维修 +${loot.amount}`} · ({loot.x},{loot.y})
+                </button>
+              ))}
+            </div>
+            <small>已拾取 {myPlayer?.pickupsThisWave ?? 0}/{pickupLimit} 件</small>
+          </section>
+        )}
         <div className="players">
           {s.players.length > 0
             ? s.players.map((p) => (
                 <span key={p.id} className={p.connected ? "p-on" : "p-off"}>
-                  ● {p.name} · {p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"}
+                  ● {p.name} · {p.isAI ? "AI 队友" : p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"}
                 </span>
               ))
             : "等待玩家加入…"}

@@ -59,8 +59,9 @@ export class GameRoom {
     // 重连：按 token 找回原有席位（断线宽限期内身份保留）
     let player = token ? this.game.players.find((p) => p.token === token) : undefined;
     if (!player) {
-      if (this.game.players.length >= 2) {
-        return new Response("房间已满：已有两位玩家", { status: 409 });
+      const humanCount = this.game.players.filter((p) => !p.isAI).length;
+      if (humanCount >= 2) {
+        return new Response("房间已满：已有两位真人玩家", { status: 409 });
       }
       player = {
         id: crypto.randomUUID(),
