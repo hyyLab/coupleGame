@@ -67,6 +67,9 @@ export class GameScene extends Phaser.Scene {
       ghost.y = this.ghostTarget.y + Math.sin(time / 160) * 2.5;
     }
     const moving = this.ghostMotion !== undefined;
+    // list[0] 通常是猛鬼贴图（Image，支持 tint）；怒气 >70% 时光环 Arc 会被 sendToBack
+    // 到 list[0]，而 Shape 没有 setTint/clearTint，直接调用会在游戏循环里抛错，
+    // 导致 rAF 中断、画布永久停摆（无 WebGL 回退的设备必现）。
     const sprite = ghost.list[0] as Phaser.GameObjects.Image | undefined;
     if (sprite) {
       const pulse = Math.sin(time / 260) * 0.045;
@@ -74,8 +77,10 @@ export class GameScene extends Phaser.Scene {
       sprite.setAngle(Math.sin(time / (moving ? 78 : 420)) * (moving ? 4 : 1.5));
       if (this.ghostFlash > 0) {
         this.flashTimer += delta;
-        sprite.setTint(Math.floor(this.flashTimer / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
-      } else {
+        if (typeof sprite.setTint === "function") {
+          sprite.setTint(Math.floor(this.flashTimer / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
+        }
+      } else if (typeof sprite.clearTint === "function") {
         sprite.clearTint();
       }
     }
