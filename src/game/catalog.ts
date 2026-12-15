@@ -26,7 +26,8 @@ export const BUILD_SLOTS: { x: number; y: number }[] = [
   { x: 9, y: 2 },
 ];
 export const MAX_BUILDINGS = 6;
-export const WIN_WAVE = 10;
+/** 无尽模式不设固定通关波数；该常量仅供旧 UI/调用方兼容。 */
+export const WIN_WAVE = Number.POSITIVE_INFINITY;
 export const TURRET_RANGE = 3.5;
 export const FROST_RANGE = 2.5;
 

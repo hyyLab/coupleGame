@@ -202,7 +202,7 @@ export default function App() {
         <div><small>深渊碎片</small><b>☠ {s.abyssShards}</b></div>
         <div><small>房门</small><b>{Math.ceil(s.doorHp)}/{s.doorMaxHp}</b></div>
         <div><small>床铺</small><b>{Math.ceil(s.bedHp)}/{s.bedMaxHp}</b></div>
-        <div><small>波次</small><b>第 {s.wave}/{WIN_WAVE} 波</b></div>
+        <div><small>波次</small><b>第 {s.wave} 关 · 无尽模式</b></div>
         <div><small>保底进度</small><b>史诗 {pityEpicLeft} · 传说 {pityLegendaryLeft}</b></div>
       </section>
 
@@ -225,7 +225,7 @@ export default function App() {
               <li>开始后点击地图上的空心圆选择建筑位，再点击下方建筑按钮建造。</li>
               <li>优先建造炮塔输出；金币发生器负责持续赚钱，寒冰装置减速，维修站修门，屏障可以改变鬼的路线。</li>
             </ol>
-            <small>目标：守住 10 波。房门或床铺耐久归零就会失败。所有资源和建筑效果由两人共享。</small>
+            <small>目标：尽可能挑战更高关卡；每关结束后局内资源与建筑重置，房门或床铺耐久归零即结束。所有资源和建筑效果由两人共享。</small>
           </div>
         )}
         <div className="canvas" ref={mountRef} />
@@ -263,7 +263,7 @@ export default function App() {
         )}
         {(s.status === "won" || s.status === "lost") && (
           <div className="result-banner">
-            <h2>{s.status === "won" ? "🌙 守住十波，双人胜利！" : "💀 守夜失败"}</h2>
+            <h2>{s.status === "won" ? "🌙 挑战完成" : `💀 守夜失败 · 到达第 ${s.wave} 关`}</h2>
             <button onClick={() => act({ type: "restart" })}>再来一局（保留图鉴与保底）</button>
           </div>
         )}

@@ -5,7 +5,6 @@ import {
   FROST_RANGE,
   MAX_BUILDINGS,
   TURRET_RANGE,
-  WIN_WAVE,
   boxInfo,
   buildingInfo,
   buildingBaseHp,
@@ -239,21 +238,29 @@ export function spawnWave(s: GameState): void {
 
 function onGhostDown(s: GameState): void {
   s.wave++;
-  s.coins += 60 + 20 * s.wave;
-  s.tech += 1;
-  s.teamEnergy += 1;
-  s.abyssShards += 1;
-  s.doorHp = Math.min(s.doorMaxHp, s.doorHp + Math.round(s.doorMaxHp * 0.08));
-  s.bedHp = Math.min(s.bedMaxHp, s.bedHp + Math.round(s.bedMaxHp * 0.25));
+  // 每一关独立开局：所有局内资源、建筑、床门等级与背包全部归零重置。
+  // 永久图鉴、保底统计、对局随机数流与玩家身份不跨关清除。
+  s.coins = 300;
+  s.tech = 0;
+  s.teamEnergy = 0;
+  s.abyssShards = 0;
+  s.buildings = [];
+  s.bedLevel = 1;
+  s.doorMaxHp = 1000;
+  s.doorHp = s.doorMaxHp;
+  s.bedMaxHp = 400;
+  s.bedHp = s.bedMaxHp;
+  s.inventory = [];
+  s.lastDrops = [];
   s.ghost.hp = 0;
-  pushLog(s, "击退猛鬼！波次奖励入账");
-  if (s.wave > WIN_WAVE) {
-    s.status = "won";
-    pushLog(s, "守住十波，双人胜利！");
-  } else {
-    s.interLeft = 3;
-    pushLog(s, `第 ${s.wave} 波将在 3 秒后来袭`);
-  }
+  s.ghost.maxHp = 0;
+  s.ghost.rage = 0;
+  s.ghost.stun = 0;
+  s.ghost.boost = 0;
+  s.ghost.chill = 0;
+  s.interLeft = 3;
+  pushLog(s, `击退猛鬼！第 ${s.wave} 关开始前，局内资源与建筑已重置`);
+  pushLog(s, `第 ${s.wave} 关将在 3 秒后来袭`);
 }
 
 function castSkill(s: GameState): void {
