@@ -146,9 +146,22 @@ export class GameScene extends Phaser.Scene {
     const s = this.snapshot;
     const viewLayout = this.viewDormId ? DORM_LAYOUTS.find((d) => d.id === this.viewDormId) : undefined;
 
-    // 背景与走廊地板
-    g.fillStyle(0x0c1421);
+    // 背景底板：深色石材质感与细网格，全部使用矢量绘制，缩放时不依赖低清位图。
+    g.fillStyle(0x0a1320);
     g.fillRect(0, 0, WIDTH, HEIGHT);
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 0; x < GRID_COLS; x++) {
+        if (x >= 9 && x <= 14) continue;
+        const px = x * CELL;
+        const py = y * CELL;
+        g.fillStyle((x + y) % 2 === 0 ? 0x111f31 : 0x142338);
+        g.fillRect(px, py, CELL, CELL);
+        g.lineStyle(1, 0x263a52, 0.42);
+        g.strokeRect(px + 1, py + 1, CELL - 2, CELL - 2);
+        g.fillStyle(0x45617e, 0.12);
+        g.fillCircle(px + 5, py + 5, 1.1);
+      }
+    }
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 9; x <= 14; x++) {
         g.fillStyle((x + y) % 2 === 0 ? 0x1b2b42 : 0x18263b);
@@ -162,6 +175,15 @@ export class GameScene extends Phaser.Scene {
     for (let x = 9; x <= 14; x++) {
       g.fillTriangle(x * CELL + 8, 6, x * CELL + CELL - 8, 6, x * CELL + CELL / 2, CELL - 7);
     }
+    // 走廊地砖与边缘灯带
+    for (let y = 1; y < GRID_ROWS; y++) {
+      for (let x = 9; x <= 14; x++) {
+        g.lineStyle(1, 0x314761, 0.42);
+        g.strokeRect(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4);
+      }
+    }
+    g.fillStyle(0x6b3547, 0.28);
+    g.fillRect(9 * CELL, CELL - 3, 6 * CELL, 3);
     // 走廊中轴装饰线
     g.lineStyle(1, 0x2c4360, 0.9);
     g.lineBetween(12 * CELL, CELL, 12 * CELL, HEIGHT);
