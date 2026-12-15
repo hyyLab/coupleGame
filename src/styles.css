@@ -596,3 +596,237 @@ button.upgrade-building:disabled {
   .move-bar .move-hint { flex: 0 0 auto; }
   .move-bar .bed-btn { flex: 0 0 auto; white-space: normal; min-height: 42px; padding: 10px 12px; font-size: 13px; }
 }
+
+
+/* ------------------------------------------------------------------
+   视觉精修：塔防控制台、资源 HUD 与建筑操作
+   ------------------------------------------------------------------ */
+:root {
+  color-scheme: dark;
+  --ui-line: rgba(126, 166, 210, .22);
+  --ui-panel: rgba(18, 32, 50, .94);
+  --ui-muted: #9aafc7;
+  --ui-gold: #ffd77d;
+}
+body {
+  background:
+    radial-gradient(ellipse at 50% -18%, rgba(66, 105, 151, .34), transparent 52%),
+    radial-gradient(ellipse at 0% 45%, rgba(24, 75, 91, .13), transparent 42%),
+    #080f1b;
+}
+.shell { max-width: 1240px; padding-top: 24px; }
+header { padding: 4px 2px 10px; }
+header h1 { letter-spacing: -.045em; text-shadow: 0 5px 24px rgba(83, 151, 220, .18); }
+header p { line-height: 1.55; }
+.panel {
+  background: linear-gradient(150deg, rgba(26, 43, 64, .97), rgba(15, 27, 43, .98));
+  border-color: var(--ui-line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18), inset 0 1px rgba(255,255,255,.035);
+}
+.panel h2, .game-title h2 { letter-spacing: -.018em; }
+.panel h2 { font-size: 18px; }
+button {
+  border-color: rgba(137, 190, 240, .62);
+  background: linear-gradient(135deg, #4c91c8, #2b5d8e);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .16), inset 0 1px rgba(255,255,255,.13);
+  transition: filter .16s ease, border-color .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+button:not(:disabled):hover {
+  filter: brightness(1.12);
+  border-color: rgba(190, 226, 255, .9);
+  box-shadow: 0 5px 16px rgba(24, 100, 157, .22), inset 0 1px rgba(255,255,255,.16);
+}
+button.secondary {
+  background: linear-gradient(145deg, #263e59, #1a2d44);
+  border-color: rgba(116, 151, 190, .42);
+}
+button.danger {
+  background: linear-gradient(145deg, #a94d59, #702f42);
+  border-color: rgba(238, 130, 143, .6);
+}
+button.upgrade-building {
+  background: linear-gradient(145deg, #a77d35, #71501f);
+  border-color: #e0b75d;
+}
+.hud {
+  gap: 9px;
+  margin-top: 14px;
+}
+.hud > div {
+  position: relative;
+  overflow: hidden;
+  min-height: 72px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: linear-gradient(145deg, rgba(31, 53, 77, .98), rgba(17, 32, 51, .98));
+  border-color: rgba(116, 155, 198, .28);
+  box-shadow: inset 0 1px rgba(255,255,255,.045), 0 6px 16px rgba(0,0,0,.12);
+}
+.hud > div::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, rgba(112, 190, 239, .62), transparent);
+  opacity: .7;
+}
+.hud small {
+  color: #9bb4ce;
+  font-size: 10px;
+  letter-spacing: .075em;
+  text-transform: uppercase;
+}
+.hud b {
+  color: #f0f6ff;
+  font-size: clamp(14px, 1.4vw, 17px);
+  font-variant-numeric: tabular-nums;
+}
+.game-panel {
+  border-color: rgba(107, 155, 204, .42);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(66, 116, 166, .19), transparent 60%),
+    linear-gradient(155deg, #1b2d44, #101c2d 72%);
+}
+.game-title {
+  align-items: center;
+}
+.game-title > div:first-child > span,
+.game-title > div:first-child > small {
+  color: #9fb5ce;
+  line-height: 1.55;
+}
+.canvas {
+  border-color: rgba(117, 177, 226, .55);
+  border-radius: 13px;
+  box-shadow: 0 16px 38px rgba(0,0,0,.38), 0 0 0 1px rgba(170, 216, 255, .08), 0 0 28px rgba(54, 126, 187, .09);
+}
+.stage-hint {
+  gap: 10px 18px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: linear-gradient(100deg, rgba(28, 51, 75, .96), rgba(15, 29, 47, .96));
+}
+.stage-hint span:first-child,
+.stage-hint span:nth-child(2) { white-space: nowrap; }
+.columns {
+  align-items: stretch;
+  gap: 14px;
+}
+.columns > .panel {
+  min-width: 0;
+  padding: 18px;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(66, 112, 158, .1), transparent 50%),
+    linear-gradient(150deg, rgba(27, 45, 66, .98), rgba(15, 27, 43, .98));
+}
+.columns > .panel:first-child .actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.columns > .panel:first-child .actions button {
+  min-height: 42px;
+  line-height: 1.35;
+  padding: 9px 10px;
+}
+.columns > .panel:first-child .actions button:nth-child(3) {
+  background: linear-gradient(145deg, #347fae, #1d4f76);
+  border-color: #62b9e8;
+}
+.columns > .panel:first-child .actions button:nth-child(4) {
+  background: linear-gradient(145deg, #287d91, #174d66);
+  border-color: #59c8d7;
+}
+.columns > .panel:first-child .actions button:nth-child(5) {
+  background: linear-gradient(145deg, #32865f, #1b553f);
+  border-color: #69d69b;
+}
+.columns > .panel:first-child .actions button:nth-child(6) {
+  background: linear-gradient(145deg, #9a762f, #61491e);
+  border-color: #d9b75d;
+}
+.columns > .panel:first-child .actions button:nth-child(7) {
+  background: linear-gradient(145deg, #66549d, #3f356e);
+  border-color: #aa98e8;
+}
+.columns > .panel:first-child .actions button.upgrade-building {
+  grid-column: 1 / -1;
+}
+.columns > .panel:first-child .actions button.danger {
+  grid-column: 1 / -1;
+}
+.columns > .panel:nth-child(2) .game-title {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.columns > .panel:nth-child(2) .actions {
+  margin-top: 0;
+}
+.inventory { gap: 9px; }
+.inventory .loot {
+  min-height: 76px;
+  padding: 12px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #13243a, #0d1929);
+}
+.inventory .loot:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.dorm-card {
+  background: linear-gradient(145deg, #172a40, #0e1b2b);
+  border-color: rgba(116, 155, 198, .24);
+  box-shadow: inset 0 1px rgba(255,255,255,.025);
+}
+.dorm-card.mine {
+  background: linear-gradient(145deg, #1b3854, #11263d);
+  border-color: rgba(118, 190, 245, .7);
+  box-shadow: 0 0 0 1px rgba(89, 166, 225, .12), inset 0 1px rgba(255,255,255,.05);
+}
+.dorm-card.active {
+  border-color: #ffd36a;
+  box-shadow: 0 0 0 1px rgba(255, 211, 106, .22), 0 0 18px rgba(255, 211, 106, .08);
+}
+.ghost-row {
+  background: linear-gradient(100deg, rgba(23, 39, 59, .98), rgba(13, 25, 41, .98));
+  border-color: rgba(116, 155, 198, .23);
+}
+.ghost-row em { background: rgba(67, 154, 181, .09); }
+.logs p {
+  background: rgba(9, 19, 32, .72);
+  border: 1px solid rgba(116, 155, 198, .09);
+}
+.move-bar {
+  border-color: rgba(110, 164, 213, .34);
+  background: linear-gradient(100deg, rgba(28, 50, 74, .98), rgba(13, 26, 43, .98));
+  box-shadow: inset 0 1px rgba(255,255,255,.035);
+}
+.move-bar .bed-btn {
+  background: linear-gradient(145deg, #a77b36, #75501e);
+  border-color: #dfb75d;
+  color: #fff1c9;
+}
+.sel-bar {
+  background: linear-gradient(100deg, rgba(62, 49, 24, .9), rgba(36, 31, 22, .95));
+  border-color: rgba(222, 180, 89, .55);
+  box-shadow: inset 0 1px rgba(255,255,255,.04);
+}
+.lobby-panel { background: linear-gradient(145deg, #1a2d43, #101d30); }
+.lobby-guide {
+  background: linear-gradient(145deg, rgba(25, 46, 69, .96), rgba(14, 27, 44, .96));
+  border-color: rgba(116, 155, 198, .3);
+}
+@media (max-width: 760px) {
+  .shell { padding: 12px 10px 26px; }
+  .panel { padding: 14px; }
+  .hud > div { min-height: 66px; padding: 9px 10px; }
+  .columns > .panel { padding: 14px; }
+  .columns > .panel:first-child .actions { grid-template-columns: 1fr 1fr; }
+  .stage-hint { gap: 7px 12px; font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  button:not(:disabled):hover { transform: none; }
+}
