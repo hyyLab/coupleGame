@@ -355,6 +355,7 @@ export default function App() {
                 key={x.id}
                 className="loot"
                 style={{ borderColor: rarityColor[x.rarity] }}
+                disabled={s.status !== "playing"}
                 onClick={() => act({ type: "use-item", itemId: x.id })}
               >
                 <b style={{ color: rarityColor[x.rarity] }}>
@@ -467,8 +468,9 @@ export default function App() {
                 <small>{x.description}</small>
               </div>
               <button
+                disabled={s.status !== "playing"}
                 onClick={() => act({ type: "use-item", itemId: x.id })}
-                title="使用"
+                title={s.status === "playing" ? "使用" : "开始守夜后才能使用道具"}
               >
                 使用
               </button>

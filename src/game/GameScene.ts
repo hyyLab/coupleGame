@@ -12,6 +12,12 @@ export class GameScene extends Phaser.Scene {
   private layer?: Phaser.GameObjects.Container;
   private ghostBody?: Phaser.GameObjects.Container;
   private ghostTarget = { x: 0, y: 0 };
+  private ghostMotion?: {
+    from: { x: number; y: number };
+    to: { x: number; y: number };
+    startTime: number;
+    duration: number;
+  };
   private ghostFlash = 0;
   private flashTimer = 0;
   /** React 注入：点击建筑位回调 */
@@ -48,19 +54,24 @@ export class GameScene extends Phaser.Scene {
     // 服务端每秒广播权威坐标；客户端在两次快照之间逐帧插值，避免一格一跳。
     const ghost = this.ghostBody;
     if (!ghost) return;
-    const distance = Math.hypot(this.ghostTarget.x - ghost.x, this.ghostTarget.y - ghost.y);
-    if (distance < 1.5) {
+    const motion = this.ghostMotion;
+    if (motion) {
+      // 在相邻服务端快照之间按真实时间线性移动；快照仍是唯一权威坐标。
+      const progress = Math.min(1, Math.max(0, (time - motion.startTime) / motion.duration));
+      ghost.x = motion.from.x + (motion.to.x - motion.from.x) * progress;
+      ghost.y = motion.from.y + (motion.to.y - motion.from.y) * progress;
+      if (progress >= 1) this.ghostMotion = undefined;
+    }
+    if (!this.ghostMotion) {
       ghost.x = this.ghostTarget.x;
       ghost.y = this.ghostTarget.y + Math.sin(time / 160) * 2.5;
-    } else {
-      const blend = 1 - Math.exp(-delta / 180);
-      ghost.x += (this.ghostTarget.x - ghost.x) * blend;
-      ghost.y += (this.ghostTarget.y - ghost.y) * blend;
     }
+    const moving = this.ghostMotion !== undefined;
     const sprite = ghost.list[0] as Phaser.GameObjects.Image | undefined;
     if (sprite) {
       const pulse = Math.sin(time / 260) * 0.045;
       sprite.setScale(1 + pulse, 1 - pulse);
+      sprite.setAngle(Math.sin(time / (moving ? 78 : 420)) * (moving ? 4 : 1.5));
       if (this.ghostFlash > 0) {
         this.flashTimer += delta;
         sprite.setTint(Math.floor(this.flashTimer / 80) % 2 === 0 ? 0xff7777 : 0xffffff);
@@ -124,6 +135,7 @@ export class GameScene extends Phaser.Scene {
     this.tweens.killAll();
     this.layer.removeAll(true);
     this.ghostBody = undefined;
+    this.ghostMotion = undefined;
     const g = this.add.graphics();
     const s = this.snapshot;
 
@@ -381,12 +393,18 @@ export class GameScene extends Phaser.Scene {
     const color = pathColor[ghost.path];
     const target = this.cellCenter(ghost.x, ghost.y);
     this.ghostTarget = { x: target.px, y: target.py };
+    const start = previousPosition ?? target;
+    if (previousPosition && Math.hypot(target.px - start.x, target.py - start.y) > 1.5) {
+      this.ghostMotion = {
+        from: { x: start.x, y: start.y },
+        to: { x: target.px, y: target.py },
+        startTime: this.time.now,
+        duration: 960,
+      };
+    }
 
     // 四种进化路线使用不同颜色的像素风贴图。
-    const body = this.add.container(
-      previousPosition?.x ?? target.px,
-      previousPosition?.y ?? target.py,
-    );
+    const body = this.add.container(start.x, start.y);
     const sprite = this.add.image(0, 0, `ghost-${ghost.path}`).setDisplaySize(42, 42);
     body.add(sprite);
     if (ghost.rage > 70) {
