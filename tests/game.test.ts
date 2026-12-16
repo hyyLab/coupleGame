@@ -12,16 +12,25 @@ function lobby(): MatchState {
   return s;
 }
 
-/** 开局并跳过 30 秒选房：两名真人同住 dorm-1 */
+/** 把角色安置到其宿舍的床上（模拟准备阶段已走到床边并上床） */
+function putInBed(p: MatchState["players"][number], dormId?: string): void {
+  if (dormId) p.dormId = dormId;
+  const layout = dormLayout(p.dormId!);
+  p.inBed = true;
+  p.x = layout.bed[0].x + 0.5;
+  p.y = layout.bed[0].y + 0.5;
+  p.moveDx = 0;
+  p.moveDy = 0;
+}
+
+/** 开局并跳过 30 秒选房：两名真人同住 dorm-1 并上床；AI 也各自走到目标宿舍上床 */
 function playing(): MatchState {
   const s = lobby();
   setSeed(s, 1);
   applyAction(s, "a", { type: "start" });
-  for (const p of s.players.filter((x) => !x.isAI)) {
-    p.dormId = "dorm-1";
-    respawnPlayer(s, p);
-  }
+  for (const p of s.players.filter((x) => !x.isAI)) putInBed(p, "dorm-1");
   finishDormPick(s);
+  for (const ai of s.players.filter((x) => x.isAI)) putInBed(ai, ai.aiTargetDormId ?? "dorm-6");
   return s;
 }
 
@@ -67,7 +76,7 @@ describe("game core（六宿舍基线）", () => {
       applyAction(s, "a", { type: "build", kind: "wall", x: slot.x, y: slot.y });
     }
     const extra = dormLayout("dorm-1").slots[6];
-    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: extra.x, y: extra.y })).toThrow("建筑位已满");
+    expect(() => applyAction(s, "a", { type: "build", kind: "wall", x: extra.x, y: extra.y })).toThrow("建筑数量已达上限");
   });
 
   it("draws loot and tracks pity", () => {

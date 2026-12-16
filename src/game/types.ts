@@ -1,5 +1,5 @@
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
-export type BuildingKind = "turret" | "frost" | "repair" | "generator" | "wall";
+export type BuildingKind = "turret" | "frost" | "repair" | "generator" | "wall" | "console" | "mine" | "laser";
 export type GhostPath = "brute" | "shade" | "corrosive" | "frost";
 export type BoxKind = "normal" | "advanced" | "dream" | "team" | "abyss";
 
@@ -9,7 +9,7 @@ export type MatchStatus = "lobby" | "playing" | "ended";
 export type DormStatus = "active" | "failed";
 /** 地面奖励四档品质 */
 export type LootQuality = "common" | "rare" | "epic" | "legendary";
-export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item";
+export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item" | "lightning";
 
 export interface Building {
   id: string;
@@ -45,9 +45,9 @@ export interface PlayerState {
   isAI?: boolean;
   /** 本关已拾取的地面奖励数量（每关重置，额度随关卡提高）。 */
   pickupsThisWave?: number;
-  /** 所在宿舍 id：开局选房阶段走进宿舍后写入，选房倒计时结束后锁定；未进入宿舍/大厅为 null。 */
+  /** 所在宿舍 id：准备阶段走进宿舍即写入（回走廊保留，可换房）；准备结束锁定；大厅为 null。AI 上床后才写入 */
   dormId?: string | null;
-  /** AI 选房目标宿舍（仅选房阶段使用，抵达后写入 dormId 并清空） */
+  /** AI 目标宿舍（AI 走向宿舍/床铺途中使用；上床后写入 dormId 并清空） */
   aiTargetDormId?: string | null;
   /** 阵亡后正在观战的宿舍 id（服务端记录，重连可恢复视角）。 */
   spectatingDormId?: string | null;
@@ -85,6 +85,13 @@ export interface GhostState {
   killCd: number;
   /** 生成时的关卡 */
   level: number;
+  /** 出生点格坐标（残血撤退回血的目的地） */
+  homeX: number;
+  homeY: number;
+  /** 回血冷却（秒）：>0 时即使残血也不会再撤退回血 */
+  healCd: number;
+  /** 当前行为：attack 进攻 / retreat 残血撤回出生点 / heal 在出生点回血 */
+  mode: "attack" | "retreat" | "heal";
 }
 
 export interface GroundLoot {
@@ -107,6 +114,8 @@ export interface DormState {
   status: DormStatus;
   /** 同宿舍玩家共享的局内资源 */
   coins: number;
+  /** 闪电：由游戏机产出，可在房间里购买矿石机（矿石机产出金币） */
+  lightning: number;
   tech: number;
   teamEnergy: number;
   abyssShards: number;
@@ -138,7 +147,7 @@ export interface MatchState {
   elapsed: number;
   /** 下一关倒计时（秒）；0 表示战斗中 */
   interLeft: number;
-  /** 开局选房倒计时（秒）；>0 时处于 30 秒选房阶段（无猛鬼，可走进任意宿舍），0 表示已锁定 */
+  /** 每关准备阶段倒计时（秒）；>0 时为 30 秒准备阶段（无猛鬼，可走进宿舍/拾取奖励/上床），0 表示猛鬼已来袭 */
   pickLeft: number;
   dorms: DormState[];
   /** 走廊公共地面奖励（房间外，先到先得；拾取后计入拾取者所在宿舍） */
@@ -167,7 +176,7 @@ export type ClientAction =
   | { type: "upgrade-door" }
   | { type: "upgrade-building"; x: number; y: number }
   | { type: "build"; kind: BuildingKind; x: number; y: number }
-  | { type: "sell"; x: number; y: number }
+  | { type: "sell"; x: number; y: number; dormId?: string }
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }
   | { type: "pickup-loot"; lootId: string }
@@ -203,4 +212,5 @@ export const lootKindNames: Record<GroundLootKind, string> = {
   repair: "维修物资",
   tower: "免费炮塔",
   item: "道具",
+  lightning: "闪电",
 };

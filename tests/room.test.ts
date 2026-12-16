@@ -120,7 +120,7 @@ function send(room: GameRoom, ws: FakeSocket, action: unknown): Promise<void> {
   return room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(action));
 }
 
-/** 直接结束 30 秒选房阶段：把两名真人安排进 dorm-1 并刷新奖励与猛鬼（测试便捷桩） */
+/** 直接结束 30 秒准备阶段：把两名真人安排进 dorm-1（未上床）并刷出猛鬼（测试便捷桩） */
 function settlePick(room: GameRoom): void {
   const runtime = room as unknown as { game: MatchState };
   for (const p of runtime.game.players.filter((x) => !x.isAI)) {
@@ -128,6 +128,17 @@ function settlePick(room: GameRoom): void {
     respawnPlayer(runtime.game, p);
   }
   finishDormPick(runtime.game);
+}
+
+/** 让两名真人走到床边并上床（上床后才能建造/升级/拆除） */
+function putHumansInBed(room: GameRoom): void {
+  const runtime = room as unknown as { game: MatchState };
+  for (const p of runtime.game.players.filter((x) => !x.isAI)) {
+    const layout = dormLayout("dorm-1");
+    p.inBed = true;
+    p.x = layout.bed[0].x + 0.5;
+    p.y = layout.bed[0].y + 0.5;
+  }
 }
 
 describe("Durable Object 房间生命周期", () => {
@@ -181,11 +192,11 @@ describe("Durable Object 房间生命周期", () => {
     expect(started.pickLeft).toBe(DORM_PICK_SECONDS);
     expect(started.players).toHaveLength(6);
     expect(started.players.filter((p) => p.isAI)).toHaveLength(4);
-    // 所有角色（含 AI）都在走廊、未入住、不刷怪、不刷奖励
+    // 所有角色（含 AI）都在走廊、未入住、不刷怪；走廊奖励开局即刷新
     expect(started.players.every((p) => p.dormId === null)).toBe(true);
-    expect(started.players.every((p) => p.y! >= 16)).toBe(true);
+    expect(started.players.every((p) => p.y! >= 21)).toBe(true);
     expect(started.ghosts).toHaveLength(0);
-    expect(started.groundLoot).toHaveLength(0);
+    expect(started.groundLoot.length).toBeGreaterThan(0);
 
     // 选房阶段走进宿舍即入住（A 走进 dorm-3）
     const runtime = room as unknown as { game: MatchState };
@@ -218,10 +229,12 @@ describe("Durable Object 房间生命周期", () => {
     await send(room, sa, { type: "ready" });
     await send(room, sb, { type: "ready" });
     await send(room, sa, { type: "start" });
-    // 结束选房：两名真人都入住 dorm-1
+    // 结束准备：两名真人都入住 dorm-1
     settlePick(room);
     await send(room, sa, { type: "move", dx: 0, dy: 0 });
     expect(lastState(sa).players.filter((p) => !p.isAI).every((p) => p.dormId === "dorm-1")).toBe(true);
+    // 走到床边并上床后才能建造
+    putHumansInBed(room);
     await send(room, sa, { type: "build", kind: "wall", ...DORM1_SLOT });
 
     const latestA = lastState(sa);
@@ -405,6 +418,7 @@ describe("Durable Object 房间生命周期", () => {
     await send(room, sa, { type: "start" });
     settlePick(room);
     await send(room, sa, { type: "move", dx: 0, dy: 0 });
+    putHumansInBed(room);
     await send(room, sa, { type: "build", kind: "wall", ...DORM1_SLOT });
 
     // 模拟实例被驱逐后重建

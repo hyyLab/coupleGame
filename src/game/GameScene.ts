@@ -1,9 +1,14 @@
 import Phaser from "phaser";
 import {
   CELL,
+  CORRIDOR_MAX_X,
+  CORRIDOR_MIN_X,
   DORM_LAYOUTS,
+  GHOST_SPAWNS,
   GRID_COLS,
   GRID_ROWS,
+  MAP_HEIGHT,
+  MAP_WIDTH,
   lootQualityColor,
   pathColor,
   type DormLayout,
@@ -12,11 +17,12 @@ import type { Building, DormState, GhostPath, GroundLoot, MatchState, PlayerStat
 
 const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
-const WIDTH = GRID_COLS * CELL; // 768
-const HEIGHT = GRID_ROWS * CELL; // 608
+const WIDTH = MAP_WIDTH; // 28 × 32 = 896
+const HEIGHT = MAP_HEIGHT; // 24 × 32 = 768
 
 const LOOT_GLYPH: Record<GroundLoot["kind"], string> = {
   coins: "币",
+  lightning: "电",
   tech: "科",
   repair: "修",
   tower: "塔",
@@ -119,7 +125,7 @@ export class GameScene extends Phaser.Scene {
   create(): void {
     this.layer = this.add.container(0, 0);
     this.fxLayer = this.add.container(0, 0);
-    // 画布后备分辨率为 逻辑尺寸×渲染倍率；相机 zoom=渲染倍率 并居中，世界坐标仍是 768×608
+    // 画布后备分辨率为 逻辑尺寸×渲染倍率；相机 zoom=渲染倍率 并居中，世界坐标仍是 896×768
     this.scale.setGameSize(WIDTH * this.renderScale, HEIGHT * this.renderScale);
     this.cameras.main.setZoom(this.renderScale);
     this.cameras.main.centerOn(WIDTH / 2, HEIGHT / 2);
@@ -360,9 +366,10 @@ export class GameScene extends Phaser.Scene {
     // 背景底板：深色石材质感与细网格，全部使用矢量绘制，缩放时不依赖低清位图。
     g.fillStyle(0x0a1320);
     g.fillRect(0, 0, WIDTH, HEIGHT);
+    const corridorCols = CORRIDOR_MAX_X - CORRIDOR_MIN_X + 1;
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 0; x < GRID_COLS; x++) {
-        if (x >= 9 && x <= 14) continue;
+        if (x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X) continue;
         const px = x * CELL;
         const py = y * CELL;
         g.fillStyle((x + y) % 2 === 0 ? 0x111f31 : 0x142338);
@@ -374,33 +381,36 @@ export class GameScene extends Phaser.Scene {
       }
     }
     for (let y = 0; y < GRID_ROWS; y++) {
-      for (let x = 9; x <= 14; x++) {
+      for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
         g.fillStyle((x + y) % 2 === 0 ? 0x1b2b42 : 0x18263b);
         g.fillRect(x * CELL, y * CELL, CELL, CELL);
       }
     }
-    // 走廊顶部：猛鬼入口
+    // 走廊顶部：猛鬼入口（覆盖 y=0/1 的出生点区域）
+    const spawnMinX = Math.min(...GHOST_SPAWNS.map((c) => c.x));
+    const spawnMaxX = Math.max(...GHOST_SPAWNS.map((c) => c.x));
     g.fillStyle(0x4a2230, 0.85);
-    g.fillRect(9 * CELL, 0, 6 * CELL, CELL);
+    g.fillRect(spawnMinX * CELL, 0, (spawnMaxX - spawnMinX + 1) * CELL, CELL);
     g.fillStyle(0x7a3040, 0.9);
-    for (let x = 9; x <= 14; x++) {
+    for (let x = spawnMinX; x <= spawnMaxX; x++) {
       g.fillTriangle(x * CELL + 8, 6, x * CELL + CELL - 8, 6, x * CELL + CELL / 2, CELL - 7);
     }
     // 走廊地砖与边缘灯带
     for (let y = 1; y < GRID_ROWS; y++) {
-      for (let x = 9; x <= 14; x++) {
+      for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
         g.lineStyle(1, 0x314761, 0.42);
         g.strokeRect(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4);
       }
     }
     g.fillStyle(0x6b3547, 0.28);
-    g.fillRect(9 * CELL, CELL - 3, 6 * CELL, 3);
+    g.fillRect(CORRIDOR_MIN_X * CELL, CELL - 3, corridorCols * CELL, 3);
     // 走廊中轴装饰线
+    const corridorMid = ((CORRIDOR_MIN_X + CORRIDOR_MAX_X + 1) / 2) * CELL;
     g.lineStyle(1, 0x2c4360, 0.9);
-    g.lineBetween(12 * CELL, CELL, 12 * CELL, HEIGHT);
+    g.lineBetween(corridorMid, CELL, corridorMid, HEIGHT);
     for (let y = 1; y < GRID_ROWS; y++) {
       g.fillStyle(0x273c5e, 0.7);
-      g.fillRect(12 * CELL - 1, y * CELL, 2, 2);
+      g.fillRect(corridorMid - 1, y * CELL, 2, 2);
     }
 
     // 六间宿舍
@@ -460,10 +470,8 @@ export class GameScene extends Phaser.Scene {
           : s.status === "ended"
             ? `守夜结束 · 最高第 ${s.highestWave} 关`
             : s.pickLeft > 0
-              ? `第 ${s.wave} 关 · 选房倒计时 ${s.pickLeft}s（走进宿舍即可入住）`
-              : s.interLeft > 0
-                ? `第 ${s.wave} 关 · 下一关 ${s.interLeft}s`
-                : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
+              ? `第 ${s.wave} 关 · 准备阶段 ${s.pickLeft}s（走进宿舍 → 走到床边点击上床）`
+              : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
       const txt = this.label(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
       this.layer.add(txt);
     }
@@ -486,22 +494,28 @@ export class GameScene extends Phaser.Scene {
   ): void {
     const x0 = layout.ox * CELL;
     const y0 = layout.oy * CELL;
-    const w = 7 * CELL;
-    const h = 5 * CELL;
+    const w = layout.w * CELL;
+    const h = layout.h * CELL;
 
-    // 地板
-    for (let x = layout.ox; x < layout.ox + 7; x++) {
-      for (let y = layout.oy; y < layout.oy + 5; y++) {
-        g.fillStyle((x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
+    // 地板（每间宿舍大小不同：按 layout.w × layout.h 绘制）
+    for (let x = layout.ox; x < layout.ox + layout.w; x++) {
+      for (let y = layout.oy; y < layout.oy + layout.h; y++) {
+        const isBed = layout.bed.some((b) => b.x === x && b.y === y);
+        g.fillStyle(isBed ? 0x2a2b45 : (x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
         g.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+        // 淡淡的地板缝，提示任意地板格都可以建造（床铺格除外）
+        if (!isBed) {
+          g.lineStyle(1, 0x2c4260, 0.35);
+          g.strokeRect(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4);
+        }
       }
     }
     // 墙体描边
     g.lineStyle(3, 0x334c68, 1);
     g.strokeRect(x0 - 1.5, y0 - 1.5, w + 3, h + 3);
 
-    // 宿舍名
-    const nameText = this.label(x0 + 4, y0 + 2, layout.name.replace(" 宿舍", ""), {
+    // 宿舍名 + 房间尺寸
+    const nameText = this.label(x0 + 4, y0 + 2, `${layout.name.replace(" 宿舍", "")} · ${layout.w}×${layout.h}`, {
       fontSize: "9px",
       color: "#7f97b4",
       fontStyle: "bold",
@@ -524,10 +538,14 @@ export class GameScene extends Phaser.Scene {
         g.lineBetween(dx + 8, dy + 8, dx + CELL - 8, dy + CELL - 8);
         g.lineBetween(dx + CELL - 8, dy + 8, dx + 8, dy + CELL - 8);
       }
-      // 门等级刻度（门下方小点，最多显示 5 个）
+      // 门等级刻度（门下方小点，最多显示 5 个；Lv3+ 铁壁 Buff 用金色光环提示）
       for (let i = 0; i < Math.min(5, dorm.doorLevel); i++) {
         g.fillStyle(0xffd36a);
         g.fillCircle(dx + 7 + i * 5, dy + CELL - 4, 1.5);
+      }
+      if (dorm.doorLevel >= 3 && !doorBroken) {
+        g.lineStyle(1.5, 0xffd36a, 0.9);
+        g.strokeCircle(dx + CELL / 2, dy + CELL / 2, CELL / 2 - 2);
       }
       // 门血条（贴在门上方；门破后显示空条）
       g.fillStyle(0x000000, 0.6);
@@ -535,7 +553,7 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(doorBroken ? 0x5a2a30 : doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(dx + 3, dy + 1, (CELL - 6) * doorRatio, 3);
 
-      // 双人床（两格）
+      // 双人床（两格，按 layout.bed 实际位置绘制：左列宿舍靠左墙，右列宿舍靠右墙）
       const bedXs = layout.bed.map((b) => b.x);
       const bedX = Math.min(...bedXs) * CELL + 2;
       const bedY = layout.bed[0].y * CELL + 3;
@@ -564,19 +582,11 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(bedRatio > 0.5 ? 0x7ac74f : bedRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(bedX, bedY + bedH + 1, bedW * bedRatio, 4);
 
-      // 建筑位标记（空位画空心圆）；选中建筑位/房门/双人床时金色高亮
+      // 选中高亮（建筑位 / 房门 / 双人床；其他宿舍的建筑选中时也按格高亮）
       const sel = this.selection;
-      for (const sl of layout.slots) {
-        const c = this.cellCenter(sl.x, sl.y);
-        const occupied = dorm.buildings.some((b) => b.x === sl.x && b.y === sl.y);
-        if (!occupied) {
-          g.lineStyle(1, 0x3a506b, 0.85);
-          g.strokeCircle(c.px, c.py, 6);
-        }
-        if (sel && sel.kind === "slot" && sel.x === sl.x && sel.y === sl.y) {
-          g.lineStyle(2, 0xffd36a, 1);
-          g.strokeRect(sl.x * CELL + 2, sl.y * CELL + 2, CELL - 4, CELL - 4);
-        }
+      if (sel && sel.kind === "slot" && sel.x !== undefined && sel.y !== undefined) {
+        g.lineStyle(2.5, 0xffd36a, 1);
+        g.strokeRect(sel.x * CELL + 2, sel.y * CELL + 2, CELL - 4, CELL - 4);
       }
       if (sel && sel.kind === "door") {
         g.lineStyle(2.5, 0xffd36a, 1);
@@ -603,13 +613,6 @@ export class GameScene extends Phaser.Scene {
       } else if (dorm.frozen > 0) {
         g.fillStyle(0x5fd4e8, 0.12);
         g.fillRect(x0, y0, w, h);
-      }
-    } else {
-      // 尚未加载对局时也画出建筑位
-      for (const sl of layout.slots) {
-        const c = this.cellCenter(sl.x, sl.y);
-        g.lineStyle(1, 0x3a506b, 0.85);
-        g.strokeCircle(c.px, c.py, 6);
       }
     }
 
@@ -696,6 +699,9 @@ export class GameScene extends Phaser.Scene {
       repair: { base: 0x174b3c, edge: 0x69e2a2, light: 0xd5ffe7, dark: 0x267b59 },
       generator: { base: 0x59451d, edge: 0xffd36a, light: 0xfff0b5, dark: 0x98712b },
       wall: { base: 0x382e5b, edge: 0xb9a4ff, light: 0xe9e0ff, dark: 0x65539a },
+      console: { base: 0x4a2a5c, edge: 0xff8ee0, light: 0xffd9f6, dark: 0x84459e },
+      mine: { base: 0x3d3a2a, edge: 0xffc45c, light: 0xfff0c4, dark: 0x7b6a35 },
+      laser: { base: 0x5a1f33, edge: 0xff6f91, light: 0xffd0dc, dark: 0xa13a5c },
     }[b.kind];
     const damaged = b.hp / Math.max(1, b.maxHp) < 0.35;
     const glow = damaged ? 0xff777f : palette.edge;
@@ -796,6 +802,58 @@ export class GameScene extends Phaser.Scene {
         g.lineStyle(1.5, 0xffe7a0, 0.9);
         g.lineBetween(px - 12, py + 5, px - 8, py + 5);
         g.lineBetween(px + 8, py + 5, px + 12, py + 5);
+        break;
+      }
+      case "console": {
+        // 游戏机：屏幕 + 手柄 + 闪电指示
+        g.fillStyle(0x2a1736);
+        g.fillRoundedRect(px - 10, py - 8, 20, 15, 3);
+        g.fillStyle(0xff8ee0);
+        g.fillRoundedRect(px - 8, py - 6, 16, 8, 2);
+        g.fillStyle(0x3a1f4a);
+        g.fillRect(px - 6, py - 4, 12, 1.5);
+        g.fillStyle(0xfff0fb);
+        g.fillTriangle(px + 1, py - 6, px - 2, py - 2, px + 1, py - 2);
+        g.fillStyle(0x1c0f26);
+        g.fillRoundedRect(px - 8, py + 7, 16, 4, 2);
+        g.fillStyle(0xffd36a);
+        g.fillCircle(px - 4, py + 9, 1.3);
+        g.fillCircle(px + 4, py + 9, 1.3);
+        break;
+      }
+      case "mine": {
+        // 矿石机：矿车与金色矿石结晶
+        g.fillStyle(0x2a271b);
+        g.fillRoundedRect(px - 10, py - 4, 20, 12, 3);
+        g.fillStyle(0x7b6a35);
+        g.fillRoundedRect(px - 8, py - 3, 16, 9, 2);
+        g.fillStyle(0xffc45c);
+        g.fillTriangle(px - 5, py + 1, px - 2, py - 9, px + 1, py + 1);
+        g.fillTriangle(px, py + 1, px + 4, py - 7, px + 7, py + 1);
+        g.fillStyle(0xfff0c4);
+        g.fillTriangle(px - 2, py - 2, px - 2, py - 8, px, py - 2);
+        g.fillStyle(0x1b190f);
+        g.fillCircle(px - 5, py + 8, 2);
+        g.fillCircle(px + 5, py + 8, 2);
+        break;
+      }
+      case "laser": {
+        // 激光炮：高等级武器，红紫色聚能炮管
+        const angle = target ? Math.atan2(target.py - py, target.px - px) : -Math.PI / 2;
+        const dx = Math.cos(angle);
+        const dy = Math.sin(angle);
+        g.fillStyle(0x3a1322);
+        g.fillRoundedRect(px - 9, py - 9, 18, 18, 5);
+        g.fillStyle(0xa13a5c);
+        g.fillCircle(px, py, 7);
+        g.fillStyle(0xffd0dc);
+        g.fillCircle(px, py, 4);
+        g.lineStyle(6, 0x3a1322, 1);
+        g.lineBetween(px, py, px + dx * 15, py + dy * 15);
+        g.lineStyle(3, 0xff6f91, 1);
+        g.lineBetween(px + dx * 2, py + dy * 2, px + dx * 16, py + dy * 16);
+        g.fillStyle(0xfff0f5);
+        g.fillCircle(px + dx * 16, py + dy * 16, 2.4);
         break;
       }
       case "wall": {
@@ -1022,6 +1080,22 @@ export class GameScene extends Phaser.Scene {
       const ice = this.add.circle(0, 0, 15, 0x8cecff, 0.35);
       body.add(ice);
       body.sendToBack(ice);
+    }
+    if (ghost.mode === "retreat" || ghost.mode === "heal") {
+      const tag = this.label(0, -27, ghost.mode === "heal" ? "回血中" : "残血撤退", {
+        fontSize: "8px",
+        color: ghost.mode === "heal" ? "#8dffb0" : "#ffb86b",
+        fontStyle: "bold",
+        backgroundColor: "rgba(10,19,32,0.82)",
+        padding: { x: 2, y: 1 },
+      });
+      tag.setOrigin(0.5, 0.5);
+      body.add(tag);
+      if (ghost.mode === "heal") {
+        const aura = this.add.circle(0, 0, 16, 0x7dffb0, 0.22);
+        body.add(aura);
+        body.sendToBack(aura);
+      }
     }
     // 优先使用 WebP 精灵图集；若图片加载失败（纹理不存在）则回退为矢量猛鬼，保证地图不缺元素
     let sprite: Phaser.GameObjects.Image | undefined;

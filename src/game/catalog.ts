@@ -8,50 +8,51 @@ export interface Cell {
   y: number;
 }
 
-/** 全局网格：24 列 × 19 行，中间是纵向走廊（x=9..14），两侧各 3 间宿舍 */
-export const GRID_COLS = 24;
-export const GRID_ROWS = 19;
+/** 全局网格：28 列 × 24 行，中间是纵向走廊（x=11..16），两侧各 3 间大小不同的宿舍 */
+export const GRID_COLS = 28;
+export const GRID_ROWS = 24;
 export const CELL = 32;
+/** 地图逻辑尺寸（像素）：GameScene 画布与 Phaser 逻辑分辨率一致 */
+export const MAP_WIDTH = GRID_COLS * CELL;
+export const MAP_HEIGHT = GRID_ROWS * CELL;
 
 export const DORM_COUNT = 6;
 export const DORM_CAPACITY = 2;
-export const DORM_INTERIOR_W = 7;
-export const DORM_INTERIOR_H = 5;
 
 /** 走廊范围（猛鬼入口与主要通道） */
-export const CORRIDOR_MIN_X = 9;
-export const CORRIDOR_MAX_X = 14;
+export const CORRIDOR_MIN_X = 11;
+export const CORRIDOR_MAX_X = 16;
 
 /** 猛鬼出生点：走廊最上方 */
 export const GHOST_SPAWNS: Cell[] = [
-  { x: 10, y: 0 },
-  { x: 11, y: 0 },
   { x: 12, y: 0 },
   { x: 13, y: 0 },
-  { x: 10, y: 1 },
-  { x: 11, y: 1 },
+  { x: 14, y: 0 },
+  { x: 15, y: 0 },
   { x: 12, y: 1 },
   { x: 13, y: 1 },
+  { x: 14, y: 1 },
+  { x: 15, y: 1 },
 ];
 
-/** 开局选房时长（秒）：开局后所有角色出生在走廊，限时走进想住的宿舍 */
+/** 每关开局的准备时长（秒）：所有角色在走廊出生，走进宿舍、走到床边点击上床，限时结束猛鬼来袭 */
 export const DORM_PICK_SECONDS = 30;
 
 /** 玩家（真人与 AI）出生点：走廊最下方，远离上方猛鬼入口 */
 export const CORRIDOR_PLAYER_SPAWNS: Cell[] = [
-  { x: 10, y: 17 },
-  { x: 11, y: 17 },
-  { x: 12, y: 17 },
-  { x: 13, y: 17 },
-  { x: 10, y: 16 },
-  { x: 11, y: 16 },
-  { x: 12, y: 16 },
-  { x: 13, y: 16 },
+  { x: 12, y: 22 },
+  { x: 13, y: 22 },
+  { x: 14, y: 22 },
+  { x: 15, y: 22 },
+  { x: 12, y: 21 },
+  { x: 13, y: 21 },
+  { x: 14, y: 21 },
+  { x: 15, y: 21 },
 ];
 
-/** 走廊公共奖励可生成的格：避开顶部猛鬼入口（y<=1）与底部玩家出生区（y>=16） */
+/** 走廊公共奖励可生成的格：避开顶部猛鬼入口（y<=1）与底部玩家出生区（y>=19，留出足够距离，出生时不会立刻自动拾取） */
 export const CORRIDOR_LOOT_MIN_Y = 2;
-export const CORRIDOR_LOOT_MAX_Y = 15;
+export const CORRIDOR_LOOT_MAX_Y = 18;
 
 export function corridorLootCells(): Cell[] {
   const cells: Cell[] = [];
@@ -67,82 +68,85 @@ export interface DormLayout {
   id: string;
   name: string;
   index: number;
-  /** 宿舍内部地板左上角（全局格坐标），内部 7×5 格 */
+  /** 宿舍内部地板左上角（全局格坐标）与宽高（每间宿舍大小不同） */
   ox: number;
   oy: number;
-  /** 房门所在格（位于墙体上，连接走廊） */
+  w: number;
+  h: number;
+  /** 房门所在格（位于墙体上，紧邻走廊） */
   door: Cell;
   /** 房门外侧紧邻的走廊格 */
   entry: Cell;
-  /** 双人床占用的两格（靠内侧墙） */
+  /** 双人床占用的两格（靠内侧墙，与房门同一行） */
   bed: Cell[];
-  /** 固定建筑位（10 个，单间最多 6 座建筑） */
+  /** 从房门进入后的第一格（门内） */
+  inside: Cell;
+  /** 床边可站立格（走到这里即可上床） */
+  bedApproach: Cell;
+  /** 可建造地板格：除双人床以外的全部内部格（任意建筑可建在任意空位） */
   slots: Cell[];
 }
 
 const DORM_NAMES = ["101 宿舍", "102 宿舍", "201 宿舍", "202 宿舍", "301 宿舍", "302 宿舍"];
 
 /**
- * 宿舍内部局部坐标（7×5，局部 x=0..6, y=0..4，右侧为门的方向）。
- * 门的入口在局部 (6,2)；双人床在局部 (0,2)(1,2)；其余 10 格为建筑位。
+ * 六间宿舍规格（每间大小不同）：
+ * - 左列宿舍右边贴走廊（内部最右列固定 x=9，门在 x=10，走廊入口 x=11），右列宿舍左边贴走廊（内部最左列固定 x=18，门在 x=17，入口 x=16）——门内第一格必须紧邻房门
+ * - 六间宿舍大小各不相同（大/中/小房面积差一倍以上），门与双人床在同一行（doorDy 为相对 oy 的行偏移）：左列床靠左墙，右列床靠右墙
+ * - 房间由围墙围起：围墙围起来的区域（内部矩形）即房间，围起来的每一格（双人床两格除外）都能建造任意建筑；围墙格、房门格与走廊不可建造
  */
-const LOCAL_SLOTS: Cell[] = [
-  { x: 6, y: 1 },
-  { x: 6, y: 3 },
-  { x: 5, y: 1 },
-  { x: 5, y: 2 },
-  { x: 5, y: 3 },
-  { x: 4, y: 1 },
-  { x: 4, y: 3 },
-  { x: 3, y: 1 },
-  { x: 3, y: 3 },
-  { x: 2, y: 2 },
+const DORM_SPECS: { side: "left" | "right"; ox: number; oy: number; w: number; h: number; doorDy: number }[] = [
+  { side: "left", ox: 1, oy: 1, w: 9, h: 8, doorDy: 4 }, // dorm-1 101：9×8（大房）
+  { side: "right", ox: 18, oy: 1, w: 9, h: 6, doorDy: 3 }, // dorm-2 102：9×6（中房）
+  { side: "left", ox: 4, oy: 10, w: 6, h: 5, doorDy: 2 }, // dorm-3 201：6×5（小房，内部 x=4..9 紧贴房门）
+  { side: "right", ox: 18, oy: 8, w: 10, h: 7, doorDy: 4 }, // dorm-4 202：10×7（大房）
+  { side: "left", ox: 2, oy: 16, w: 8, h: 7, doorDy: 3 }, // dorm-5 301：8×7（中房）
+  { side: "right", ox: 18, oy: 16, w: 7, h: 5, doorDy: 2 }, // dorm-6 302：7×5（小房）
 ];
 
 function buildDormLayouts(): DormLayout[] {
   const layouts: DormLayout[] = [];
-  for (let row = 0; row < 3; row++) {
-    const oy = 1 + row * 6;
-    const midY = oy + 2; // 3 / 9 / 15：每间宿舍的门与床所在行
-    // 左侧宿舍：门在右墙 (8, midY)，走廊入口在 (9, midY)
-    {
-      const index = row * 2;
-      const ox = 1;
-      layouts.push({
-        id: `dorm-${index + 1}`,
-        name: DORM_NAMES[index],
-        index,
-        ox,
-        oy,
-        door: { x: 8, y: midY },
-        entry: { x: 9, y: midY },
-        bed: [
-          { x: ox, y: midY },
-          { x: ox + 1, y: midY },
-        ],
-        slots: LOCAL_SLOTS.map((sl) => ({ x: ox + sl.x, y: oy + sl.y })),
-      });
+  DORM_SPECS.forEach((spec, index) => {
+    const { side, ox, oy, w, h } = spec;
+    const doorY = oy + spec.doorDy;
+    const left = side === "left";
+    const door: Cell = left ? { x: 10, y: doorY } : { x: 17, y: doorY };
+    const entry: Cell = left ? { x: 11, y: doorY } : { x: 16, y: doorY };
+    const bed: Cell[] = left
+      ? [
+          { x: ox, y: doorY },
+          { x: ox + 1, y: doorY },
+        ]
+      : [
+          { x: ox + w - 2, y: doorY },
+          { x: ox + w - 1, y: doorY },
+        ];
+    const inside: Cell = left ? { x: ox + w - 1, y: doorY } : { x: ox, y: doorY };
+    const bedApproach: Cell = left ? { x: ox + 2, y: doorY } : { x: ox + w - 3, y: doorY };
+    const slots: Cell[] = [];
+    // 围墙围起来的区域 = 房间内部地板；围起来的每一格（除双人床两格外）都可以建造任意建筑
+    for (let x = ox; x < ox + w; x++) {
+      for (let y = oy; y < oy + h; y++) {
+        if (bed.some((b) => b.x === x && b.y === y)) continue;
+        slots.push({ x, y });
+      }
     }
-    // 右侧宿舍：门在左墙 (15, midY)，走廊入口在 (14, midY)，内部布局左右镜像
-    {
-      const index = row * 2 + 1;
-      const ox = 16;
-      layouts.push({
-        id: `dorm-${index + 1}`,
-        name: DORM_NAMES[index],
-        index,
-        ox,
-        oy,
-        door: { x: 15, y: midY },
-        entry: { x: 14, y: midY },
-        bed: [
-          { x: ox + 5, y: midY },
-          { x: ox + 6, y: midY },
-        ],
-        slots: LOCAL_SLOTS.map((sl) => ({ x: ox + (6 - sl.x), y: oy + sl.y })),
-      });
-    }
-  }
+    layouts.push({
+      id: `dorm-${index + 1}`,
+      name: DORM_NAMES[index],
+      index,
+      ox,
+      oy,
+      w,
+      h,
+      door,
+      entry,
+      bed,
+      inside,
+      bedApproach,
+      slots,
+    });
+  });
   return layouts;
 }
 
@@ -155,13 +159,34 @@ export function dormLayout(id: string): DormLayout {
   return layout;
 }
 
+/** 宿舍是否被围墙围起来的区域（房间内部地板）：围墙围起来的格子即房间，围起来的每一格（床除外）都能建造 */
 export function isDormInterior(layout: DormLayout, x: number, y: number): boolean {
-  return (
-    x >= layout.ox &&
-    x < layout.ox + DORM_INTERIOR_W &&
-    y >= layout.oy &&
-    y < layout.oy + DORM_INTERIOR_H
-  );
+  return x >= layout.ox && x < layout.ox + layout.w && y >= layout.oy && y < layout.oy + layout.h;
+}
+
+/** 围墙围起来的全部格子（含双人床两格）；可建造格 slots = 围起来的格子 − 双人床两格 */
+export function dormEnclosedCells(layout: DormLayout): Cell[] {
+  const cells: Cell[] = [];
+  for (let x = layout.ox; x < layout.ox + layout.w; x++) {
+    for (let y = layout.oy; y < layout.oy + layout.h; y++) {
+      cells.push({ x, y });
+    }
+  }
+  return cells;
+}
+
+/** 围墙上的格子（房间内部矩形外扩一圈，不含房门与走廊入口）：围墙本身不可建造、不可站立 */
+export function dormWallCells(layout: DormLayout): Cell[] {
+  const cells: Cell[] = [];
+  for (let x = layout.ox - 1; x <= layout.ox + layout.w; x++) {
+    for (let y = layout.oy - 1; y <= layout.oy + layout.h; y++) {
+      if (isDormInterior(layout, x, y)) continue;
+      if (x === layout.door.x && y === layout.door.y) continue;
+      if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) continue;
+      cells.push({ x, y });
+    }
+  }
+  return cells;
 }
 
 export function isCorridorCell(x: number, y: number): boolean {
@@ -189,18 +214,9 @@ export function isBuildSlot(x: number, y: number): boolean {
   return DORM_LAYOUTS.some((d) => d.slots.some((sl) => sl.x === x && sl.y === y));
 }
 
-/** 宿舍内可放置地面奖励的空地板格：排除床铺与建筑位 */
+/** 宿舍内可建造的地板格：除双人床以外的全部内部格（任意建筑可建在任意空位） */
 export function dormFreeCells(dormId: string): Cell[] {
-  const layout = dormLayout(dormId);
-  const cells: Cell[] = [];
-  for (let x = layout.ox; x < layout.ox + DORM_INTERIOR_W; x++) {
-    for (let y = layout.oy; y < layout.oy + DORM_INTERIOR_H; y++) {
-      if (layout.bed.some((b) => b.x === x && b.y === y)) continue;
-      if (layout.slots.some((sl) => sl.x === x && sl.y === y)) continue;
-      cells.push({ x, y });
-    }
-  }
-  return cells;
+  return dormLayout(dormId).slots;
 }
 
 /** 全局格子是否可通行（走廊 / 房门 / 任意宿舍内部）；墙体与外部不可通行 */
@@ -220,9 +236,14 @@ export const FROST_RANGE = 2.5;
 /** 每关开局基础资源（每间宿舍独立） */
 export const DORM_BASE_COINS = 300;
 export const DORM_BASE_DOOR_HP = 1000;
-export const DORM_BASE_BED_HP = 400;
-export const BED_UPGRADE_HP = 150;
+/** 床铺基础耐久：床不是主要防线（主要靠房门与防御塔），耐久很低；升级床铺只提升金币产出 */
+export const DORM_BASE_BED_HP = 120;
 export const DOOR_UPGRADE_HP = 200;
+
+/** 双人床每秒产出的金币：Lv1 = 4/秒，每升一级 +2/秒 */
+export function bedIncomePerSecond(level: number): number {
+  return 2 + 2 * Math.max(1, level);
+}
 
 /** 床铺升级费用：当前等级 × 150 */
 export function bedUpgradeCost(level: number): number {
@@ -233,6 +254,18 @@ export function bedUpgradeCost(level: number): number {
 export function doorUpgradeCost(level: number): number {
   return 150 * level;
 }
+
+/* 猛鬼残血撤退 / 回血（参考躺平发育：残血逃回出生点回血，回血有冷却时间） */
+/** 残血撤退阈值：生命 ≤ 上限的 25% 时逃回出生点 */
+export const GHOST_RETREAT_RATIO = 0.25;
+/** 回血冷却（秒）：一次回血结束后，冷却期内即使残血也不会再撤退 */
+export const GHOST_HEAL_COOLDOWN = 20;
+/** 在出生点每秒恢复的生命（占生命上限的比例） */
+export const GHOST_HEAL_RATE = 0.12;
+/** 撤退时移速倍率（残血逃跑更快） */
+export const GHOST_RETREAT_SPEED_MULT = 1.5;
+/** 猛鬼在房门外的撞门判定距离（到门外走廊入口格中心，格） */
+export const DOOR_ATTACK_RANGE = 0.6;
 
 /** 每关每人地面奖励拾取额度：每 3 关增加 1 件 */
 export function pickupLimit(wave: number): number {
@@ -246,25 +279,66 @@ export const PICKUP_RANGE = 1.5;
 /** 上床交互距离（到床格中心的最大距离，格） */
 export const BED_REACH = 1.5;
 
-export const buildingInfo: Record<
-  BuildingKind,
-  { name: string; cost: number; desc: string }
-> = {
-  turret: { name: "自动炮塔", cost: 80, desc: "每秒对 3.5 格内猛鬼造成 12×等级 伤害" },
+export interface BuildingInfo {
+  name: string;
+  /** 金币造价（矿石机为 0，改用闪电购买） */
+  cost: number;
+  desc: string;
+  /** 建造时额外消耗的闪电（矿石机） */
+  lightningCost?: number;
+  /** 建造时额外消耗的科技点（激光炮等高等级武器） */
+  techCost?: number;
+}
+
+export const buildingInfo: Record<BuildingKind, BuildingInfo> = {
+  turret: { name: "自动炮塔", cost: 80, desc: "每秒对 3.5 格内猛鬼造成 12×等级 伤害（耐久不高，注意保护）" },
   frost: { name: "寒冰装置", cost: 110, desc: "2.5 格内减速 45%；升级可持续增强，最高 80%" },
   repair: { name: "维修站", cost: 100, desc: "每秒修复本宿舍房门 2×等级 点" },
   generator: { name: "金币发生器", cost: 120, desc: "每秒为本宿舍额外产出 2×等级 金币" },
   wall: { name: "强化屏障", cost: 90, desc: "阻挡猛鬼路线，耐久 160×等级" },
+  console: { name: "游戏机", cost: 150, desc: "每秒产出 1×等级 闪电；闪电达到 20 可购买矿石机" },
+  mine: { name: "矿石机", cost: 0, lightningCost: 20, desc: "消耗 20 闪电购买；每秒产出 4×等级 金币，可用金币升级" },
+  laser: { name: "激光炮", cost: 200, techCost: 2, desc: "高等级武器：4.2 格内每秒造成 30×等级 伤害（建造需 2 科技）" },
 };
 
-/** 建筑升级费用：当前等级 × 初始造价。 */
+/** 游戏机每级每秒产出的闪电 */
+export const CONSOLE_LIGHTNING_PER_LEVEL = 1;
+/** 矿石机每级每秒产出的金币 */
+export const MINE_COINS_PER_LEVEL = 4;
+/** 矿石机建造所需的闪电 */
+export const MINE_LIGHTNING_COST = buildingInfo.mine.lightningCost ?? 20;
+/** 激光炮射程与每级伤害 */
+export const LASER_RANGE = 4.2;
+export const LASER_DAMAGE_PER_LEVEL = 30;
+
+/** 建筑升级费用（金币）：当前等级 × 初始造价；矿石机没有金币造价，按 120 计。 */
 export function buildingUpgradeCost(kind: BuildingKind, currentLevel: number): number {
-  return buildingInfo[kind].cost * currentLevel;
+  const base = buildingInfo[kind].cost > 0 ? buildingInfo[kind].cost : 120;
+  return base * currentLevel;
 }
 
-/** 建筑每级增加的耐久；屏障比普通建筑更坚固。 */
+/** 建筑升级额外消耗的科技点：高等级武器（激光炮）每升一级消耗 1 科技。 */
+export function buildingTechCost(kind: BuildingKind, _currentLevel: number): number {
+  return kind === "laser" ? 1 : 0;
+}
+
+/** 建筑每级耐久：屏障更坚固；防御塔等功能建筑耐久不高（猛鬼闯入后会优先拆掉挡路的建筑）。 */
 export function buildingBaseHp(kind: BuildingKind): number {
-  return kind === "wall" ? 160 : 100;
+  return kind === "wall" ? 160 : 60;
+}
+
+/* 房门升级 Buff：门升到 Lv3 起获得【铁壁】（受到伤害降低），Lv5 起强化为【铁壁·强化】 */
+export const DOOR_BUFF_LEVEL = 3;
+export const DOOR_BUFF_LEVEL_2 = 5;
+export function doorDefenseMult(level: number): number {
+  if (level >= DOOR_BUFF_LEVEL_2) return 0.7;
+  if (level >= DOOR_BUFF_LEVEL) return 0.85;
+  return 1;
+}
+export function doorBuffText(level: number): string {
+  if (level >= DOOR_BUFF_LEVEL_2) return "铁壁·强化：房门受到伤害 -30%";
+  if (level >= DOOR_BUFF_LEVEL) return "铁壁：房门受到伤害 -15%";
+  return `Lv${DOOR_BUFF_LEVEL} 解锁铁壁（房门受到伤害 -15%），Lv${DOOR_BUFF_LEVEL_2} 强化为 -30%`;
 }
 
 /* ------------------------------------------------------------------ */

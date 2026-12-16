@@ -475,10 +475,10 @@ button.upgrade-building:disabled {
 .game-panel > .game-title h2 { letter-spacing: .02em; }
 .canvas {
   position: relative;
-  /* 把 78vh/760px 的高度上限折算进宽度，任何视口下都严格保持 24:19，不拉伸变形 */
-  width: min(100%, 960px, calc(min(78vh, 760px) * 24 / 19));
+  /* 把 78vh/760px 的高度上限折算进宽度，任何视口下都严格保持新地图 28:24（896×768），不拉伸变形 */
+  width: min(100%, 960px, calc(min(78vh, 760px) * 28 / 24));
   height: auto;
-  aspect-ratio: 24 / 19;
+  aspect-ratio: 28 / 24;
   margin: 16px auto 0;
   border: 1px solid rgba(126, 166, 210, .42);
   border-radius: 14px;
@@ -905,7 +905,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .game-stage>.game-title h2{margin:0 0 5px;font-size:clamp(17px,1.6vw,21px)}
 .game-stage>.game-title span{display:block;color:#93abc4;font-size:11px;line-height:1.6}
 .game-stage>.game-title>.tag{display:inline-flex;align-items:center;padding:7px 11px;border-radius:99px}
-.canvas{width:min(100%,960px,calc(min(78vh,760px)*24/19));height:auto;aspect-ratio:24/19;margin:14px auto 0;border:1px solid rgba(126,191,236,.4);border-radius:14px;background:#091421;box-shadow:0 16px 38px rgba(0,0,0,.38),0 0 0 4px rgba(91,150,199,.055)}
+.canvas{width:min(100%,960px,calc(min(78vh,760px)*28/24));height:auto;aspect-ratio:28/24;margin:14px auto 0;border:1px solid rgba(126,191,236,.4);border-radius:14px;background:#091421;box-shadow:0 16px 38px rgba(0,0,0,.38),0 0 0 4px rgba(91,150,199,.055)}
 .canvas canvas{display:block;width:100%!important;height:100%!important;image-rendering:auto;touch-action:none}
 .stage-hint{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:11px;padding:9px 11px;border:1px solid rgba(128,167,207,.16);border-radius:11px;background:rgba(5,15,26,.52);color:#94acc3;font-size:11px}
 .stage-hint span{padding:5px 8px;border-radius:7px;background:rgba(69,111,150,.1)}
@@ -1053,8 +1053,9 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  .lobby-screen .actions{grid-template-columns:1fr}
  .lobby-screen .ready-help{grid-column:1}
  .lobby-screen .how-to-play{padding:11px 12px;font-size:11px;line-height:1.7}
- /* 紧凑 HUD：4 列 × 2 行，降低顶部占用 */
+ /* 紧凑 HUD：4 列 × 2 行，降低顶部占用（当前视角与下方标题栏重复，手机上隐藏） */
  .resource-hud{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+ .resource-hud>div:first-child{display:none}
  .resource-hud>div{min-height:52px;gap:3px;padding:7px 8px;border-radius:9px}
  .resource-hud>div:after{left:8px;right:8px}
  .resource-hud small{font-size:8.5px;letter-spacing:.01em;line-height:1.25}
