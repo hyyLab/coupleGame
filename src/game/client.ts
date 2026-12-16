@@ -5,6 +5,26 @@ type StatusListener = (status: ConnState, detail?: string) => void;
 
 export type ConnState = "connecting" | "connected" | "reconnecting" | "closed";
 
+export interface RoomInfo {
+  roomId: string;
+  status: string;
+  wave: number;
+  highestWave: number;
+  players: { name: string; connected: boolean; isAI: boolean; alive: boolean; dormId: string | null }[];
+}
+
+/** 查询房间概要：用于加入前校验房间是否存在、以及握手失败后判断是否满员 */
+export async function fetchRoomInfo(room: string): Promise<RoomInfo | null> {
+  try {
+    const base = (import.meta.env.VITE_API_BASE || location.origin).replace(/\/$/, "");
+    const r = await fetch(new URL(`/api/rooms/${encodeURIComponent(room)}`, base));
+    if (!r.ok) return null;
+    return (await r.json()) as RoomInfo;
+  } catch {
+    return null;
+  }
+}
+
 const BACKOFF = [1_000, 2_000, 3_000, 5_000, 8_000, 10_000];
 
 function loadToken(room: string): string {
@@ -29,6 +49,7 @@ export class RoomClient {
   private name = "玩家";
   private token = "";
   private manualClose = false;
+  private openedOnce = false;
   private retry = 0;
   private pingTimer?: number;
   private reconnectTimer?: number;
@@ -41,6 +62,8 @@ export class RoomClient {
     this.name = name;
     this.onError = onError;
     this.manualClose = false;
+    this.openedOnce = false;
+    this.retry = 0;
     this.token = loadToken(room);
     this.setStatus("connecting");
     return new Promise<GameState>((resolve, reject) => {
@@ -68,6 +91,7 @@ export class RoomClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      this.openedOnce = true;
       this.retry = 0;
       this.setStatus("connected");
       this.startPing();
@@ -102,6 +126,16 @@ export class RoomClient {
       this.stopPing();
       if (this.manualClose) {
         this.setStatus("closed");
+        return;
+      }
+      if (!this.openedOnce) {
+        // 首次握手就被服务端拒绝（如房间已满 409）：直接失败，不要无限重连刷请求
+        this.setStatus("closed");
+        if (this.openRejecter) {
+          this.openRejecter(Error("无法连接游戏服务器"));
+          this.openRejecter = undefined;
+          this.openResolver = undefined;
+        }
         return;
       }
       const delay = BACKOFF[Math.min(this.retry, BACKOFF.length - 1)];

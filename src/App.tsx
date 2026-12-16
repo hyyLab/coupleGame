@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Phaser from "phaser";
 import { GameScene } from "./game/GameScene";
-import { RoomClient, type ConnState } from "./game/client";
+import { RoomClient, fetchRoomInfo, type ConnState } from "./game/client";
 import {
   BED_REACH,
   DORM_LAYOUTS,
@@ -362,6 +362,13 @@ export default function App() {
         setRoom(id);
       }
       if (!/^[A-Z0-9]{4,8}$/.test(id)) throw new Error("房间号应为 4–8 位字母或数字");
+      if (!create) {
+        // 加入前先查房间：从未创建过的房间号（roomId 仍是占位 ROOM）直接提示，避免两人各进各的空房间
+        const info = await fetchRoomInfo(id);
+        if (info && info.roomId === "ROOM") {
+          throw new Error(`房间 #${id} 不存在：请核对房主分享的 5 位房间号，或由其中一人先点击「创建双人房间」`);
+        }
+      }
       const c = new RoomClient();
       clientRef.current = c;
       c.subscribe((st) => setS(st));
@@ -369,8 +376,20 @@ export default function App() {
         setConn(st);
         setConnDetail(detail ?? "");
       });
-      const first = await c.connect(id, name.trim() || "玩家", pushToast);
-      setS(first);
+      try {
+        const first = await c.connect(id, name.trim() || "玩家", pushToast);
+        setS(first);
+      } catch (e) {
+        c.close();
+        clientRef.current = null;
+        // 握手被拒时浏览器读不到 409 正文，这里补查一次房间概要给出明确原因
+        const info = await fetchRoomInfo(id);
+        const humans = info?.players.filter((p) => !p.isAI) ?? [];
+        if (humans.length >= 2) {
+          throw new Error(`房间 #${id} 已满：已有两位真人玩家（若有人刚关闭页面，约 1 分钟后席位才会释放；也可以让房主新建一个房间）`);
+        }
+        throw e;
+      }
     } catch (e) {
       setLobbyError(e instanceof Error ? e.message : "连接失败");
     } finally {
@@ -487,7 +506,7 @@ export default function App() {
             <input
               value={room}
               maxLength={8}
-              placeholder="创建后分享给队友"
+              placeholder="填入队友分享的 5 位房间号"
               onChange={(e) => setRoom(e.target.value.toUpperCase())}
             />
           </label>
