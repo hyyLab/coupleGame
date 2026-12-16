@@ -47,6 +47,8 @@ interface GhostVisual {
   sprite?: Phaser.GameObjects.Image;
   /** 矢量回退形态（位图加载失败时使用，保证不出现丢失贴图方块） */
   vector?: Phaser.GameObjects.Container;
+  /** 精灵/矢量本体的基础缩放（小鬼更小、分身略小、普通猛鬼为 1；呼吸缩放以此为基础） */
+  artScale: number;
   fromX: number;
   fromY: number;
   toX: number;
@@ -56,6 +58,14 @@ interface GhostVisual {
   moving: boolean;
   phase: number;
   flashUntil: number;
+}
+
+interface FloatText {
+  obj: Phaser.GameObjects.Text;
+  start: number;
+  duration: number;
+  fromY: number;
+  rise: number;
 }
 
 interface PulseItem {
@@ -112,10 +122,15 @@ export class GameScene extends Phaser.Scene {
   /** 特效层独立于每帧重建的地图层，避免特效被快照重绘清除 */
   private fxLayer?: Phaser.GameObjects.Container;
   private fx: FxEffect[] = [];
+  /** 飘字反馈（击退赏金 / 召唤 / 成长），纯视觉爽点 */
+  private floatTexts: FloatText[] = [];
   /** 上一份快照的建筑 / 地面奖励 / 猛鬼，用于生成被毁、被拾取、被击退的矢量反馈特效 */
   private prevBuildings = new Map<string, { x: number; y: number }>();
   private prevLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
-  private prevGhosts = new Map<string, { x: number; y: number; hp: number; color: number }>();
+  private prevGhosts = new Map<
+    string,
+    { x: number; y: number; hp: number; color: number; growth: number; summonKind: string | null; level: number }
+  >();
   /** React 注入：点击地图格回调（全局格坐标） */
   public cellClick?: (x: number, y: number) => void;
   /** React 注入：当前玩家 id（高亮自己，镜头跟随） */
@@ -320,7 +335,7 @@ export class GameScene extends Phaser.Scene {
       const pulse = Math.sin(time / 260 + visual.phase) * 0.045;
       const art = visual.sprite ?? visual.vector;
       if (art) {
-        art.setScale(1 + pulse, 1 - pulse);
+        art.setScale(visual.artScale * (1 + pulse), visual.artScale * (1 - pulse));
         art.setAngle(Math.sin(time / (moving ? 78 : 420) + visual.phase) * (moving ? 4 : 1.5));
       }
       if (visual.sprite) {
@@ -357,6 +372,18 @@ export class GameScene extends Phaser.Scene {
       if (t >= 1) {
         e.obj.destroy(true);
         this.fx.splice(i, 1);
+      }
+    }
+    // 飘字反馈（击退赏金 / 召唤 / 成长）：上浮并淡出
+    for (let i = this.floatTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatTexts[i];
+      const t = Math.min(1, Math.max(0, (time - ft.start) / ft.duration));
+      const ease = 1 - Math.pow(1 - t, 2);
+      ft.obj.y = ft.fromY - ft.rise * ease;
+      ft.obj.setAlpha(t < 0.65 ? 1 : Math.max(0, (1 - t) / 0.35));
+      if (t >= 1) {
+        ft.obj.destroy();
+        this.floatTexts.splice(i, 1);
       }
     }
     // 玩家角色：在相邻快照之间插值，移动时轻微弹跳，上床后静止
@@ -425,17 +452,14 @@ export class GameScene extends Phaser.Scene {
 
     g.fillStyle(0x08111d);
     g.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
-    // 背景暗砖（非走廊、非房间内部、非房门）
+    // 实心围墙：除走廊、宿舍内部与房门外，地图其余格子全部画成围墙块（宿舍围墙 + 填充围墙连成一体），
+    // 不再有深色暗砖“阴影”空白区；玩家不想让去的区域一眼就是走不通的厚墙。
+    const dormWallKeys = new Set<string>();
+    for (const layout of DORM_LAYOUTS) for (const w of layout.walls) dormWallKeys.add(`${w.x},${w.y}`);
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 0; x < GRID_COLS; x++) {
-        if (isCorridorCell(x, y)) continue;
-        if (dormAtCell(x, y)) continue;
-        const px = x * CELL;
-        const py = y * CELL;
-        g.fillStyle((x + y) % 2 === 0 ? 0x0d1826 : 0x101c2c);
-        g.fillRect(px, py, CELL, CELL);
-        g.lineStyle(1, 0x1c2c40, 0.35);
-        g.strokeRect(px + 1, py + 1, CELL - 2, CELL - 2);
+        if (isCorridorCell(x, y) || dormAtCell(x, y)) continue;
+        this.paintWallTile(g, x, y, dormWallKeys.has(`${x},${y}`));
       }
     }
     // 走廊地砖
@@ -480,20 +504,42 @@ export class GameScene extends Phaser.Scene {
     for (const layout of DORM_LAYOUTS) this.paintDormStatic(g, layout);
   }
 
-  private paintDormStatic(g: Phaser.GameObjects.Graphics, layout: DormLayout): void {
-    // 围墙格：厚墙块（不可通行、不可建造）
-    for (const w of layout.walls) {
-      const px = w.x * CELL;
-      const py = w.y * CELL;
-      g.fillStyle(0x24374e, 1);
-      g.fillRect(px, py, CELL, CELL);
-      g.fillStyle(0x314a66, 1);
-      g.fillRect(px + 2, py + 2, CELL - 4, CELL - 4);
-      g.lineStyle(1, 0x486687, 0.75);
-      g.strokeRect(px + 3, py + 3, CELL - 6, CELL - 6);
-      g.fillStyle(0x1a2a3e, 0.85);
-      g.fillRect(px + 4, py + CELL - 7, CELL - 8, 3);
+  /** 单格围墙块：厚石墙质感；宿舍围墙偏蓝更亮（围出房间轮廓），填充围墙为灰蓝石墙并有少量铆钉/裂纹点缀 */
+  private paintWallTile(g: Phaser.GameObjects.Graphics, x: number, y: number, dormWall: boolean): void {
+    const px = x * CELL;
+    const py = y * CELL;
+    const shade = (x + y) % 2 === 0;
+    // 砖缝底色
+    g.fillStyle(dormWall ? 0x1c2d42 : 0x1d2b3d, 1);
+    g.fillRect(px, py, CELL, CELL);
+    // 墙块主体：填充围墙用偏灰的浅石色，和深蓝走廊、蓝色房间地板明显区分（一眼是“走不通的墙”）
+    g.fillStyle(dormWall ? 0x354e6b : shade ? 0x3b4d62 : 0x37495e, 1);
+    g.fillRect(px + 2, py + 2, CELL - 4, CELL - 4);
+    // 顶部高光 + 底部阴影：厚墙立体感
+    g.fillStyle(dormWall ? 0x4f6d90 : 0x50647c, 0.92);
+    g.fillRect(px + 3, py + 3, CELL - 6, 3);
+    g.fillStyle(0x18253a, 0.85);
+    g.fillRect(px + 4, py + CELL - 7, CELL - 8, 3);
+    // 细描边
+    g.lineStyle(1, dormWall ? 0x5a7899 : 0x53677f, 0.6);
+    g.strokeRect(px + 2.5, py + 2.5, CELL - 5, CELL - 5);
+    if (!dormWall) {
+      // 少量铆钉/裂纹点缀，打破大面积重复感
+      const h = ((x * 73856093) ^ (y * 19349663)) & 7;
+      if (h === 0) {
+        g.fillStyle(0x223247, 0.75);
+        g.fillCircle(px + 9, py + 11, 1.7);
+        g.fillCircle(px + CELL - 9, py + CELL - 11, 1.7);
+      } else if (h === 3) {
+        g.lineStyle(1, 0x223247, 0.6);
+        g.lineBetween(px + 8, py + 9, px + 14, py + 15);
+        g.lineBetween(px + 14, py + 15, px + 11, py + 22);
+      }
     }
+  }
+
+  private paintDormStatic(g: Phaser.GameObjects.Graphics, layout: DormLayout): void {
+    // 围墙格已由 paintStatic 统一绘制成厚墙块（与填充围墙连成一体），这里只画房间内部地板与房门格底
     // 房间内部地板（异形：按 cells 逐格绘制；床格颜色更深）
     for (const c of layout.cells) {
       const isBed = layout.bed.some((b) => b.x === c.x && b.y === c.y);
@@ -598,9 +644,12 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // 猛鬼（多只同时渲染）
+    // 猛鬼（多只同时渲染；召唤物先画、本体后画压在上层）
     if (s && s.status === "playing") {
-      for (const ghost of s.ghosts) {
+      const ordered = [...s.ghosts].sort(
+        (a, b) => Number(Boolean(b.summonKind)) - Number(Boolean(a.summonKind)),
+      );
+      for (const ghost of ordered) {
         if (ghost.hp <= 0) continue;
         const flash = this.flashGhosts.has(ghost.id);
         this.flashGhosts.delete(ghost.id);
@@ -1094,7 +1143,7 @@ export class GameScene extends Phaser.Scene {
     return c;
   }
 
-  /** 对比相邻快照，为建筑被毁 / 奖励被拾取 / 猛鬼被击退或出现生成轻量矢量特效 */
+  /** 对比相邻快照，为建筑被毁 / 奖励被拾取 / 猛鬼被击退、出现、召唤、成长生成轻量矢量特效与飘字 */
   private emitStateFx(s: MatchState): void {
     const nextBuildings = new Map<string, { x: number; y: number }>();
     const nextLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
@@ -1124,29 +1173,73 @@ export class GameScene extends Phaser.Scene {
         if (!nextGhostIds.has(id) && prev.hp > 0) {
           const c = this.cellCenter(prev.x, prev.y);
           this.spawnFx("defeat", c.px, c.py, prev.color);
+          // 击退赏金飘字（与服务端一致：普通猛鬼 30+15×关卡 金币，小鬼/分身 8+4×关卡 金币）
+          const coins = prev.summonKind ? 8 + 4 * prev.level : 30 + 15 * prev.level;
+          this.spawnFloatText(c.px, c.py - 18, `击退 +${coins}金`, prev.summonKind ? "#ffe2a8" : "#ffd36a");
         }
       }
       for (const g of s.ghosts) {
-        if (!this.prevGhosts.has(g.id) && g.hp > 0) {
-          const c = this.cellCenter(g.x, g.y);
-          this.spawnFx("pickup", c.px, c.py, pathColor[g.path]);
+        const prev = this.prevGhosts.get(g.id);
+        const c = this.cellCenter(g.x, g.y);
+        if (!prev && g.hp > 0) {
+          if (g.summonKind) {
+            this.spawnFx("summon", c.px, c.py, 0xb58cff);
+            this.spawnFloatText(c.px, c.py - 18, g.summonKind === "clone" ? "分身!" : "小鬼!", "#c9a8ff");
+          } else {
+            this.spawnFx("pickup", c.px, c.py, pathColor[g.path]);
+          }
+        } else if (prev && g.growth > prev.growth) {
+          this.spawnFx("pickup", c.px, c.py, 0xffb86b);
+          this.spawnFloatText(c.px, c.py - 18, `成长 +${g.growth - prev.growth}`, "#ffb86b");
         }
       }
     }
     this.prevBuildings = nextBuildings;
     this.prevLoot = nextLoot;
-    this.prevGhosts = new Map(s.ghosts.map((g) => [g.id, { x: g.x, y: g.y, hp: g.hp, color: pathColor[g.path] }]));
+    this.prevGhosts = new Map(
+      s.ghosts.map((g) => [
+        g.id,
+        {
+          x: g.x,
+          y: g.y,
+          hp: g.hp,
+          color: pathColor[g.path],
+          growth: g.growth ?? 0,
+          summonKind: g.summonKind ?? null,
+          level: g.level,
+        },
+      ]),
+    );
+  }
+
+  /** 飘字反馈：在指定世界坐标生成一条上浮淡出的文字（击退赏金 / 召唤 / 成长），纯视觉爽点 */
+  private spawnFloatText(px: number, py: number, text: string, color: string): void {
+    if (!this.fxLayer || this.floatTexts.length >= 16) return;
+    const obj = this.add
+      .text(px, py, text, {
+        fontSize: "11px",
+        color,
+        fontStyle: "bold",
+        stroke: "#08111d",
+        strokeThickness: 3,
+        resolution: this.renderScale,
+      })
+      .setOrigin(0.5, 0.5);
+    this.fxLayer.add(obj);
+    this.floatTexts.push({ obj, start: this.time.now, duration: 900, fromY: py, rise: 22 });
   }
 
   /** 生成一次性矢量特效：扩散光环 + 中心亮点 + 飞散火花，结束后自动销毁 */
-  private spawnFx(kind: "destroy" | "pickup" | "defeat", px: number, py: number, color: number): void {
+  private spawnFx(kind: "destroy" | "pickup" | "defeat" | "summon", px: number, py: number, color: number): void {
     if (!this.fxLayer || this.fx.length >= 24) return;
     const conf =
       kind === "destroy"
         ? { from: 8, to: 36, duration: 520, sparks: 8, sparkDist: 30, core: 5 }
         : kind === "defeat"
           ? { from: 6, to: 30, duration: 460, sparks: 8, sparkDist: 26, core: 4.5 }
-          : { from: 4, to: 18, duration: 380, sparks: 5, sparkDist: 16, core: 3 };
+          : kind === "summon"
+            ? { from: 5, to: 26, duration: 520, sparks: 7, sparkDist: 22, core: 4 }
+            : { from: 4, to: 18, duration: 380, sparks: 5, sparkDist: 16, core: 3 };
     const obj = this.add.container(px, py);
     const ring = this.add.circle(0, 0, conf.from, color, 0);
     ring.setStrokeStyle(kind === "pickup" ? 2 : 2.5, color, 0.95);
@@ -1184,6 +1277,9 @@ export class GameScene extends Phaser.Scene {
   ): void {
     if (!this.layer) return;
     const color = pathColor[ghost.path];
+    const summonKind = ghost.summonKind ?? null;
+    // 召唤物更小：小鬼最小、分身略小；普通猛鬼保持原尺寸
+    const artScale = summonKind === "imp" ? 0.62 : summonKind === "clone" ? 0.84 : 1;
     const target = this.cellCenter(ghost.x, ghost.y);
     const start = previousPosition ?? { x: target.px, y: target.py };
     const distance = Math.hypot(target.px - start.x, target.py - start.y);
@@ -1191,21 +1287,32 @@ export class GameScene extends Phaser.Scene {
 
     const body = this.add.container(start.x, start.y);
     // 地面阴影（矢量椭圆，增加纵深；随本体一起浮动）
-    body.add(this.add.ellipse(0, 11, 24, 8, 0x000000, 0.3));
+    body.add(this.add.ellipse(0, 11 * artScale, 24 * artScale, 8 * artScale, 0x000000, 0.3));
     // 目标宿舍指示环
-    const ring = this.add.circle(0, 0, 13, color, 0.16);
+    const ring = this.add.circle(0, 0, 13 * artScale, color, 0.16);
     body.add(ring);
-    if (ghost.rage > 70) {
+    if (ghost.rage > 70 && !summonKind) {
       const aura = this.add.circle(0, 0, 16, color, 0.24);
       body.add(aura);
       body.sendToBack(aura);
     }
     if (ghost.stun > 0) {
-      const ice = this.add.circle(0, 0, 15, 0x8cecff, 0.35);
+      const ice = this.add.circle(0, 0, 15 * artScale, 0x8cecff, 0.35);
       body.add(ice);
       body.sendToBack(ice);
     }
-    if (ghost.mode === "retreat" || ghost.mode === "heal") {
+    if (summonKind) {
+      // 召唤物标签：小鬼 / 分身
+      const tag = this.label(0, -27, summonKind === "imp" ? "小鬼" : "分身", {
+        fontSize: "8px",
+        color: summonKind === "imp" ? "#ffd9a0" : "#d9c2ff",
+        fontStyle: "bold",
+        backgroundColor: "rgba(10,19,32,0.82)",
+        padding: { x: 2, y: 1 },
+      });
+      tag.setOrigin(0.5, 0.5);
+      body.add(tag);
+    } else if (ghost.mode === "retreat" || ghost.mode === "heal") {
       const tag = this.label(0, -27, ghost.mode === "heal" ? "回血中" : "残血撤退", {
         fontSize: "8px",
         color: ghost.mode === "heal" ? "#8dffb0" : "#ffb86b",
@@ -1221,23 +1328,35 @@ export class GameScene extends Phaser.Scene {
         body.sendToBack(aura);
       }
     }
+    // 成长层数标记：每层成长在血条左侧点一颗小金星（低关鬼也会缓慢成长）
+    if (!summonKind && ghost.growth > 0) {
+      const pip = this.add.graphics();
+      for (let i = 0; i < Math.min(6, ghost.growth); i++) {
+        pip.fillStyle(0xffd36a, 0.95);
+        pip.fillCircle(-15 + i * 5, -24, 1.8);
+      }
+      body.add(pip);
+    }
     // 优先使用 WebP 精灵图集；若图片加载失败（纹理不存在）则回退为矢量猛鬼，保证地图不缺元素
     let sprite: Phaser.GameObjects.Image | undefined;
     let vector: Phaser.GameObjects.Container | undefined;
     if (this.textures.exists("ghost-atlas")) {
-      sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(28, 28);
+      sprite = this.add.image(0, 0, "ghost-atlas", GHOST_FRAME[ghost.path]).setDisplaySize(28 * artScale, 28 * artScale);
       body.add(sprite);
     } else {
       vector = this.buildGhostVector(color);
+      vector.setScale(artScale);
       body.add(vector);
     }
 
+    const barW = summonKind === "imp" ? 20 : summonKind === "clone" ? 26 : 30;
+    const barY = summonKind === "imp" ? -15 : summonKind === "clone" ? -18 : -19;
     const hp = this.add.graphics();
     const ratio = Math.max(0, ghost.hp / ghost.maxHp);
     hp.fillStyle(0x000000, 0.65);
-    hp.fillRoundedRect(-15, -19, 30, 4, 2);
+    hp.fillRoundedRect(-barW / 2, barY, barW, 4, 2);
     hp.fillStyle(color);
-    hp.fillRoundedRect(-15, -19, 30 * ratio, 4, 2);
+    hp.fillRoundedRect(-barW / 2, barY, barW * ratio, 4, 2);
     body.add(hp);
 
     this.layer.add(body);
@@ -1245,6 +1364,7 @@ export class GameScene extends Phaser.Scene {
       container: body,
       sprite,
       vector,
+      artScale,
       fromX: start.x,
       fromY: start.y,
       toX: target.px,

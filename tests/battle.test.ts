@@ -28,7 +28,15 @@ import {
   doorUpgradeCost,
   dormFreeCells,
   dormLayout,
+  ghostCanClone,
+  ghostGrowInterval,
+  ghostGrowthGain,
+  ghostImpCount,
+  ghostKillBounty,
+  ghostSummonCap,
+  ghostSummonInterval,
   isCorridorCell,
+  isWalkableCell,
   pickupLimit,
 } from "../src/game/catalog";
 import type { DormState, GhostState, GroundLoot, Loot, MatchState, PlayerState } from "../src/game/types";
@@ -1437,5 +1445,159 @@ describe("AI 伙伴行为", () => {
     standAt(s.players.find((p) => p.id === "a")!, humanLoot!);
     applyAction(s, "a", { type: "pickup-loot", lootId: humanLoot!.id });
     expect(humanLoot!.claimedBy).toBe("a");
+  });
+});
+
+describe("猛鬼成长、召唤与击退赏金（低级关卡同样生效，数值更小更慢）", () => {
+  it("成长与召唤曲线：低级关卡成长更慢、数值更小；关卡越高成长越快越强", () => {
+    expect(ghostGrowInterval(1)).toBeGreaterThan(ghostGrowInterval(9));
+    expect(ghostSummonInterval(1)).toBeGreaterThan(ghostSummonInterval(9));
+    expect(ghostGrowthGain(1).attack).toBe(1);
+    expect(ghostGrowthGain(1).attack).toBeLessThan(ghostGrowthGain(10).attack);
+    expect(ghostGrowthGain(1).hpRatio).toBeLessThan(ghostGrowthGain(10).hpRatio);
+    expect(ghostGrowthGain(1).healRatio).toBeLessThan(ghostGrowthGain(10).healRatio);
+    expect(ghostImpCount(1)).toBe(1);
+    expect(ghostImpCount(5)).toBe(2);
+    expect(ghostImpCount(9)).toBe(3);
+    expect(ghostCanClone(1)).toBe(false);
+    expect(ghostCanClone(3)).toBe(true);
+    expect(ghostSummonCap(1)).toBe(2);
+    expect(ghostSummonCap(7)).toBeGreaterThan(ghostSummonCap(1));
+    // 新生成的猛鬼自带成长 / 召唤计时
+    const s = makePlaying();
+    const g = ghost(s);
+    expect(g.growth).toBe(0);
+    expect(g.growCd).toBe(ghostGrowInterval(g.level));
+    expect(g.summonCd).toBe(ghostSummonInterval(g.level));
+    expect(g.summonKind ?? null).toBeNull();
+    expect(g.summonerId ?? null).toBeNull();
+  });
+
+  it("低级关卡猛鬼在战斗中缓慢成长：攻击/生命上限小幅提高并回血", () => {
+    const s = makePlaying();
+    const ent = entry();
+    const g = placeGhost(s, "dorm-1", ent.x, ent.y, { attack: 20, hp: 200, maxHp: 1000, level: 1, healCd: 99 });
+    g.growth = 0;
+    g.growCd = ghostGrowInterval(1);
+    g.summonCd = 999;
+    g.rage = 0;
+    const interval = ghostGrowInterval(1);
+    // 成长间隔内不会提前触发
+    for (let i = 0; i < interval - 1; i++) tick(s);
+    expect(g.growth).toBe(0);
+    expect(g.attack).toBe(20);
+    // 到达成长间隔：获得第 1 层成长（攻击 +1、生命上限 +1.9%、并回复少量生命）
+    const hpBefore = g.hp;
+    const maxBefore = g.maxHp;
+    const gain = ghostGrowthGain(1);
+    tick(s);
+    expect(g.growth).toBe(1);
+    expect(g.attack).toBe(20 + gain.attack);
+    const maxGain = Math.max(1, Math.round(maxBefore * gain.hpRatio));
+    expect(g.maxHp).toBe(maxBefore + maxGain);
+    expect(g.hp).toBe(Math.min(g.maxHp, hpBefore + maxGain + Math.max(1, Math.round(g.maxHp * gain.healRatio))));
+    expect(g.hp).toBeGreaterThan(hpBefore);
+    expect(g.growCd).toBe(interval);
+    expect(s.log.some((l) => l.includes("在战斗中成长"))).toBe(true);
+  });
+
+  it("低级关卡猛鬼会召唤小鬼协战：Lv1 召 1 只小鬼，Lv3 起额外召唤分身，召唤物随召唤者消散", () => {
+    // Lv1：只召唤 1 只小鬼
+    const s1 = makePlaying();
+    const ent1 = entry();
+    const g1 = placeGhost(s1, "dorm-1", ent1.x, ent1.y, {
+      attack: 20,
+      hp: 5000,
+      maxHp: 5000,
+      level: 1,
+      retargetCd: 99,
+      healCd: 99,
+    });
+    g1.summonCd = 1;
+    g1.growCd = 999;
+    g1.rage = 0;
+    tick(s1);
+    expect(g1.summonCd).toBe(ghostSummonInterval(1));
+    expect(s1.ghosts).toHaveLength(2);
+    const imp = s1.ghosts.find((x) => x.summonKind === "imp")!;
+    expect(imp).toBeTruthy();
+    expect(imp.summonerId).toBe(g1.id);
+    expect(imp.targetDormId).toBe("dorm-1");
+    expect(imp.level).toBe(1);
+    expect(imp.maxHp).toBe(Math.round(5000 * 0.12 + 10));
+    expect(imp.attack).toBe(Math.round(20 * 0.25));
+    expect(imp.speed).toBeGreaterThan(g1.speed);
+    expect(isWalkableCell(Math.round(imp.x), Math.round(imp.y))).toBe(true);
+    expect(s1.log.some((l) => l.includes("发动【召唤】") && l.includes("1 只小鬼"))).toBe(true);
+    // 小鬼随后走到门外撞门点，与本体一起撞门
+    const door0 = dorm(s1).doorHp;
+    tick(s1);
+    const door1 = dorm(s1).doorHp;
+    tick(s1);
+    const door2 = dorm(s1).doorHp;
+    expect(door1).toBeLessThan(door0);
+    expect(door2).toBeLessThan(door1 - 20);
+
+    // Lv3：召唤 1 个分身 + 1 只小鬼；召唤物不会再次召唤，随召唤者被击退而消散
+    const s3 = makePlaying();
+    const ent3 = entry();
+    const g3 = placeGhost(s3, "dorm-1", ent3.x, ent3.y, {
+      attack: 40,
+      hp: 8000,
+      maxHp: 8000,
+      level: 3,
+      retargetCd: 99,
+      healCd: 99,
+    });
+    g3.summonCd = 1;
+    g3.growCd = 999;
+    g3.rage = 0;
+    tick(s3);
+    const clone = s3.ghosts.find((x) => x.summonKind === "clone")!;
+    const imp3 = s3.ghosts.find((x) => x.summonKind === "imp")!;
+    expect(clone).toBeTruthy();
+    expect(imp3).toBeTruthy();
+    expect(clone.maxHp).toBe(Math.round(8000 * 0.35));
+    expect(clone.attack).toBe(Math.round(40 * 0.45));
+    expect(clone.summonerId).toBe(g3.id);
+    expect(clone.speed).toBe(g3.speed);
+    expect(clone.summonCd).toBeGreaterThan(1000);
+    expect(imp3.summonCd).toBeGreaterThan(1000);
+    // 召唤者被击退：小鬼与分身随之消散，关卡结算
+    g3.hp = 0;
+    tick(s3);
+    expect(s3.ghosts).toHaveLength(0);
+    expect(s3.log.some((l) => l.includes("随主人消散"))).toBe(true);
+    expect(s3.wave).toBe(2);
+  });
+
+  it("击退赏金与连杀播报：炮塔击退猛鬼给宿舍发金币与闪电，同时击退多只触发双杀", () => {
+    const s = makePlaying();
+    const layout = dormLayout("dorm-1");
+    applyAction(s, "a", { type: "build", kind: "turret", x: layout.inside.x, y: layout.inside.y });
+    const ent = layout.entry;
+    const g1 = placeGhost(s, "dorm-1", ent.x, ent.y, { hp: 5, maxHp: 100, attack: 10, level: 1, retargetCd: 99 });
+    // 第二只猛鬼在远处走廊（本 tick 不会被炮塔打到）
+    s.ghosts.push({ ...g1, id: "ghost-far", hp: 500, maxHp: 500, x: 31, y: 20, lastHitDorm: null });
+    const d = dorm(s);
+    const coinsBefore = d.coins;
+    const lightningBefore = d.lightning;
+    tick(s);
+    const bounty = ghostKillBounty(1, null);
+    expect(bounty).toEqual({ coins: 45, lightning: 1 });
+    expect(ghostKillBounty(1, "imp")).toEqual({ coins: 12, lightning: 0 });
+    expect(d.coins).toBe(coinsBefore + bedIncomePerSecond(1) + bounty.coins);
+    expect(d.lightning).toBe(lightningBefore + bounty.lightning);
+    expect(s.log.some((l) => l.includes("击退赏金") && l.includes("+45 金币") && l.includes("+1 闪电"))).toBe(true);
+
+    // 同一 tick 击退两只猛鬼：触发连杀播报并结算下一关
+    const s2 = makePlaying();
+    applyAction(s2, "a", { type: "build", kind: "turret", x: layout.inside.x, y: layout.inside.y });
+    const g2 = placeGhost(s2, "dorm-1", ent.x, ent.y, { hp: 5, maxHp: 100, attack: 10, level: 1, retargetCd: 99 });
+    s2.ghosts.push({ ...g2, id: "ghost-extra-3", hp: 5, maxHp: 100 });
+    tick(s2);
+    expect(s2.ghosts).toHaveLength(0);
+    expect(s2.log.some((l) => l.includes("双杀"))).toBe(true);
+    expect(s2.wave).toBe(2);
   });
 });

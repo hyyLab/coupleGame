@@ -369,6 +369,26 @@ export function isWalkableCell(x: number, y: number): boolean {
   return dormAtCell(x, y) !== undefined;
 }
 
+/**
+ * 实心围墙格：除走廊、宿舍内部与房门外，地图上其余所有格子都是围墙
+ * （宿舍围墙 + 空白区域填充围墙），不再保留任何“阴影/空白”地块。
+ */
+export function isSolidWallCell(x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) return false;
+  return !isCorridorCell(x, y) && !dormAtCell(x, y);
+}
+
+/** 全部实心围墙格（宿舍围墙 + 空白区域填充围墙） */
+export function solidWallCells(): Cell[] {
+  const cells: Cell[] = [];
+  for (let y = 0; y < GRID_ROWS; y++) {
+    for (let x = 0; x < GRID_COLS; x++) {
+      if (isSolidWallCell(x, y)) cells.push({ x, y });
+    }
+  }
+  return cells;
+}
+
 /* ------------------------------------------------------------------ */
 /* 建筑与经济常量                                                       */
 /* ------------------------------------------------------------------ */
@@ -410,6 +430,64 @@ export const GHOST_HEAL_RATE = 0.12;
 export const GHOST_RETREAT_SPEED_MULT = 1.5;
 /** 猛鬼在房门外的撞门判定距离（到门外走廊入口格中心，格） */
 export const DOOR_ATTACK_RANGE = 0.6;
+
+/* ------------------------------------------------------------------ */
+/* 猛鬼成长 / 回血 / 召唤（低级关卡同样会成长，只是更慢、数值更小）      */
+/* ------------------------------------------------------------------ */
+/** 战斗成长基础间隔（秒）：Lv1 每 18 秒成长 1 次；关卡越高间隔越短（最快 8 秒） */
+export const GHOST_GROW_BASE_INTERVAL = 18;
+export function ghostGrowInterval(level: number): number {
+  return Math.max(8, GHOST_GROW_BASE_INTERVAL - Math.floor((Math.max(1, level) - 1) * 0.8));
+}
+
+export interface GhostGrowthGain {
+  /** 每次成长增加的攻击力（Lv1 +1，Lv4 +2，Lv7 +3 …） */
+  attack: number;
+  /** 每次成长增加的生命上限比例（Lv1 1.9%，随关卡小幅提高，最高 6%） */
+  hpRatio: number;
+  /** 每次成长回复的生命比例（Lv1 2.3%，随关卡小幅提高，最高 6%） */
+  healRatio: number;
+}
+
+export function ghostGrowthGain(level: number): GhostGrowthGain {
+  const lv = Math.max(1, level);
+  return {
+    attack: 1 + Math.floor((lv - 1) / 3),
+    hpRatio: 0.015 + Math.min(0.045, lv * 0.004),
+    healRatio: 0.02 + Math.min(0.04, lv * 0.003),
+  };
+}
+
+/** 召唤冷却基础值（秒）：Lv1 每 26 秒召唤 1 次；关卡越高越快（最快 10 秒） */
+export const GHOST_SUMMON_BASE_INTERVAL = 26;
+export function ghostSummonInterval(level: number): number {
+  return Math.max(10, GHOST_SUMMON_BASE_INTERVAL - Math.floor((Math.max(1, level) - 1) * 1.2));
+}
+
+/** 单只猛鬼同时最多保留的召唤物数量（Lv1 2 个，随关卡缓慢提高） */
+export function ghostSummonCap(level: number): number {
+  return 2 + Math.floor((Math.max(1, level) - 1) / 2);
+}
+
+/** 一次召唤的小鬼数量（Lv1~4：1 只，Lv5~8：2 只，Lv9+：3 只） */
+export function ghostImpCount(level: number): number {
+  return 1 + Math.floor((Math.max(1, level) - 1) / 4);
+}
+
+/** Lv3 起猛鬼可召唤分身（低级关卡只能召唤小鬼） */
+export function ghostCanClone(level: number): boolean {
+  return Math.max(1, level) >= 3;
+}
+
+/** 全场合计召唤物上限（防止画面被塞满） */
+export const GHOST_SUMMON_GLOBAL_CAP = 20;
+
+/** 击退赏金（爽点）：普通猛鬼掉落金币 + 闪电，小鬼/分身只掉落少量金币 */
+export function ghostKillBounty(level: number, summonKind?: string | null): { coins: number; lightning: number } {
+  const lv = Math.max(1, level);
+  if (summonKind === "imp" || summonKind === "clone") return { coins: 8 + 4 * lv, lightning: 0 };
+  return { coins: 30 + 15 * lv, lightning: 1 };
+}
 
 /** 每关每人地面奖励拾取额度：每 3 关增加 1 件 */
 export function pickupLimit(wave: number): number {

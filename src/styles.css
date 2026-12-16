@@ -954,6 +954,8 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .ghost-list{display:grid;gap:8px;margin-top:0}
 .ghost-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px 10px;padding:11px 12px;border:1px solid rgba(132,162,194,.14);border-radius:12px;background:linear-gradient(110deg,rgba(27,43,62,.85),rgba(10,23,37,.9));font-size:11px}
 .ghost-row b{font-size:12px}
+.ghost-row.summon{padding:8px 10px;border-style:dashed;border-color:rgba(181,140,255,.32);background:linear-gradient(110deg,rgba(38,30,62,.78),rgba(10,23,37,.9));font-size:10.5px}
+.ghost-row.summon b{font-size:11px;font-weight:600}
 .ghost-row .hpbar{grid-column:1/-1;width:100%;height:7px}
 .ghost-row .hpbar i{background:linear-gradient(90deg,#e45b67,#ff9b78)}
 .dorm-overview .dorm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}

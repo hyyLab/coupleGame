@@ -1,6 +1,8 @@
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
 export type BuildingKind = "turret" | "frost" | "repair" | "generator" | "wall" | "console" | "mine" | "laser";
 export type GhostPath = "brute" | "shade" | "corrosive" | "frost";
+/** 猛鬼召唤物类型：imp 小鬼（弱小快速）/ clone 分身（继承本体部分属性） */
+export type GhostSummonKind = "imp" | "clone";
 export type BoxKind = "normal" | "advanced" | "dream" | "team" | "abyss";
 
 /** 整局状态：lobby 选房准备 → playing 守夜中 → ended 所有真人阵亡 */
@@ -94,6 +96,18 @@ export interface GhostState {
   healCd: number;
   /** 当前行为：attack 进攻 / retreat 残血撤回出生点 / heal 在出生点回血 */
   mode: "attack" | "retreat" | "heal";
+  /** 战斗成长层数：每过一段战斗时间获得 1 层（小幅提升攻击/生命上限并回血；低级关卡更慢、更少） */
+  growth: number;
+  /** 距离下次战斗成长还剩多少 tick */
+  growCd: number;
+  /** 距离下次召唤还剩多少 tick */
+  summonCd: number;
+  /** 召唤物类型（普通猛鬼为 null/缺省） */
+  summonKind?: GhostSummonKind | null;
+  /** 召唤者 id（召唤物随召唤者被击退而消散；普通猛鬼为空） */
+  summonerId?: string | null;
+  /** 最近一次对本鬼造成伤害的宿舍 id（击退赏金归属） */
+  lastHitDorm?: string | null;
 }
 
 export interface GroundLoot {

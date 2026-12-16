@@ -603,7 +603,8 @@ export default function App() {
   const connectedCount = humans.filter((p) => p.connected).length;
   const bothReady = humans.length === 2 && humans.every((p) => p.ready);
   const boxRes = myDorm ?? { coins: 0, tech: 0, teamEnergy: 0, abyssShards: 0, lightning: 0 };
-  const ghostCount = s.ghosts.length;
+  const summonCount = s.ghosts.filter((g) => g.summonKind).length;
+  const ghostCount = s.ghosts.length - summonCount;
   const myQuota = pickupLimit(s.wave);
   const corridorLoot = s.groundLoot ?? [];
   const unclaimedLoot = corridorLoot.filter((l) => !l.claimedBy);
@@ -1038,6 +1039,7 @@ export default function App() {
               </span>
               <span>
                 猛鬼 <b>{ghostCount}</b> 只
+                {summonCount > 0 ? ` · 召唤物 ${summonCount} 只` : ""}
                 {inPickPhase ? "（准备结束后来袭）" : ""}
               </span>
               <span>击退全部猛鬼：所有人回到大厅重生，双方再准备开始下一关；每间宿舍团队能量 +1、深渊碎片 +1，并重置局内资源</span>
@@ -1177,7 +1179,7 @@ export default function App() {
             <summary>
               <span className="fold-title">猛鬼情报</span>
               <span className="tag">
-                {inPickPhase ? `准备 ${s.pickLeft}s` : `猛鬼 ${ghostCount} 只`}
+                {inPickPhase ? `准备 ${s.pickLeft}s` : `猛鬼 ${ghostCount} 只${summonCount > 0 ? ` + 召唤物 ${summonCount}` : ""}`}
               </span>
             </summary>
             <div className="fold-body">
@@ -1191,27 +1193,35 @@ export default function App() {
                 </p>
               ) : (
                 <div className="ghost-list">
-                  {s.ghosts.map((g) => (
-                    <div key={g.id} className="ghost-row">
-                      <b style={{ color: pathHex(g.path) }}>
-                        {pathNames[g.path]}猛鬼 · Lv{g.level}
-                      </b>
-                      <span>目标 {s.dorms.find((d) => d.id === g.targetDormId)?.name ?? "?"}</span>
-                      <span>
-                        生命 {Math.ceil(g.hp)}/{g.maxHp}
-                      </span>
-                      <span>攻击 {g.attack}</span>
-                      <span>怒气 {Math.round(g.rage)}%</span>
-                      <span>进化 {g.evolution}</span>
-                      {g.stun > 0 && <em>冻结 {g.stun}s</em>}
-                      {g.boost > 0 && <em>狂怒 {g.boost}s</em>}
-                      {g.mode === "retreat" && <em>残血撤退</em>}
-                      {g.mode === "heal" && <em>回血中（冷却 {Math.max(0, Math.ceil(g.healCd ?? 0))}s）</em>}
-                      <span className="hpbar">
-                        <i style={{ width: `${Math.max(0, Math.min(100, (g.hp / g.maxHp) * 100))}%` }} />
-                      </span>
-                    </div>
-                  ))}
+                  {s.ghosts.map((g) => {
+                    const kindLabel = g.summonKind === "imp" ? "小鬼" : g.summonKind === "clone" ? "分身" : "猛鬼";
+                    const minions = g.summonKind ? 0 : s.ghosts.filter((x) => x.summonerId === g.id).length;
+                    return (
+                      <div key={g.id} className={`ghost-row ${g.summonKind ? "summon" : ""}`}>
+                        <b style={{ color: pathHex(g.path) }}>
+                          {pathNames[g.path]}{kindLabel} · Lv{g.level}
+                          {g.summonKind ? "（召唤物）" : ""}
+                        </b>
+                        <span>目标 {s.dorms.find((d) => d.id === g.targetDormId)?.name ?? "?"}</span>
+                        <span>
+                          生命 {Math.ceil(g.hp)}/{g.maxHp}
+                        </span>
+                        <span>攻击 {g.attack}</span>
+                        <span>怒气 {Math.round(g.rage)}%</span>
+                        <span>成长 {g.growth ?? 0}</span>
+                        <span>进化 {g.evolution}</span>
+                        {!g.summonKind && <span>召唤 {Math.max(0, Math.ceil(g.summonCd ?? 0))}s</span>}
+                        {minions > 0 && <em>召唤物 {minions} 只</em>}
+                        {g.stun > 0 && <em>冻结 {g.stun}s</em>}
+                        {g.boost > 0 && <em>狂怒 {g.boost}s</em>}
+                        {g.mode === "retreat" && <em>残血撤退</em>}
+                        {g.mode === "heal" && <em>回血中（冷却 {Math.max(0, Math.ceil(g.healCd ?? 0))}s）</em>}
+                        <span className="hpbar">
+                          <i style={{ width: `${Math.max(0, Math.min(100, (g.hp / g.maxHp) * 100))}%` }} />
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

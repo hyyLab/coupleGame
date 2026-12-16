@@ -20,6 +20,7 @@ import {
   GHOST_RETREAT_RATIO,
   GHOST_RETREAT_SPEED_MULT,
   GHOST_SPAWNS,
+  GHOST_SUMMON_GLOBAL_CAP,
   GRID_COLS,
   GRID_ROWS,
   LASER_DAMAGE_PER_LEVEL,
@@ -46,9 +47,17 @@ import {
   dormFreeCells,
   dormLayout,
   dupeCoins,
+  ghostCanClone,
+  ghostGrowInterval,
+  ghostGrowthGain,
+  ghostImpCount,
+  ghostKillBounty,
+  ghostSummonCap,
+  ghostSummonInterval,
   isBedCell,
   isCorridorCell,
   isDormInterior,
+  isDoorCell,
   isWalkableCell,
   lootQualityWeights,
   pickupLimit,
@@ -728,28 +737,37 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     const rawGhosts = Array.isArray(r.ghosts) ? (r.ghosts as Partial<GhostState>[]) : [];
     const ghosts: GhostState[] = rawGhosts
       .filter((g) => g && typeof g.hp === "number" && g.hp > 0)
-      .map((g, i) => ({
-        id: g.id ?? `ghost-restored-${i}`,
-        hp: g.hp ?? 1,
-        maxHp: g.maxHp ?? g.hp ?? 1,
-        attack: g.attack ?? 10,
-        path: (g.path as GhostPath) ?? "brute",
-        evolution: g.evolution ?? 0,
-        rage: g.rage ?? 0,
-        x: g.x ?? GHOST_SPAWNS[0].x,
-        y: g.y ?? GHOST_SPAWNS[0].y,
-        speed: g.speed ?? GHOST_BASE_SPEED,
-        stun: g.stun ?? 0,
-        boost: g.boost ?? 0,
-        targetDormId: g.targetDormId ?? dorms[0].id,
-        retargetCd: g.retargetCd ?? 8,
-        killCd: g.killCd ?? 8,
-        level: g.level ?? (typeof r.wave === "number" ? r.wave : 1),
-        homeX: typeof g.homeX === "number" ? g.homeX : GHOST_SPAWNS[i % GHOST_SPAWNS.length].x,
-        homeY: typeof g.homeY === "number" ? g.homeY : GHOST_SPAWNS[i % GHOST_SPAWNS.length].y,
-        healCd: typeof g.healCd === "number" ? g.healCd : 0,
-        mode: g.mode === "retreat" || g.mode === "heal" ? g.mode : "attack",
-      }));
+      .map((g, i) => {
+        const level = g.level ?? (typeof r.wave === "number" ? r.wave : 1);
+        return {
+          id: g.id ?? `ghost-restored-${i}`,
+          hp: g.hp ?? 1,
+          maxHp: g.maxHp ?? g.hp ?? 1,
+          attack: g.attack ?? 10,
+          path: (g.path as GhostPath) ?? "brute",
+          evolution: g.evolution ?? 0,
+          rage: g.rage ?? 0,
+          x: g.x ?? GHOST_SPAWNS[0].x,
+          y: g.y ?? GHOST_SPAWNS[0].y,
+          speed: g.speed ?? GHOST_BASE_SPEED,
+          stun: g.stun ?? 0,
+          boost: g.boost ?? 0,
+          targetDormId: g.targetDormId ?? dorms[0].id,
+          retargetCd: g.retargetCd ?? 8,
+          killCd: g.killCd ?? 8,
+          level,
+          homeX: typeof g.homeX === "number" ? g.homeX : GHOST_SPAWNS[i % GHOST_SPAWNS.length].x,
+          homeY: typeof g.homeY === "number" ? g.homeY : GHOST_SPAWNS[i % GHOST_SPAWNS.length].y,
+          healCd: typeof g.healCd === "number" ? g.healCd : 0,
+          mode: g.mode === "retreat" || g.mode === "heal" ? g.mode : "attack",
+          growth: typeof g.growth === "number" ? g.growth : 0,
+          growCd: typeof g.growCd === "number" ? g.growCd : ghostGrowInterval(level),
+          summonCd: typeof g.summonCd === "number" ? g.summonCd : ghostSummonInterval(level),
+          summonKind: g.summonKind === "imp" || g.summonKind === "clone" ? g.summonKind : null,
+          summonerId: typeof g.summonerId === "string" ? g.summonerId : null,
+          lastHitDorm: typeof g.lastHitDorm === "string" ? g.lastHitDorm : null,
+        };
+      });
     const players = (Array.isArray(r.players) ? (r.players as PlayerState[]) : []).map((p) => {
       const next = { ...p, dormId: p.dormId ?? null };
       ensurePlayerMovement(next);
@@ -844,6 +862,12 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
             homeY: GHOST_SPAWNS[0].y,
             healCd: 0,
             mode: "attack",
+            growth: 0,
+            growCd: ghostGrowInterval(typeof r.wave === "number" ? r.wave : 1),
+            summonCd: ghostSummonInterval(typeof r.wave === "number" ? r.wave : 1),
+            summonKind: null,
+            summonerId: null,
+            lastHitDorm: null,
           },
         ]
       : [];
@@ -1383,6 +1407,12 @@ export function spawnWave(s: MatchState): void {
       homeY: spawn.y,
       healCd: 0,
       mode: "attack",
+      growth: 0,
+      growCd: ghostGrowInterval(s.wave),
+      summonCd: ghostSummonInterval(s.wave),
+      summonKind: null,
+      summonerId: null,
+      lastHitDorm: null,
     });
     targetNames.push(target.name);
   }
@@ -1432,10 +1462,51 @@ function onWaveCleared(s: MatchState): void {
 }
 
 function removeDeadGhosts(s: MatchState): void {
-  const dead = s.ghosts.filter((g) => g.hp <= 0);
-  if (dead.length === 0) return;
-  s.ghosts = s.ghosts.filter((g) => g.hp > 0);
-  for (const g of dead) pushLog(s, `一只${pathNames[g.path]}猛鬼被击退`);
+  const killed = s.ghosts.filter((g) => g.hp <= 0);
+  if (killed.length === 0) return;
+  const deadIds = new Set(killed.map((g) => g.id));
+  const vanished = new Set<string>();
+  // 召唤物随召唤者一起消散（级联处理：主人被击退后，其小鬼与分身不会继续留在场上）
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const g of s.ghosts) {
+      if (deadIds.has(g.id) || !g.summonerId) continue;
+      const ownerAlive = s.ghosts.some((o) => o.id === g.summonerId && o.hp > 0);
+      if (deadIds.has(g.summonerId) || !ownerAlive) {
+        deadIds.add(g.id);
+        vanished.add(g.id);
+        changed = true;
+      }
+    }
+  }
+  const dead = s.ghosts.filter((g) => deadIds.has(g.id));
+  s.ghosts = s.ghosts.filter((g) => !deadIds.has(g.id));
+  let mainKills = 0;
+  for (const g of dead) {
+    const kindLabel = g.summonKind === "imp" ? "小鬼" : g.summonKind === "clone" ? "分身" : "猛鬼";
+    if (vanished.has(g.id)) {
+      pushLog(s, `一只${pathNames[g.path]}${kindLabel}随主人消散`);
+      continue;
+    }
+    pushLog(s, `一只${pathNames[g.path]}${kindLabel}被击退`);
+    // 击退赏金（爽点）：归最近对本鬼造成伤害的宿舍（炮塔 / 激光炮 / 电磁脉冲）
+    const dorm = g.lastHitDorm ? s.dorms.find((d) => d.id === g.lastHitDorm) : undefined;
+    const bounty = ghostKillBounty(g.level, g.summonKind);
+    if (dorm && dorm.status === "active") {
+      dorm.coins += bounty.coins;
+      if (bounty.lightning > 0) dorm.lightning += bounty.lightning;
+      pushLog(
+        s,
+        `击退赏金：${dorm.name} +${bounty.coins} 金币${bounty.lightning > 0 ? ` +${bounty.lightning} 闪电` : ""}`,
+      );
+    }
+    if (!g.summonKind) mainKills++;
+  }
+  // 连杀播报（爽点）：同一秒内击退多只猛鬼
+  if (mainKills >= 2) {
+    pushLog(s, `${mainKills >= 4 ? "团灭" : mainKills === 3 ? "三杀" : "双杀"}！一口气击退 ${mainKills} 只猛鬼！`);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1486,39 +1557,183 @@ function castSkill(s: MatchState, ghost: GhostState, dorm: DormState): void {
   }
 }
 
-function updateGhost(s: MatchState, ghost: GhostState): void {
-  // 回血冷却递减（一次回血结束后进入冷却，冷却期内即使残血也不会再撤退）
-  if (ghost.healCd > 0) ghost.healCd--;
+/** 战斗成长：每过一段战斗时间获得 1 层成长，小幅提升攻击/生命上限并回复少量生命（低级关卡同样会成长，只是更慢更少）。 */
+function applyGhostGrowth(s: MatchState, ghost: GhostState): void {
+  ghost.growth++;
+  const gain = ghostGrowthGain(ghost.level);
+  ghost.attack += gain.attack;
+  const maxGain = Math.max(1, Math.round(ghost.maxHp * gain.hpRatio));
+  ghost.maxHp += maxGain;
+  const heal = Math.max(1, Math.round(ghost.maxHp * gain.healRatio));
+  ghost.hp = Math.min(ghost.maxHp, ghost.hp + maxGain + heal);
+  pushLog(
+    s,
+    `一只${pathNames[ghost.path]}猛鬼在战斗中成长（第 ${ghost.growth} 层）：攻击 +${gain.attack}、生命上限 +${maxGain}、回复 ${heal} 点生命`,
+  );
+}
 
-  // 残血撤退：跑回出生点，不攻击不释放技能；撤退途中仍会被炮塔攻击
-  if (ghost.mode === "retreat") {
-    const path = bfsToCell({ x: Math.round(ghost.x), y: Math.round(ghost.y) }, { x: Math.round(ghost.homeX), y: Math.round(ghost.homeY) });
-    const slow = slowFactorAt(s, ghost.x, ghost.y);
-    if (path.length > 0) advance(ghost, path[0], ghost.speed * GHOST_RETREAT_SPEED_MULT * slow);
-    if (Math.hypot(ghost.x - ghost.homeX, ghost.y - ghost.homeY) < 0.2) {
-      ghost.x = ghost.homeX;
-      ghost.y = ghost.homeY;
-      ghost.mode = "heal";
-      pushLog(s, `一只${pathNames[ghost.path]}猛鬼残血逃回出生点，开始回血`);
-    }
-    return;
+/** 给召唤物挑一个紧邻召唤者的可站立格（走廊/房门/房间内部，不占床）；周围都占满时退回召唤者所在格 */
+function summonSpawnCell(s: MatchState, ghost: GhostState): Cell {
+  const bx = Math.round(ghost.x);
+  const by = Math.round(ghost.y);
+  const occupied = (x: number, y: number) => s.ghosts.some((g) => g.hp > 0 && Math.hypot(g.x - x, g.y - y) < 0.7);
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
+  ] as const) {
+    const nx = bx + dx;
+    const ny = by + dy;
+    if (!isWalkableCell(nx, ny) || isBedCell(nx, ny) || isDoorCell(nx, ny)) continue;
+    if (occupied(nx, ny)) continue;
+    return { x: nx, y: ny };
   }
-  // 出生点回血：每秒恢复生命上限的一定比例，回满后重新进攻并进入回血冷却
-  if (ghost.mode === "heal") {
-    ghost.hp = Math.min(ghost.maxHp, ghost.hp + Math.max(1, Math.round(ghost.maxHp * GHOST_HEAL_RATE)));
-    if (ghost.hp >= ghost.maxHp) {
-      ghost.hp = ghost.maxHp;
-      ghost.mode = "attack";
-      ghost.healCd = GHOST_HEAL_COOLDOWN;
-      pushLog(s, `一只${pathNames[ghost.path]}猛鬼回满生命，再次出击（回血冷却 ${GHOST_HEAL_COOLDOWN} 秒）`);
-    }
-    return;
+  return { x: bx, y: by };
+}
+
+/**
+ * 召唤技能：低级关卡也能召唤，只是冷却更长、数量更少、属性更低。
+ * - 小鬼（imp）：Lv1 起每次召唤 1 只（Lv5 起 2 只，Lv9 起 3 只），生命 12%+10、攻击 25%，移速略快
+ * - 分身（clone）：Lv3 起可召唤 1 个，生命 35%、攻击 45%，与本体同路同速
+ * 召唤物随召唤者被击退而消散，不会再次召唤或成长。
+ */
+function castSummon(s: MatchState, ghost: GhostState): void {
+  if (ghost.summonKind) return;
+  const own = s.ghosts.filter((g) => g.summonerId === ghost.id && g.hp > 0);
+  const cap = ghostSummonCap(ghost.level);
+  if (own.length >= cap || s.ghosts.length >= GHOST_SUMMON_GLOBAL_CAP) return;
+  const level = Math.max(1, ghost.level);
+  const spawned: GhostState[] = [];
+  let room = cap - own.length;
+  let seq = 0;
+  const nextId = (tag: string) => `${ghost.id}-${tag}-${s.elapsed}-${++seq}`;
+  if (ghostCanClone(level) && room > 0 && !own.some((g) => g.summonKind === "clone")) {
+    const hp = Math.max(1, Math.round(ghost.maxHp * 0.35));
+    const cell = summonSpawnCell(s, ghost);
+    const clone: GhostState = {
+      id: nextId("clone"),
+      hp,
+      maxHp: hp,
+      attack: Math.max(1, Math.round(ghost.attack * 0.45)),
+      path: ghost.path,
+      evolution: 0,
+      rage: 0,
+      x: cell.x,
+      y: cell.y,
+      speed: ghost.speed,
+      stun: 0,
+      boost: 0,
+      targetDormId: ghost.targetDormId,
+      retargetCd: 999,
+      killCd: 20,
+      level,
+      homeX: ghost.homeX,
+      homeY: ghost.homeY,
+      healCd: 9999,
+      mode: "attack",
+      growth: 0,
+      growCd: 9999,
+      summonCd: 9999,
+      summonKind: "clone",
+      summonerId: ghost.id,
+      lastHitDorm: null,
+    };
+    s.ghosts.push(clone);
+    spawned.push(clone);
+    room--;
   }
-  // 生命过低且回血冷却已结束：立刻撤退
-  if (ghost.hp <= ghost.maxHp * GHOST_RETREAT_RATIO && ghost.healCd <= 0) {
-    ghost.mode = "retreat";
-    ghost.rage = Math.min(ghost.rage, 20);
-    return;
+  const wantImps = ghostImpCount(level);
+  const haveImps = own.filter((g) => g.summonKind === "imp").length;
+  const addImps = Math.min(room, Math.max(0, wantImps - haveImps));
+  for (let i = 0; i < addImps; i++) {
+    const hp = Math.max(1, Math.round(ghost.maxHp * 0.12 + 10));
+    const cell = summonSpawnCell(s, ghost);
+    const imp: GhostState = {
+      id: nextId("imp"),
+      hp,
+      maxHp: hp,
+      attack: Math.max(1, Math.round(ghost.attack * 0.25)),
+      path: ghost.path,
+      evolution: 0,
+      rage: 0,
+      x: cell.x,
+      y: cell.y,
+      speed: Math.round(ghost.speed * 1.25 * 100) / 100,
+      stun: 0,
+      boost: 0,
+      targetDormId: ghost.targetDormId,
+      retargetCd: 999,
+      killCd: 999,
+      level,
+      homeX: ghost.homeX,
+      homeY: ghost.homeY,
+      healCd: 9999,
+      mode: "attack",
+      growth: 0,
+      growCd: 9999,
+      summonCd: 9999,
+      summonKind: "imp",
+      summonerId: ghost.id,
+      lastHitDorm: null,
+    };
+    s.ghosts.push(imp);
+    spawned.push(imp);
+  }
+  if (spawned.length === 0) return;
+  const parts = [
+    spawned.some((g) => g.summonKind === "clone") ? "1 个分身" : "",
+    spawned.filter((g) => g.summonKind === "imp").length > 0
+      ? `${spawned.filter((g) => g.summonKind === "imp").length} 只小鬼`
+      : "",
+  ].filter(Boolean);
+  const target = s.dorms.find((d) => d.id === ghost.targetDormId);
+  pushLog(
+    s,
+    `一只${pathNames[ghost.path]}猛鬼${target ? `在 ${target.name}门外` : ""}发动【召唤】：召来 ${parts.join("、")}助战`,
+  );
+}
+
+function updateGhost(s: MatchState, ghost: GhostState): void {
+  const isSummon = Boolean(ghost.summonKind);
+  // 回血冷却递减（一次回血结束后进入冷却，冷却期内即使残血也不会再撤退；召唤物不撤退不回血）
+  if (!isSummon && ghost.healCd > 0) ghost.healCd--;
+
+  if (!isSummon) {
+    // 残血撤退：跑回出生点，不攻击不释放技能；撤退途中仍会被炮塔攻击
+    if (ghost.mode === "retreat") {
+      const path = bfsToCell({ x: Math.round(ghost.x), y: Math.round(ghost.y) }, { x: Math.round(ghost.homeX), y: Math.round(ghost.homeY) });
+      const slow = slowFactorAt(s, ghost.x, ghost.y);
+      if (path.length > 0) advance(ghost, path[0], ghost.speed * GHOST_RETREAT_SPEED_MULT * slow);
+      if (Math.hypot(ghost.x - ghost.homeX, ghost.y - ghost.homeY) < 0.2) {
+        ghost.x = ghost.homeX;
+        ghost.y = ghost.homeY;
+        ghost.mode = "heal";
+        pushLog(s, `一只${pathNames[ghost.path]}猛鬼残血逃回出生点，开始回血`);
+      }
+      return;
+    }
+    // 出生点回血：每秒恢复生命上限的一定比例，回满后重新进攻并进入回血冷却
+    if (ghost.mode === "heal") {
+      ghost.hp = Math.min(ghost.maxHp, ghost.hp + Math.max(1, Math.round(ghost.maxHp * GHOST_HEAL_RATE)));
+      if (ghost.hp >= ghost.maxHp) {
+        ghost.hp = ghost.maxHp;
+        ghost.mode = "attack";
+        ghost.healCd = GHOST_HEAL_COOLDOWN;
+        pushLog(s, `一只${pathNames[ghost.path]}猛鬼回满生命，再次出击（回血冷却 ${GHOST_HEAL_COOLDOWN} 秒）`);
+      }
+      return;
+    }
+    // 生命过低且回血冷却已结束：立刻撤退
+    if (ghost.hp <= ghost.maxHp * GHOST_RETREAT_RATIO && ghost.healCd <= 0) {
+      ghost.mode = "retreat";
+      ghost.rage = Math.min(ghost.rage, 20);
+      return;
+    }
   }
 
   let target = s.dorms.find((d) => d.id === ghost.targetDormId);
@@ -1528,17 +1743,19 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   }
   if (!target || target.status !== "active") return;
 
-  // 定期随机切换攻击目标宿舍（只会在仍在守夜的宿舍之间切换）；
+  // 定期随机切换攻击目标宿舍（只会在仍在守夜的宿舍之间切换；召唤物始终跟随召唤者的目标）；
   // 大地图上猛鬼赶路时间较长：只在离目标门外撞门点还有 6 格以上时才考虑改目标，避免来回折返永远到不了
-  if (ghost.retargetCd > 0) ghost.retargetCd--;
-  if (ghost.retargetCd <= 0) {
-    ghost.retargetCd = 22 + Math.floor(nextRand(s) * 14);
-    const tEntry = dormLayout(target.id).entry;
-    const farFromEntry = Math.hypot(ghost.x - tEntry.x, ghost.y - tEntry.y) > 6;
-    if (activeDorms(s).length > 1 && farFromEntry && nextRand(s) < 0.35) {
-      retargetGhost(s, ghost, ghost.targetDormId);
-      target = s.dorms.find((d) => d.id === ghost.targetDormId);
-      if (!target || target.status !== "active") return;
+  if (!isSummon) {
+    if (ghost.retargetCd > 0) ghost.retargetCd--;
+    if (ghost.retargetCd <= 0) {
+      ghost.retargetCd = 22 + Math.floor(nextRand(s) * 14);
+      const tEntry = dormLayout(target.id).entry;
+      const farFromEntry = Math.hypot(ghost.x - tEntry.x, ghost.y - tEntry.y) > 6;
+      if (activeDorms(s).length > 1 && farFromEntry && nextRand(s) < 0.35) {
+        retargetGhost(s, ghost, ghost.targetDormId);
+        target = s.dorms.find((d) => d.id === ghost.targetDormId);
+        if (!target || target.status !== "active") return;
+      }
     }
   }
 
@@ -1548,13 +1765,28 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   }
   if (ghost.boost > 0) ghost.boost--;
 
-  // 怒气：每秒 +6，满 100 释放对应路线技能
-  ghost.rage = Math.min(100, ghost.rage + 6);
-  if (ghost.rage >= 100) {
-    ghost.rage = 0;
-    castSkill(s, ghost, target);
-    if (ghost.hp <= 0) return;
-    if (target.status !== "active") return;
+  if (!isSummon) {
+    // 战斗成长：每过一段战斗时间获得 1 层成长（低级关卡间隔更长、成长数值更小）
+    if (ghost.growCd > 0) ghost.growCd--;
+    if (ghost.growCd <= 0) {
+      applyGhostGrowth(s, ghost);
+      ghost.growCd = ghostGrowInterval(ghost.level);
+    }
+    // 召唤小鬼 / 分身协战（低级关卡冷却更长、召唤数量更少）
+    if (ghost.summonCd > 0) ghost.summonCd--;
+    if (ghost.summonCd <= 0) {
+      ghost.summonCd = ghostSummonInterval(ghost.level);
+      castSummon(s, ghost);
+      if (target.status !== "active") return;
+    }
+    // 怒气：每秒 +6，满 100 释放对应路线技能
+    ghost.rage = Math.min(100, ghost.rage + 6);
+    if (ghost.rage >= 100) {
+      ghost.rage = 0;
+      castSkill(s, ghost, target);
+      if (ghost.hp <= 0) return;
+      if (target.status !== "active") return;
+    }
   }
 
   const atk = ghost.attack * (ghost.boost > 0 ? 1.5 : 1);
@@ -1705,17 +1937,23 @@ export function tick(s: MatchState, now: number = Date.now()): void {
   for (const ghost of s.ghosts) {
     if (ghost.hp <= 0) continue;
     let dmg = 0;
+    let hitBy: string | null = null;
     for (const dorm of s.dorms) {
       if (dorm.status !== "active" || dorm.frozen > 0) continue;
       for (const b of dorm.buildings) {
         if (b.kind === "turret" && Math.hypot(b.x - ghost.x, b.y - ghost.y) <= TURRET_RANGE) {
           dmg += b.level * 12;
+          hitBy = hitBy ?? dorm.id;
         } else if (b.kind === "laser" && Math.hypot(b.x - ghost.x, b.y - ghost.y) <= LASER_RANGE) {
           dmg += b.level * LASER_DAMAGE_PER_LEVEL;
+          hitBy = hitBy ?? dorm.id;
         }
       }
     }
-    if (dmg > 0) ghost.hp = Math.max(0, ghost.hp - dmg);
+    if (dmg > 0) {
+      ghost.hp = Math.max(0, ghost.hp - dmg);
+      if (hitBy) ghost.lastHitDorm = hitBy;
+    }
   }
 
   // 3) 猛鬼行动
@@ -2302,7 +2540,10 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
         for (const g of targets) g.stun += x.value;
         pushLog(s, `${dorm.name} 的冰冻炸弹命中，${targets.length} 只猛鬼被冻结 ${x.value} 秒`);
       } else if (x.baseId === "pulse") {
-        for (const g of targets) g.hp = Math.max(0, g.hp - x.value);
+        for (const g of targets) {
+          g.hp = Math.max(0, g.hp - x.value);
+          g.lastHitDorm = dorm.id;
+        }
         pushLog(s, `${dorm.name} 的电磁脉冲对 ${targets.length} 只猛鬼造成 ${x.value} 点伤害`);
         removeDeadGhosts(s);
         if (s.ghosts.length === 0 && s.status === "playing") onWaveCleared(s);

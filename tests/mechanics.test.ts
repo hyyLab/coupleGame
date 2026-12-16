@@ -8,6 +8,8 @@ import {
   DORM_LAYOUTS,
   GHOST_HEAL_COOLDOWN,
   GHOST_RETREAT_RATIO,
+  GRID_COLS,
+  GRID_ROWS,
   MAP_HEIGHT,
   MAP_WIDTH,
   MINE_COINS_PER_LEVEL,
@@ -18,13 +20,16 @@ import {
   buildingBaseHp,
   buildingInfo,
   doorDefenseMult,
+  dormAtCell,
   dormEnclosedCells,
   dormLayout,
   dormWallCells,
   isBedCell,
   isCorridorCell,
   isDormInterior,
+  isSolidWallCell,
   isWalkableCell,
+  solidWallCells,
 } from "../src/game/catalog";
 import type { DormState, GhostState, MatchState, PlayerState } from "../src/game/types";
 
@@ -115,6 +120,37 @@ describe("房间大小与建造位置", () => {
     expect(dormLayout("dorm-6").cells.length).toBe(92);
     // 房门朝向覆盖四个方向（东/南/北/西）
     expect([...doorSides].sort()).toEqual(["east", "north", "south", "west"]);
+  });
+
+  it("地图没有空白阴影区：除走廊、宿舍内部与房门外，其余格子全部是实心围墙（填充围墙与宿舍围墙连成一体）", () => {
+    const walls = solidWallCells();
+    const wallKeys = new Set(walls.map((w) => `${w.x},${w.y}`));
+    let corridor = 0;
+    let rooms = 0;
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 0; x < GRID_COLS; x++) {
+        const isCorr = isCorridorCell(x, y);
+        const room = dormAtCell(x, y);
+        const solid = isSolidWallCell(x, y);
+        // 每一格恰好属于：走廊 / 宿舍内部或房门 / 实心围墙 三者之一（不存在未归类的空白格）
+        expect([isCorr, Boolean(room), solid].filter(Boolean).length).toBe(1);
+        expect(isWalkableCell(x, y)).toBe(isCorr || Boolean(room));
+        if (isCorr) corridor++;
+        if (room) rooms++;
+        if (solid) expect(wallKeys.has(`${x},${y}`)).toBe(true);
+      }
+    }
+    expect(corridor + rooms + walls.length).toBe(GRID_COLS * GRID_ROWS);
+    // 原来的空白阴影区全部变成填充围墙（数量远多于六间宿舍自身围墙）
+    const dormWallKeys = new Set(DORM_LAYOUTS.flatMap((l) => l.walls.map((w) => `${w.x},${w.y}`)));
+    const fillWalls = walls.filter((w) => !dormWallKeys.has(`${w.x},${w.y}`));
+    expect(fillWalls.length).toBeGreaterThan(500);
+    // 填充围墙和宿舍围墙一样不可通行、不可建造、不是床
+    for (const w of fillWalls.slice(0, 80)) {
+      expect(isWalkableCell(w.x, w.y)).toBe(false);
+      expect(isBedCell(w.x, w.y)).toBe(false);
+      expect(isDormInterior(DORM_LAYOUTS[0], w.x, w.y)).toBe(false);
+    }
   });
 
   it("房间内除双人床以外的任意地板格都可以建造任意建筑；床与房门永远不能建造", () => {
