@@ -5,7 +5,7 @@
 ## 技术栈
 - 前端：React 19、TypeScript、Phaser 3、Vite
 - 联机：Cloudflare Workers + Durable Objects（WebSocket Hibernation）+ Workers Assets
-- 测试：Vitest（当前 5 个文件 / 115 个用例）+ 双客户端联机冒烟脚本
+- 测试：Vitest（8 个文件 / 177 个用例）+ 双客户端联机冒烟脚本（旧版，待按新流程重写）
 
 ## 检查命令
 - `npm run typecheck`
@@ -20,6 +20,12 @@
 4. 两个浏览器（Chrome + Edge，或普通窗口 + 无痕窗口）分别打开 http://localhost:8787，一人创建房间，另一人输入房间号加入
 
 开发模式（前端热更 + API 反代）：`npm run dev:worker` 与 `npm run dev` 同时运行，Vite 会把 /api 反代到 8787。
+
+## 2026-12 更新（详见 docs/optimization-2026-12.md）
+- 六间固定宿舍 + 每关随机开放 2~4 间扩建宿舍（房间形状、大小、房门位置每关随机）。
+- 有人走进房间才铺床；准备结束没人住的房间收回床铺；猛鬼只攻击有人存活的宿舍。
+- 建筑升级改为递增曲线（炮塔 Lv1→Lv5 伤害 12→100、射程 3.5→5.5），Lv3 / Lv5 解锁特效；点击建筑显示射程圈与「当前 → 下一级」对比，地图上有开火光束和伤害飘字。
+- 修复团队能量 / 深渊碎片每关被清零（双人共享盲盒、深渊盲盒此前开不出来），猛鬼寻路改用二叉堆。
 
 ## 玩法要点（服务端权威结算）
 ### 六宿舍架构
@@ -59,7 +65,7 @@
 ## 当前状态
 - 本地验证（wrangler dev + Node 22）：
   - `npm run typecheck` 通过
-  - `npm test`：5 个测试文件、115 个用例全部通过
+  - `npm test`：8 个测试文件、177 个用例全部通过
   - `npm run build` 通过
   - `node scripts/two_client_test.mjs http://127.0.0.1:8787`：18/18 项通过
   - 两个独立浏览器会话实测：创建/加入房间、选择同一宿舍、准备开局、地图选址建造双端同步、地图点击拾取地面奖励
