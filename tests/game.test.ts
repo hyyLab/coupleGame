@@ -51,7 +51,11 @@ describe("game core（六宿舍基线）", () => {
     expect(s.players).toHaveLength(6);
     expect(s.players.filter((p) => !p.isAI)).toHaveLength(2);
     expect(s.players.filter((p) => p.isAI)).toHaveLength(4);
-    expect(s.dorms).toHaveLength(6);
+    // 六间固定宿舍 + 本关随机开放的 2~4 间扩建房间
+    expect(s.dorms.slice(0, 6).map((d) => d.id)).toEqual(["dorm-1", "dorm-2", "dorm-3", "dorm-4", "dorm-5", "dorm-6"]);
+    expect(s.dorms.length).toBe(6 + (s.extraRooms?.length ?? 0));
+    expect(s.extraRooms!.length).toBeGreaterThanOrEqual(2);
+    expect(s.extraRooms!.length).toBeLessThanOrEqual(4);
   });
 
   it("upgrades shared bed inside the player's dorm", () => {

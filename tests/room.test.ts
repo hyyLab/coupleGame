@@ -435,7 +435,7 @@ describe("Durable Object 房间生命周期", () => {
     expect(body.players.filter((p) => !p.isAI)).toHaveLength(2);
     expect(body.players.filter((p) => p.isAI)).toHaveLength(4);
     const stored = (await state.storage.get<MatchState>("game"))!;
-    expect(stored.dorms).toHaveLength(6);
+    expect(stored.dorms).toHaveLength(6 + (stored.extraRooms?.length ?? 0));
     expect(stored.dorms[0].buildings).toHaveLength(1);
     expect(stored.ghosts.length).toBeGreaterThan(0);
   });

@@ -23,6 +23,8 @@ import {
   MAX_BUILDING_LEVEL,
   bedIncomePerSecond,
   buildingInfo,
+  buildingMaxHp,
+  buildingStats,
   buildingUpgradeCost,
   corridorLootCells,
   doorUpgradeCost,
@@ -222,9 +224,9 @@ describe("建造系统（六宿舍）", () => {
     const before = dorm(s).coins;
     applyAction(s, "b", { type: "upgrade-building", x: turret.x, y: turret.y });
     expect(turret.level).toBe(2);
-    // 防御塔耐久不高：基础 60/级
-    expect(turret.maxHp).toBe(120);
-    expect(turret.hp).toBe(120);
+    // 防御塔耐久不高：按等级曲线提升（Lv1 60 → Lv2 130）
+    expect(turret.maxHp).toBe(buildingMaxHp("turret", 2));
+    expect(turret.hp).toBe(buildingMaxHp("turret", 2));
     expect(dorm(s).coins).toBe(before - cost);
 
     dorm(s).coins = 10000;
@@ -474,7 +476,7 @@ describe("猛鬼行为（六宿舍）", () => {
     const ent = entry();
     const g = placeGhost(s, "dorm-1", ent.x, ent.y);
     tick(s);
-    expect(dorm(s).doorHp).toBe(500 + 2 - g.attack);
+    expect(dorm(s).doorHp).toBe(500 + buildingStats("repair", 1).repair! - g.attack);
   });
 
   it("金币发生器提高本宿舍每秒收入，不影响其他宿舍", () => {
@@ -484,8 +486,8 @@ describe("猛鬼行为（六宿舍）", () => {
     const coins = dorm(s).coins;
     const otherCoins = dorm(s, "dorm-2").coins;
     tick(s);
-    // 双人床 Lv1 每秒 4 金币 + 金币发生器 Lv1 每秒 2 金币
-    expect(dorm(s).coins).toBe(coins + bedIncomePerSecond(1) + 2);
+    // 双人床 Lv1 每秒 4 金币 + 金币发生器 Lv1 每秒金币
+    expect(dorm(s).coins).toBe(coins + bedIncomePerSecond(1) + buildingStats("generator", 1).coins!);
     expect(dorm(s, "dorm-2").coins).toBe(otherCoins + bedIncomePerSecond(1));
   });
 
@@ -869,7 +871,8 @@ describe("六宿舍隔离与共享", () => {
     // 4 名 AI 分散到 4 间不同宿舍，仍留有 1 间空宿舍
     const aiDorms = new Set(s.players.filter((p) => p.isAI).map((p) => p.dormId));
     expect(aiDorms.size).toBe(4);
-    expect(s.dorms.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
+    const classic = s.dorms.filter((d) => !s.extraRooms?.some((r) => r.id === d.id));
+    expect(classic.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
   });
 
   it("落单的真人会与 AI 同宿舍，宿舍容量始终不超过 2", () => {
@@ -1310,7 +1313,12 @@ describe("地面奖励品质与类型", () => {
     applyAction(s, "a", { type: "pickup-loot", lootId: "loot-tower-1" });
     expect(d.buildings).toHaveLength(1);
     // 防御塔耐久不高：60 × 等级
-    expect(d.buildings[0]).toMatchObject({ kind: "turret", level: 2, maxHp: 120, hp: 120 });
+    expect(d.buildings[0]).toMatchObject({
+      kind: "turret",
+      level: 2,
+      maxHp: buildingMaxHp("turret", 2),
+      hp: buildingMaxHp("turret", 2),
+    });
     expect(d.coins).toBe(coinsBefore);
   });
 

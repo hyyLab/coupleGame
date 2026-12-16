@@ -1,3 +1,5 @@
+import type { RoomSpec } from "./catalog";
+
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
 export type BuildingKind = "turret" | "frost" | "repair" | "generator" | "wall" | "console" | "mine" | "laser";
 export type GhostPath = "brute" | "shade" | "corrosive" | "frost";
@@ -144,6 +146,8 @@ export interface DormState {
   bedLevel: number;
   /** 炮塔被冻结的剩余 tick（寒冰鬼技能） */
   frozen: number;
+  /** 床铺是否已铺好：有人走进房间后才铺床；准备阶段结束仍无人入住的房间会把床收回（空房间没有床） */
+  bedPlaced?: boolean;
   buildings: Building[];
   inventory: Loot[];
 }
@@ -166,6 +170,10 @@ export interface MatchState {
   /** 每关准备阶段倒计时（秒）；>0 时为 30 秒准备阶段（无猛鬼，可走进宿舍/拾取奖励/上床），0 表示猛鬼已来袭 */
   pickLeft: number;
   dorms: DormState[];
+  /** 本关随机生成的扩建房间规格（与六间固定宿舍一起组成本关地图；大厅与旧存档为空） */
+  extraRooms?: RoomSpec[];
+  /** 跨关累计的击退奖励（团队能量 / 深渊碎片）：每关开局同步到各宿舍，开盒消耗时所有宿舍一起扣 */
+  bank?: { teamEnergy: number; abyssShards: number };
   /** 走廊公共地面奖励（房间外，先到先得；拾取后计入拾取者所在宿舍） */
   groundLoot: GroundLoot[];
   ghosts: GhostState[];

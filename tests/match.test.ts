@@ -118,7 +118,9 @@ describe("完整六宿舍对局流程", () => {
     const ais = s.players.filter((p) => p.isAI);
     expect(ais.every((p) => p.inBed)).toBe(true);
     expect(new Set(ais.map((p) => p.dormId)).size).toBe(4);
-    expect(s.dorms.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
+    // 六间固定宿舍里仍留 1 间空置（扩建房间留给真人挑选，AI 默认不住）
+    const classic = s.dorms.filter((d) => !s.extraRooms?.some((r) => r.id === d.id));
+    expect(classic.filter((d) => !s.players.some((p) => p.dormId === d.id))).toHaveLength(1);
   });
 
   it("每关重置：过关后所有人回到大厅重生，资源/建筑/床门等级/背包清空；图鉴与保底保留；下一关重新走 30 秒准备", () => {
@@ -279,7 +281,8 @@ describe("完整六宿舍对局流程", () => {
 
     const raw = JSON.parse(JSON.stringify(s));
     const restored = normalizeMatchState(raw)!;
-    expect(restored.dorms).toHaveLength(6);
+    expect(restored.dorms).toHaveLength(s.dorms.length);
+    expect(restored.extraRooms).toEqual(s.extraRooms);
     expect(restored.players).toHaveLength(6);
     expect(restored.ghosts).toHaveLength(s.ghosts.length);
     expect(restored.wave).toBe(s.wave);

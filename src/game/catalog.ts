@@ -69,19 +69,6 @@ export const CORRIDOR_LOOT_MAX_Y = 42;
 export const CORRIDOR_LOOT_MIN_X = 19;
 export const CORRIDOR_LOOT_MAX_X = 44;
 
-export function corridorLootCells(): Cell[] {
-  const cells: Cell[] = [];
-  const entries = new Set(DORM_LAYOUTS.map((d) => `${d.entry.x},${d.entry.y}`));
-  for (let y = CORRIDOR_LOOT_MIN_Y; y <= CORRIDOR_LOOT_MAX_Y; y++) {
-    for (let x = CORRIDOR_LOOT_MIN_X; x <= CORRIDOR_LOOT_MAX_X; x++) {
-      if (!isCorridorCell(x, y)) continue;
-      if (entries.has(`${x},${y}`)) continue;
-      cells.push({ x, y });
-    }
-  }
-  return cells;
-}
-
 /** 房门朝向：门位于房间的哪一侧（north=门在房间上方，entry 在门上方走廊；其余同理） */
 export type DoorSide = "north" | "south" | "east" | "west";
 
@@ -111,7 +98,7 @@ export interface DormLayout {
   doorSide: DoorSide;
   /** 房门外侧紧邻的走廊格：猛鬼进攻时站在这里撞门 */
   entry: Cell;
-  /** 双人床占用的两格（相邻的内部地板格） */
+  /** 双人床占用的两格（相邻的内部地板格）。床只有在有人走进房间后才会铺好（见 DormState.bedPlaced），这里是床的位置 */
   bed: Cell[];
   /** 从房门进入后的第一格（门内，属于房间内部） */
   inside: Cell;
@@ -119,28 +106,41 @@ export interface DormLayout {
   bedApproach: Cell;
   /** 可建造地板格：除双人床以外的全部内部格（任意建筑可建在任意空位） */
   slots: Cell[];
+  /** 每关随机生成的扩建房间（固定六间宿舍为 false/缺省） */
+  extra?: boolean;
+  /** 扩建房间所属扩建区 id */
+  zone?: string;
 }
 
-const DORM_NAMES = ["101 宿舍", "102 宿舍", "201 宿舍", "202 宿舍", "301 宿舍", "302 宿舍"];
-
-interface DormSpec {
+/**
+ * 房间规格（可序列化）：固定宿舍写死在 DORM_SPECS；扩建房间每关随机生成后存进 MatchState.extraRooms，
+ * 服务端与客户端用同一份规格各自构建出相同的 DormLayout。
+ */
+export interface RoomSpec {
+  id: string;
+  name: string;
   /** 组成房间内部的矩形（含端点）：[x0, y0, x1, y1]，并集即异形房间 */
   rects: [number, number, number, number][];
   doorSide: DoorSide;
   door: Cell;
-  bed: [Cell, Cell];
-  bedApproach: Cell;
+  /** 固定宿舍手工指定床位；扩建房间缺省时自动放在离房门最远的位置 */
+  bed?: [Cell, Cell];
+  bedApproach?: Cell;
+  /** 扩建区 id（仅扩建房间） */
+  zone?: string;
 }
 
 /**
- * 六间宿舍规格（大小、形状、门朝向各不相同）：
+ * 六间固定宿舍规格（大小、形状、门朝向各不相同）：
  * - 每间由围墙完整围起、只开一扇门；门紧贴走廊，门内第一格紧贴房门；门朝向覆盖 上/下/左/右
  * - 内部不是矩形：L 形 / T 形等异形多边形，围起来的每一格（双人床两格除外）都能建造任意建筑
  * - 围墙格、房门格与走廊不可建造；猛鬼只能从唯一的门进攻（站在 entry 撞门，门破后才可闯入）
  */
-const DORM_SPECS: DormSpec[] = [
+const DORM_SPECS: RoomSpec[] = [
   {
     // 101：左上大房，L 形（右上是缺口），门朝右开向纵向主走廊
+    id: "dorm-1",
+    name: "101 宿舍",
     rects: [
       [1, 1, 13, 8],
       [14, 4, 27, 8],
@@ -155,6 +155,8 @@ const DORM_SPECS: DormSpec[] = [
   },
   {
     // 102：右上，T 形（上方横条 + 中间向下延伸），门朝下开向上方横向走廊
+    id: "dorm-2",
+    name: "102 宿舍",
     rects: [
       [36, 1, 62, 4],
       [44, 5, 53, 8],
@@ -169,6 +171,8 @@ const DORM_SPECS: DormSpec[] = [
   },
   {
     // 201：左中，L 形（左上小方块 + 下方长条），门朝右开向纵向主走廊
+    id: "dorm-3",
+    name: "201 宿舍",
     rects: [
       [1, 20, 8, 27],
       [9, 24, 27, 27],
@@ -183,6 +187,8 @@ const DORM_SPECS: DormSpec[] = [
   },
   {
     // 202：右中，L 形（上方长条 + 左下大块，右下是缺口），门朝上开向上方横向走廊
+    id: "dorm-4",
+    name: "202 宿舍",
     rects: [
       [36, 15, 62, 18],
       [36, 19, 46, 27],
@@ -197,6 +203,8 @@ const DORM_SPECS: DormSpec[] = [
   },
   {
     // 301：左下，T 形（上方横条 + 中间向下延伸），门朝上开向下方横向走廊
+    id: "dorm-5",
+    name: "301 宿舍",
     rects: [
       [1, 39, 27, 41],
       [8, 42, 22, 46],
@@ -211,6 +219,8 @@ const DORM_SPECS: DormSpec[] = [
   },
   {
     // 302：右下小房，L 形（左下横条 + 右上凸起），门朝左开向纵向主走廊
+    id: "dorm-6",
+    name: "302 宿舍",
     rects: [
       [36, 42, 48, 46],
       [40, 39, 48, 41],
@@ -226,100 +236,552 @@ const DORM_SPECS: DormSpec[] = [
 ];
 
 const keyOf = (x: number, y: number) => `${x},${y}`;
+const NEIGHBORS4: readonly (readonly [number, number])[] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
 
-function buildDormLayouts(): DormLayout[] {
-  const layouts: DormLayout[] = [];
-  DORM_SPECS.forEach((spec, index) => {
-    const cellSet = new Set<string>();
-    for (const [x0, y0, x1, y1] of spec.rects) {
-      for (let x = x0; x <= x1; x++) {
-        for (let y = y0; y <= y1; y++) cellSet.add(keyOf(x, y));
-      }
-    }
-    const cells: Cell[] = [...cellSet].map((k) => {
-      const [x, y] = k.split(",").map(Number);
-      return { x, y };
-    });
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const c of cells) {
-      minX = Math.min(minX, c.x);
-      maxX = Math.max(maxX, c.x);
-      minY = Math.min(minY, c.y);
-      maxY = Math.max(maxY, c.y);
-    }
-    const vec = DOOR_SIDE_VECTOR[spec.doorSide];
-    const entry: Cell = { x: spec.door.x + vec.x, y: spec.door.y + vec.y };
-    const inside: Cell = { x: spec.door.x - vec.x, y: spec.door.y - vec.y };
-    const door = { ...spec.door };
-    const bed = [{ ...spec.bed[0] }, { ...spec.bed[1] }];
-    const bedApproach = { ...spec.bedApproach };
-    // 围墙格：所有紧邻内部地板、但不在内部地板里的格（去房门、去地图外）
-    const wallSet = new Set<string>();
-    for (const c of cells) {
-      for (const [dx, dy] of [
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1],
-      ] as const) {
-        const nx = c.x + dx;
-        const ny = c.y + dy;
-        if (nx < 0 || ny < 0 || nx >= GRID_COLS || ny >= GRID_ROWS) continue;
-        const k = keyOf(nx, ny);
-        if (cellSet.has(k)) continue;
-        if (nx === door.x && ny === door.y) continue;
-        wallSet.add(k);
-      }
-    }
-    const walls: Cell[] = [...wallSet].map((k) => {
-      const [x, y] = k.split(",").map(Number);
-      return { x, y };
-    });
-    const slots = cells.filter((c) => !bed.some((b) => b.x === c.x && b.y === c.y));
-    layouts.push({
-      id: `dorm-${index + 1}`,
-      name: DORM_NAMES[index],
-      index,
-      ox: minX,
-      oy: minY,
-      w: maxX - minX + 1,
-      h: maxY - minY + 1,
-      cells,
-      walls,
-      door,
-      doorSide: spec.doorSide,
-      entry,
-      bed,
-      inside,
-      bedApproach,
-      slots,
-    });
-  });
-  return layouts;
+function inGrid(x: number, y: number): boolean {
+  return x >= 0 && y >= 0 && x < GRID_COLS && y < GRID_ROWS;
 }
 
-export const DORM_LAYOUTS: DormLayout[] = buildDormLayouts();
+function rectCells(rects: [number, number, number, number][]): Set<string> {
+  const set = new Set<string>();
+  for (const [x0, y0, x1, y1] of rects) {
+    for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+      for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) set.add(keyOf(x, y));
+    }
+  }
+  return set;
+}
+
+function parseKey(k: string): Cell {
+  const [x, y] = k.split(",").map(Number);
+  return { x, y };
+}
+
+/** 房间内从 start 出发的 4 邻域 BFS 距离（只走 cellSet 内、不走 blocked 的格子） */
+function roomDistances(cellSet: Set<string>, start: Cell, blocked?: Set<string>): Map<string, number> {
+  const dist = new Map<string, number>();
+  const sk = keyOf(start.x, start.y);
+  if (!cellSet.has(sk) || blocked?.has(sk)) return dist;
+  dist.set(sk, 0);
+  const queue: Cell[] = [start];
+  for (let i = 0; i < queue.length; i++) {
+    const cur = queue[i];
+    const cd = dist.get(keyOf(cur.x, cur.y))!;
+    for (const [dx, dy] of NEIGHBORS4) {
+      const nk = keyOf(cur.x + dx, cur.y + dy);
+      if (!cellSet.has(nk) || dist.has(nk) || blocked?.has(nk)) continue;
+      dist.set(nk, cd + 1);
+      queue.push({ x: cur.x + dx, y: cur.y + dy });
+    }
+  }
+  return dist;
+}
+
+/**
+ * 扩建房间自动摆床：双人床（两格相邻）放在离门内第一格最远的位置；
+ * 床边可站立格取离门最近的相邻地板，并保证摆床后从门口仍能走到床边。
+ */
+function autoBed(cellSet: Set<string>, inside: Cell): { bed: [Cell, Cell]; bedApproach: Cell } | null {
+  const dist = roomDistances(cellSet, inside);
+  const pairs: { a: Cell; b: Cell; score: number }[] = [];
+  for (const k of cellSet) {
+    const a = parseKey(k);
+    for (const [dx, dy] of [
+      [1, 0],
+      [0, 1],
+    ] as const) {
+      const b = { x: a.x + dx, y: a.y + dy };
+      const bk = keyOf(b.x, b.y);
+      if (!cellSet.has(bk)) continue;
+      const da = dist.get(k);
+      const db = dist.get(bk);
+      if (da === undefined || db === undefined) continue;
+      // 横放优先（+0.5），越远越好
+      pairs.push({ a, b, score: Math.min(da, db) + (dx === 1 ? 0.5 : 0) });
+    }
+  }
+  pairs.sort((p, q) => q.score - p.score || p.a.y - q.a.y || p.a.x - q.a.x);
+  for (const pair of pairs.slice(0, 24)) {
+    const bedKeys = new Set([keyOf(pair.a.x, pair.a.y), keyOf(pair.b.x, pair.b.y)]);
+    if (bedKeys.has(keyOf(inside.x, inside.y))) continue;
+    const reach = roomDistances(cellSet, inside, bedKeys);
+    let approach: Cell | null = null;
+    let best = Infinity;
+    for (const bed of [pair.a, pair.b]) {
+      for (const [dx, dy] of NEIGHBORS4) {
+        const nk = keyOf(bed.x + dx, bed.y + dy);
+        const d = reach.get(nk);
+        if (d === undefined || bedKeys.has(nk)) continue;
+        if (d < best) {
+          best = d;
+          approach = parseKey(nk);
+        }
+      }
+    }
+    if (approach) return { bed: [pair.a, pair.b], bedApproach: approach };
+  }
+  return null;
+}
+
+/** 由房间规格构建布局（围墙、门内格、床位、可建造格等）；规格不合法时抛错 */
+export function buildRoomLayout(spec: RoomSpec, index: number): DormLayout {
+  const cellSet = rectCells(spec.rects);
+  const cells: Cell[] = [...cellSet].map(parseKey).sort((a, b) => a.y - b.y || a.x - b.x);
+  if (cells.length === 0) throw new Error(`房间 ${spec.id} 没有地板`);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const c of cells) {
+    minX = Math.min(minX, c.x);
+    maxX = Math.max(maxX, c.x);
+    minY = Math.min(minY, c.y);
+    maxY = Math.max(maxY, c.y);
+  }
+  const vec = DOOR_SIDE_VECTOR[spec.doorSide];
+  const door = { ...spec.door };
+  const entry: Cell = { x: door.x + vec.x, y: door.y + vec.y };
+  const inside: Cell = { x: door.x - vec.x, y: door.y - vec.y };
+  if (!cellSet.has(keyOf(inside.x, inside.y))) throw new Error(`房间 ${spec.id} 的门内第一格不在房间里`);
+  if (cellSet.has(keyOf(door.x, door.y))) throw new Error(`房间 ${spec.id} 的房门不能在地板上`);
+  let bed: Cell[];
+  let bedApproach: Cell;
+  if (spec.bed && spec.bedApproach) {
+    bed = [{ ...spec.bed[0] }, { ...spec.bed[1] }];
+    bedApproach = { ...spec.bedApproach };
+  } else {
+    const auto = autoBed(cellSet, inside);
+    if (!auto) throw new Error(`房间 ${spec.id} 放不下双人床`);
+    bed = auto.bed;
+    bedApproach = auto.bedApproach;
+  }
+  // 围墙格：所有紧邻内部地板、但不在内部地板里的格（去房门、去地图外）
+  const wallSet = new Set<string>();
+  for (const c of cells) {
+    for (const [dx, dy] of NEIGHBORS4) {
+      const nx = c.x + dx;
+      const ny = c.y + dy;
+      if (!inGrid(nx, ny)) continue;
+      const k = keyOf(nx, ny);
+      if (cellSet.has(k)) continue;
+      if (nx === door.x && ny === door.y) continue;
+      wallSet.add(k);
+    }
+  }
+  const walls: Cell[] = [...wallSet].map(parseKey);
+  const slots = cells.filter((c) => !bed.some((b) => b.x === c.x && b.y === c.y));
+  return {
+    id: spec.id,
+    name: spec.name,
+    index,
+    ox: minX,
+    oy: minY,
+    w: maxX - minX + 1,
+    h: maxY - minY + 1,
+    cells,
+    walls,
+    door,
+    doorSide: spec.doorSide,
+    entry,
+    bed,
+    inside,
+    bedApproach,
+    slots,
+    extra: Boolean(spec.zone),
+    zone: spec.zone,
+  };
+}
+
+/** 六间固定宿舍（每关都存在；默认地图只有它们） */
+export const DORM_LAYOUTS: DormLayout[] = DORM_SPECS.map((spec, i) => buildRoomLayout(spec, i));
 export const DORM_IDS: string[] = DORM_LAYOUTS.map((d) => d.id);
 
-const INTERIOR_LOOKUP = new Map<string, DormLayout>();
-const DOOR_LOOKUP = new Map<string, DormLayout>();
-for (const layout of DORM_LAYOUTS) {
-  for (const c of layout.cells) INTERIOR_LOOKUP.set(keyOf(c.x, c.y), layout);
-  DOOR_LOOKUP.set(keyOf(layout.door.x, layout.door.y), layout);
+const LAYOUT_CELLS = new WeakMap<DormLayout, Set<string>>();
+function layoutCellSet(layout: DormLayout): Set<string> {
+  let set = LAYOUT_CELLS.get(layout);
+  if (!set) {
+    set = new Set(layout.cells.map((c) => keyOf(c.x, c.y)));
+    LAYOUT_CELLS.set(layout, set);
+  }
+  return set;
+}
+
+export function isCorridorCell(x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) return false;
+  if (x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X) return true;
+  if (y >= CORRIDOR_H1_MIN_Y && y <= CORRIDOR_H1_MAX_Y) return true;
+  if (y >= CORRIDOR_H2_MIN_Y && y <= CORRIDOR_H2_MAX_Y) return true;
+  return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* 地图视图：固定六宿舍 + 本关随机生成的扩建房间                         */
+/* ------------------------------------------------------------------ */
+/**
+ * 一张具体地图（不可变，可在多个房间/对局之间共享缓存）：
+ * 三分类互斥且覆盖全图——走廊 / 房间（内部 + 房门）/ 实心围墙。
+ */
+export class MapView {
+  readonly key: string;
+  readonly rooms: DormLayout[];
+  readonly extraRooms: RoomSpec[];
+  private readonly interior = new Map<string, DormLayout>();
+  private readonly doors = new Map<string, DormLayout>();
+  private readonly beds = new Map<string, DormLayout>();
+  private readonly byId = new Map<string, DormLayout>();
+  private lootCells?: Cell[];
+
+  constructor(extraRooms: RoomSpec[]) {
+    this.extraRooms = extraRooms;
+    this.key = extraRooms.map((r) => JSON.stringify(r)).join("|");
+    const extras = extraRooms.map((spec, i) => buildRoomLayout(spec, DORM_LAYOUTS.length + i));
+    this.rooms = [...DORM_LAYOUTS, ...extras];
+    for (const layout of this.rooms) {
+      this.byId.set(layout.id, layout);
+      for (const c of layout.cells) this.interior.set(keyOf(c.x, c.y), layout);
+      this.doors.set(keyOf(layout.door.x, layout.door.y), layout);
+      for (const b of layout.bed) this.beds.set(keyOf(b.x, b.y), layout);
+    }
+  }
+
+  find(id: string): DormLayout | undefined {
+    return this.byId.get(id);
+  }
+
+  layout(id: string): DormLayout {
+    const layout = this.byId.get(id);
+    if (!layout) throw new Error(`未知宿舍：${id}`);
+    return layout;
+  }
+
+  /** 格子所属房间（内部或房门格）；走廊/墙外返回 undefined */
+  dormAt(x: number, y: number): DormLayout | undefined {
+    const k = keyOf(x, y);
+    return this.interior.get(k) ?? this.doors.get(k);
+  }
+
+  /** 格子是否属于房间内部（不含房门） */
+  interiorAt(x: number, y: number): DormLayout | undefined {
+    return this.interior.get(keyOf(x, y));
+  }
+
+  isDoor(x: number, y: number): boolean {
+    return this.doors.has(keyOf(x, y));
+  }
+
+  /** 床位格（无论床是否已经铺好） */
+  isBedSpot(x: number, y: number): boolean {
+    return this.beds.has(keyOf(x, y));
+  }
+
+  isBuildSlot(x: number, y: number): boolean {
+    const layout = this.interior.get(keyOf(x, y));
+    return Boolean(layout) && !this.beds.has(keyOf(x, y));
+  }
+
+  /** 可通行：走廊 / 房门 / 任意房间内部；围墙与外部不可通行 */
+  isWalkable(x: number, y: number): boolean {
+    if (isCorridorCell(x, y)) return true;
+    return this.dormAt(x, y) !== undefined;
+  }
+
+  /** 实心围墙：除走廊、房间内部与房门外的全部格子（宿舍围墙 + 填充围墙 + 未开放的扩建区） */
+  isSolidWall(x: number, y: number): boolean {
+    if (!inGrid(x, y)) return false;
+    return !isCorridorCell(x, y) && !this.dormAt(x, y);
+  }
+
+  solidWallCells(): Cell[] {
+    const cells: Cell[] = [];
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 0; x < GRID_COLS; x++) {
+        if (this.isSolidWall(x, y)) cells.push({ x, y });
+      }
+    }
+    return cells;
+  }
+
+  /** 走廊公共奖励可刷新的格子（避开猛鬼入口/玩家出生区与各房门外入口格） */
+  corridorLootCells(): Cell[] {
+    if (!this.lootCells) {
+      const cells: Cell[] = [];
+      const entries = new Set(this.rooms.map((d) => keyOf(d.entry.x, d.entry.y)));
+      for (let y = CORRIDOR_LOOT_MIN_Y; y <= CORRIDOR_LOOT_MAX_Y; y++) {
+        for (let x = CORRIDOR_LOOT_MIN_X; x <= CORRIDOR_LOOT_MAX_X; x++) {
+          if (!isCorridorCell(x, y)) continue;
+          if (entries.has(keyOf(x, y))) continue;
+          cells.push({ x, y });
+        }
+      }
+      this.lootCells = cells;
+    }
+    return this.lootCells.map((c) => ({ ...c }));
+  }
+}
+
+const MAP_CACHE = new Map<string, MapView>();
+/** 按数组引用的快速缓存：寻路等热路径每格都会取地图，避免每次都序列化规格算 key */
+const MAP_REF_CACHE = new WeakMap<RoomSpec[], MapView>();
+
+/** 取得（并缓存）包含指定扩建房间的地图；不合法的扩建规格会被丢弃 */
+export function mapView(extraRooms?: RoomSpec[] | null): MapView {
+  const list = Array.isArray(extraRooms) ? extraRooms : [];
+  if (list.length === 0 && DEFAULT_MAP_REF) return DEFAULT_MAP_REF;
+  const byRef = MAP_REF_CACHE.get(list);
+  if (byRef) return byRef;
+  const key = list.map((r) => JSON.stringify(r)).join("|");
+  const hit = MAP_CACHE.get(key);
+  if (hit) {
+    MAP_REF_CACHE.set(list, hit);
+    return hit;
+  }
+  let view: MapView;
+  try {
+    view = new MapView(list);
+  } catch {
+    view = new MapView(sanitizeExtraRooms(list));
+  }
+  if (MAP_CACHE.size > 64) MAP_CACHE.clear();
+  MAP_CACHE.set(key, view);
+  MAP_REF_CACHE.set(list, view);
+  return view;
+}
+
+let DEFAULT_MAP_REF: MapView | undefined;
+/** 默认地图：只有六间固定宿舍（大厅、旧存档、测试默认使用） */
+export const DEFAULT_MAP: MapView = mapView([]);
+DEFAULT_MAP_REF = DEFAULT_MAP;
+
+/* ------------------------------------------------------------------ */
+/* 扩建区：原来的大块实心墙区域，每关随机挑几块生成新房间               */
+/* ------------------------------------------------------------------ */
+export interface ExpansionZone {
+  id: string;
+  /** 新房间的编号与名称 */
+  roomId: string;
+  name: string;
+  /** 允许作为房间内部地板的区域（矩形并集）：与走廊、固定宿舍之间至少隔一格围墙 */
+  rects: [number, number, number, number][];
+}
+
+export const EXPANSION_ZONES: ExpansionZone[] = [
+  { id: "zone-a", roomId: "dorm-7", name: "103 宿舍", rects: [[15, 1, 27, 2]] },
+  { id: "zone-b", roomId: "dorm-8", name: "104 宿舍", rects: [[36, 6, 42, 8]] },
+  { id: "zone-c", roomId: "dorm-9", name: "105 宿舍", rects: [[55, 6, 62, 8]] },
+  {
+    id: "zone-d",
+    roomId: "dorm-10",
+    name: "203 宿舍",
+    rects: [
+      [1, 15, 27, 18],
+      [10, 19, 27, 22],
+    ],
+  },
+  { id: "zone-e", roomId: "dorm-11", name: "204 宿舍", rects: [[1, 29, 27, 32]] },
+  {
+    id: "zone-f",
+    roomId: "dorm-12",
+    name: "205 宿舍",
+    rects: [
+      [48, 20, 62, 28],
+      [36, 29, 62, 32],
+    ],
+  },
+  { id: "zone-g", roomId: "dorm-13", name: "303 宿舍", rects: [[50, 39, 62, 46]] },
+];
+
+/** 每关开放的扩建房间数量范围 */
+export const EXTRA_ROOMS_MIN = 2;
+export const EXTRA_ROOMS_MAX = 4;
+/** 随机生成房间的最小面积（格） */
+const EXTRA_ROOM_MIN_AREA = 14;
+
+const SPAWN_KEYS = new Set([...GHOST_SPAWNS, ...CORRIDOR_PLAYER_SPAWNS].map((c) => keyOf(c.x, c.y)));
+const CLASSIC_DOOR_KEYS = new Set(
+  DORM_LAYOUTS.flatMap((d) => [keyOf(d.door.x, d.door.y), keyOf(d.entry.x, d.entry.y)]),
+);
+
+function zoneCells(zone: ExpansionZone): Set<string> {
+  return rectCells(zone.rects);
+}
+
+/** 房门候选：房间外紧贴地板的一格、再往外一格是走廊（门开向走廊）；避开出生区与固定宿舍的门/入口 */
+function doorCandidates(cellSet: Set<string>): { door: Cell; side: DoorSide }[] {
+  const out: { door: Cell; side: DoorSide }[] = [];
+  const seen = new Set<string>();
+  for (const k of cellSet) {
+    const c = parseKey(k);
+    for (const side of Object.keys(DOOR_SIDE_VECTOR) as DoorSide[]) {
+      const v = DOOR_SIDE_VECTOR[side];
+      const door = { x: c.x + v.x, y: c.y + v.y };
+      const entry = { x: door.x + v.x, y: door.y + v.y };
+      const dk = keyOf(door.x, door.y);
+      if (cellSet.has(dk) || seen.has(`${dk}:${side}`)) continue;
+      if (!inGrid(door.x, door.y) || isCorridorCell(door.x, door.y)) continue;
+      if (!isCorridorCell(entry.x, entry.y)) continue;
+      if (SPAWN_KEYS.has(keyOf(entry.x, entry.y)) || CLASSIC_DOOR_KEYS.has(dk) || CLASSIC_DOOR_KEYS.has(keyOf(entry.x, entry.y))) continue;
+      seen.add(`${dk}:${side}`);
+      out.push({ door, side });
+    }
+  }
+  return out.sort((a, b) => a.door.y - b.door.y || a.door.x - b.door.x);
+}
+
+function connected(cellSet: Set<string>): boolean {
+  const first = cellSet.values().next().value as string | undefined;
+  if (!first) return false;
+  return roomDistances(cellSet, parseKey(first)).size === cellSet.size;
+}
+
+/** 可复现的局部随机数（mulberry32），不占用对局主随机源 */
+export function makeRng(seed: number): () => number {
+  let state = seed | 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randInt(rng: () => number, lo: number, hi: number): number {
+  return lo + Math.floor(rng() * (hi - lo + 1));
+}
+
+/** 在扩建区内随机切一个子矩形 */
+function randomSubRect(
+  rng: () => number,
+  rect: [number, number, number, number],
+  minW: number,
+  minH: number,
+): [number, number, number, number] {
+  const [x0, y0, x1, y1] = rect;
+  const W = x1 - x0 + 1;
+  const H = y1 - y0 + 1;
+  const w = randInt(rng, Math.min(minW, W), W);
+  const h = randInt(rng, Math.min(minH, H), H);
+  const sx = randInt(rng, x0, x1 - w + 1);
+  const sy = randInt(rng, y0, y1 - h + 1);
+  return [sx, sy, sx + w - 1, sy + h - 1];
+}
+
+/** 在一个扩建区里随机生成一间异形房间（1~2 个矩形拼成 L/T 形），保证连通、有门、放得下床 */
+export function generateRoomInZone(zone: ExpansionZone, rng: () => number): RoomSpec {
+  const allowed = zoneCells(zone);
+  const base: Omit<RoomSpec, "rects" | "door" | "doorSide"> = { id: zone.roomId, name: zone.name, zone: zone.id };
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const r1 = randomSubRect(rng, zone.rects[randInt(rng, 0, zone.rects.length - 1)], 4, 2);
+    const rects: [number, number, number, number][] = [r1];
+    if (rng() < 0.6) {
+      const r2 = randomSubRect(rng, zone.rects[randInt(rng, 0, zone.rects.length - 1)], 2, 2);
+      const union = rectCells([r1, r2]);
+      if (connected(union)) rects.push(r2);
+    }
+    const cellSet = rectCells(rects);
+    if (cellSet.size < Math.min(EXTRA_ROOM_MIN_AREA, allowed.size)) continue;
+    if ([...cellSet].some((k) => !allowed.has(k))) continue;
+    const doors = doorCandidates(cellSet);
+    if (doors.length === 0) continue;
+    const pick = doors[randInt(rng, 0, doors.length - 1)];
+    const spec: RoomSpec = { ...base, rects, door: pick.door, doorSide: pick.side };
+    try {
+      buildRoomLayout(spec, 0);
+      return spec;
+    } catch {
+      /* 放不下床等：重试 */
+    }
+  }
+  // 兜底：整块扩建区作为房间，取第一个合法房门
+  const doors = doorCandidates(allowed);
+  const pick = doors[0];
+  return { ...base, rects: zone.rects.map((r) => [...r] as [number, number, number, number]), door: pick.door, doorSide: pick.side };
+}
+
+/**
+ * 生成本关的扩建房间：随机挑 EXTRA_ROOMS_MIN~EXTRA_ROOMS_MAX 块扩建区（关卡越高越可能多开），
+ * 每块区域内的房间形状、大小与房门位置也随机。纯函数：同样的 seed + wave 结果相同。
+ */
+export function generateExtraRooms(seed: number, wave: number): RoomSpec[] {
+  const rng = makeRng((seed ^ Math.imul(Math.max(1, wave), 0x9e3779b1)) | 0);
+  const zones = [...EXPANSION_ZONES];
+  for (let i = zones.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [zones[i], zones[j]] = [zones[j], zones[i]];
+  }
+  const bonus = wave >= 4 ? 1 : 0;
+  const count = Math.min(zones.length, EXTRA_ROOMS_MAX, EXTRA_ROOMS_MIN + Math.floor(rng() * 2) + bonus);
+  return zones
+    .slice(0, count)
+    .map((zone) => generateRoomInZone(zone, rng))
+    .sort((a, b) => Number(a.id.slice(5)) - Number(b.id.slice(5)));
+}
+
+/** 校验扩建房间规格（旧存档/客户端恢复用）：必须落在对应扩建区内、门开向走廊、放得下床 */
+export function isValidExtraRoom(spec: RoomSpec): boolean {
+  if (!spec || typeof spec !== "object" || !Array.isArray(spec.rects) || spec.rects.length === 0) return false;
+  const zone = EXPANSION_ZONES.find((z) => z.id === spec.zone);
+  if (!zone || spec.id !== zone.roomId) return false;
+  if (!spec.door || !(spec.doorSide in DOOR_SIDE_VECTOR)) return false;
+  const allowed = zoneCells(zone);
+  const cellSet = rectCells(spec.rects);
+  if (cellSet.size === 0 || [...cellSet].some((k) => !allowed.has(k)) || !connected(cellSet)) return false;
+  if (!doorCandidates(cellSet).some((d) => d.side === spec.doorSide && d.door.x === spec.door.x && d.door.y === spec.door.y)) {
+    return false;
+  }
+  try {
+    buildRoomLayout(spec, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 过滤掉不合法 / 重复扩建区的扩建房间规格 */
+export function sanitizeExtraRooms(raw: unknown): RoomSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RoomSpec[] = [];
+  const zones = new Set<string>();
+  for (const r of raw as RoomSpec[]) {
+    if (!isValidExtraRoom(r) || zones.has(r.zone as string)) continue;
+    zones.add(r.zone as string);
+    out.push({
+      id: r.id,
+      name: r.name,
+      zone: r.zone,
+      rects: r.rects.map((x) => [x[0], x[1], x[2], x[3]] as [number, number, number, number]),
+      door: { x: r.door.x, y: r.door.y },
+      doorSide: r.doorSide,
+    });
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* 兼容旧接口：默认地图（六间固定宿舍）上的查询                          */
+/* ------------------------------------------------------------------ */
+export function corridorLootCells(): Cell[] {
+  return DEFAULT_MAP.corridorLootCells();
 }
 
 export function dormLayout(id: string): DormLayout {
   const layout = DORM_LAYOUTS.find((d) => d.id === id);
-  if (!layout) throw new Error(`未知宿舍：${id}`);
-  return layout;
+  if (layout) return layout;
+  for (const view of MAP_CACHE.values()) {
+    const hit = view.find(id);
+    if (hit) return hit;
+  }
+  throw new Error(`未知宿舍：${id}`);
 }
 
 /** 宿舍是否被围墙围起来的区域（房间内部地板，支持任意异形房间） */
 export function isDormInterior(layout: DormLayout, x: number, y: number): boolean {
-  return INTERIOR_LOOKUP.get(keyOf(x, y)) === layout;
+  return layoutCellSet(layout).has(keyOf(x, y));
 }
 
 /** 围墙围起来的全部格子（含双人床两格）；可建造格 slots = 围起来的格子 − 双人床两格 */
@@ -332,30 +794,21 @@ export function dormWallCells(layout: DormLayout): Cell[] {
   return layout.walls;
 }
 
-export function isCorridorCell(x: number, y: number): boolean {
-  if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) return false;
-  if (x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X) return true;
-  if (y >= CORRIDOR_H1_MIN_Y && y <= CORRIDOR_H1_MAX_Y) return true;
-  if (y >= CORRIDOR_H2_MIN_Y && y <= CORRIDOR_H2_MAX_Y) return true;
-  return false;
-}
-
-/** 格子所属宿舍（内部或房门格）；走廊/墙外返回 undefined */
+/** 格子所属宿舍（内部或房门格）；走廊/墙外返回 undefined（默认地图） */
 export function dormAtCell(x: number, y: number): DormLayout | undefined {
-  const k = keyOf(x, y);
-  return INTERIOR_LOOKUP.get(k) ?? DOOR_LOOKUP.get(k);
+  return DEFAULT_MAP.dormAt(x, y);
 }
 
 export function isDoorCell(x: number, y: number): boolean {
-  return DORM_LAYOUTS.some((d) => d.door.x === x && d.door.y === y);
+  return DEFAULT_MAP.isDoor(x, y);
 }
 
 export function isBedCell(x: number, y: number): boolean {
-  return DORM_LAYOUTS.some((d) => d.bed.some((b) => b.x === x && b.y === y));
+  return DEFAULT_MAP.isBedSpot(x, y);
 }
 
 export function isBuildSlot(x: number, y: number): boolean {
-  return DORM_LAYOUTS.some((d) => d.slots.some((sl) => sl.x === x && sl.y === y));
+  return DEFAULT_MAP.isBuildSlot(x, y);
 }
 
 /** 宿舍内可建造的地板格：除双人床以外的全部内部格（任意建筑可建在任意空位） */
@@ -363,30 +816,22 @@ export function dormFreeCells(dormId: string): Cell[] {
   return dormLayout(dormId).slots;
 }
 
-/** 全局格子是否可通行（走廊 / 房门 / 任意宿舍内部）；围墙、缺口与外部不可通行 */
+/** 全局格子是否可通行（走廊 / 房门 / 任意宿舍内部）；围墙、缺口与外部不可通行（默认地图） */
 export function isWalkableCell(x: number, y: number): boolean {
-  if (isCorridorCell(x, y)) return true;
-  return dormAtCell(x, y) !== undefined;
+  return DEFAULT_MAP.isWalkable(x, y);
 }
 
 /**
  * 实心围墙格：除走廊、宿舍内部与房门外，地图上其余所有格子都是围墙
- * （宿舍围墙 + 空白区域填充围墙），不再保留任何“阴影/空白”地块。
+ * （宿舍围墙 + 空白区域填充围墙），不再保留任何“阴影/空白”地块（默认地图）。
  */
 export function isSolidWallCell(x: number, y: number): boolean {
-  if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) return false;
-  return !isCorridorCell(x, y) && !dormAtCell(x, y);
+  return DEFAULT_MAP.isSolidWall(x, y);
 }
 
-/** 全部实心围墙格（宿舍围墙 + 空白区域填充围墙） */
+/** 全部实心围墙格（宿舍围墙 + 空白区域填充围墙；默认地图） */
 export function solidWallCells(): Cell[] {
-  const cells: Cell[] = [];
-  for (let y = 0; y < GRID_ROWS; y++) {
-    for (let x = 0; x < GRID_COLS; x++) {
-      if (isSolidWallCell(x, y)) cells.push({ x, y });
-    }
-  }
-  return cells;
+  return DEFAULT_MAP.solidWallCells();
 }
 
 /* ------------------------------------------------------------------ */
@@ -513,15 +958,100 @@ export interface BuildingInfo {
 }
 
 export const buildingInfo: Record<BuildingKind, BuildingInfo> = {
-  turret: { name: "自动炮塔", cost: 80, desc: "每秒对 3.5 格内猛鬼造成 12×等级 伤害（耐久不高，注意保护）" },
-  frost: { name: "寒冰装置", cost: 110, desc: "2.5 格内减速 45%；升级可持续增强，最高 80%" },
-  repair: { name: "维修站", cost: 100, desc: "每秒修复本宿舍房门 2×等级 点" },
-  generator: { name: "金币发生器", cost: 120, desc: "每秒为本宿舍额外产出 2×等级 金币" },
-  wall: { name: "强化屏障", cost: 90, desc: "阻挡猛鬼路线，耐久 160×等级" },
-  console: { name: "游戏机", cost: 150, desc: "每秒产出 1×等级 闪电；闪电达到 20 可购买矿石机" },
-  mine: { name: "矿石机", cost: 0, lightningCost: 20, desc: "消耗 20 闪电购买；每秒产出 4×等级 金币，可用金币升级" },
-  laser: { name: "激光炮", cost: 200, techCost: 2, desc: "高等级武器：4.2 格内每秒造成 30×等级 伤害（建造需 2 科技）" },
+  turret: { name: "自动炮塔", cost: 80, desc: "每秒对射程内所有猛鬼开火；升级大幅提高伤害与射程，Lv3 克制召唤物，Lv5 追击残血" },
+  frost: { name: "寒冰装置", cost: 110, desc: "范围内猛鬼减速；升级加深减速、扩大范围，Lv3 周期冻结，Lv5 让猛鬼受到的伤害增加" },
+  repair: { name: "维修站", cost: 100, desc: "每秒修复本宿舍房门；Lv3 起顺带修复受损建筑，Lv5 房门危急时修复翻倍" },
+  generator: { name: "金币发生器", cost: 120, desc: "每秒为本宿舍额外产出金币，等级越高收益越高" },
+  wall: { name: "强化屏障", cost: 90, desc: "阻挡猛鬼路线；升级大幅提高耐久，Lv3 起反伤拆墙的猛鬼" },
+  console: { name: "游戏机", cost: 150, desc: "每秒产出闪电；闪电达到 20 可购买矿石机" },
+  mine: { name: "矿石机", cost: 0, lightningCost: 20, desc: "消耗 20 闪电购买；每秒产出金币，可用金币升级" },
+  laser: { name: "激光炮", cost: 200, techCost: 2, desc: "高等级武器：射程远、伤害高（建造需 2 科技）；Lv3 抗冻，Lv5 对猛鬼本体增伤" },
 };
+
+/* ------------------------------------------------------------------ */
+/* 建筑数值（单一来源）：服务端结算、客户端面板与射程圈都读这里          */
+/* ------------------------------------------------------------------ */
+/** 建筑里程碑等级：Lv3、Lv5 各解锁一个特效，让升级有质变而不只是加数值 */
+export const BUILDING_PERK_LEVELS = [3, 5] as const;
+
+export interface BuildingStats {
+  /** 每秒伤害（炮塔 / 激光炮） */
+  damage?: number;
+  /** 作用半径（格）：炮塔 / 激光炮射程、寒冰减速范围 */
+  range?: number;
+  /** 减速比例（0~1，寒冰装置） */
+  slow?: number;
+  /** 每秒修复房门（维修站） */
+  repair?: number;
+  /** 每秒修复受损建筑（维修站 Lv3+） */
+  repairBuildings?: number;
+  /** 每秒金币（金币发生器 / 矿石机） */
+  coins?: number;
+  /** 每秒闪电（游戏机） */
+  lightning?: number;
+  /** 耐久上限 */
+  maxHp: number;
+  /** 拆墙反伤（屏障 Lv3+，每次被猛鬼攻击） */
+  thorns?: number;
+  /** 已解锁的里程碑特效说明 */
+  perks: string[];
+}
+
+const LV = (level: number) => Math.max(1, Math.min(MAX_BUILDING_LEVEL, Math.round(level)));
+const pick = (arr: number[], level: number) => arr[LV(level) - 1];
+
+/** 里程碑特效文案（按建筑与等级） */
+export const BUILDING_PERKS: Partial<Record<BuildingKind, Record<number, string>>> = {
+  turret: { 3: "克制召唤：对小鬼 / 分身伤害 ×2", 5: "追击：对生命低于 30% 的猛鬼伤害 +50%" },
+  laser: { 3: "抗冻：被寒潮冻结时仍以 50% 威力开火", 5: "破甲：对猛鬼本体（非召唤物）伤害 +30%" },
+  frost: { 3: "冻结脉冲：每 6 秒让范围内猛鬼僵直 1 秒", 5: "冰甲碎裂：范围内猛鬼受到的伤害 +15%" },
+  repair: { 3: "全屋维护：每秒同时修复受损建筑", 5: "急救：房门低于 30% 耐久时修复量 ×2" },
+  wall: { 3: "荆棘：猛鬼每次拆墙都会受到反伤" },
+};
+
+export function buildingStats(kind: BuildingKind, level: number): BuildingStats {
+  const lv = LV(level);
+  const perks = Object.entries(BUILDING_PERKS[kind] ?? {})
+    .filter(([need]) => lv >= Number(need))
+    .map(([, text]) => text);
+  const hp = kind === "wall" ? pick([160, 400, 720, 1120, 1600], lv) : pick([60, 130, 210, 300, 400], lv);
+  switch (kind) {
+    case "turret":
+      return { damage: pick([12, 26, 44, 68, 100], lv), range: 3.5 + 0.5 * (lv - 1), maxHp: hp, perks };
+    case "laser":
+      return { damage: pick([30, 66, 110, 165, 230], lv), range: 4.2 + 0.4 * (lv - 1), maxHp: hp, perks };
+    case "frost":
+      return { slow: pick([0.45, 0.55, 0.63, 0.7, 0.76], lv), range: 2.5 + 0.5 * (lv - 1), maxHp: hp, perks };
+    case "repair":
+      return { repair: pick([6, 12, 20, 30, 42], lv), repairBuildings: lv >= 3 ? 4 * lv : 0, maxHp: hp, perks };
+    case "generator":
+      return { coins: pick([3, 7, 12, 18, 25], lv), maxHp: hp, perks };
+    case "mine":
+      return { coins: pick([4, 9, 15, 22, 30], lv), maxHp: hp, perks };
+    case "console":
+      return { lightning: pick([1, 2, 4, 6, 9], lv), maxHp: hp, perks };
+    case "wall":
+      return { maxHp: hp, thorns: lv >= 3 ? 20 * lv : 0, perks };
+    default:
+      return { maxHp: hp, perks };
+  }
+}
+
+/** 某等级相对上一级的属性变化文案（面板「当前 → 下一级」用） */
+export function buildingStatLines(kind: BuildingKind, level: number): { label: string; value: string }[] {
+  const st = buildingStats(kind, level);
+  const lines: { label: string; value: string }[] = [];
+  if (st.damage !== undefined) lines.push({ label: "每秒伤害", value: `${st.damage}` });
+  if (st.range !== undefined) lines.push({ label: kind === "frost" ? "范围" : "射程", value: `${st.range.toFixed(1)} 格` });
+  if (st.slow !== undefined) lines.push({ label: "减速", value: `${Math.round(st.slow * 100)}%` });
+  if (st.repair !== undefined) lines.push({ label: "修门/秒", value: `${st.repair}` });
+  if (st.repairBuildings) lines.push({ label: "修建筑/秒", value: `${st.repairBuildings}` });
+  if (st.coins !== undefined) lines.push({ label: "金币/秒", value: `${st.coins}` });
+  if (st.lightning !== undefined) lines.push({ label: "闪电/秒", value: `${st.lightning}` });
+  if (st.thorns) lines.push({ label: "反伤", value: `${st.thorns}` });
+  lines.push({ label: "耐久", value: `${st.maxHp}` });
+  return lines;
+}
 
 /** 游戏机每级每秒产出的闪电 */
 export const CONSOLE_LIGHTNING_PER_LEVEL = 1;
@@ -544,9 +1074,14 @@ export function buildingTechCost(kind: BuildingKind, _currentLevel: number): num
   return kind === "laser" ? 1 : 0;
 }
 
-/** 建筑每级耐久：屏障更坚固；防御塔等功能建筑耐久不高（猛鬼闯入后会优先拆掉挡路的建筑）。 */
+/** 建筑 Lv1 耐久：屏障更坚固；防御塔等功能建筑耐久不高（猛鬼闯入后会优先拆掉挡路的建筑）。 */
 export function buildingBaseHp(kind: BuildingKind): number {
-  return kind === "wall" ? 160 : 60;
+  return buildingStats(kind, 1).maxHp;
+}
+
+/** 建筑在指定等级的耐久上限（升级时按曲线提高，不再只是线性加 Lv1 耐久） */
+export function buildingMaxHp(kind: BuildingKind, level: number): number {
+  return buildingStats(kind, level).maxHp;
 }
 
 /* 房门升级 Buff：门升到 Lv3 起获得【铁壁】（受到伤害降低），Lv5 起强化为【铁壁·强化】 */

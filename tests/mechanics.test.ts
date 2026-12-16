@@ -30,6 +30,7 @@ import {
   isSolidWallCell,
   isWalkableCell,
   solidWallCells,
+  buildingStats,
 } from "../src/game/catalog";
 import type { DormState, GhostState, MatchState, PlayerState } from "../src/game/types";
 
@@ -382,7 +383,7 @@ describe("躺平发育式经济：床→金币、游戏机→闪电、矿石机�
     expect(d.coins).toBe(coins2 - upCost);
     const coins3 = d.coins;
     tick(s);
-    expect(d.coins).toBe(coins3 + bedIncomePerSecond(1) + MINE_COINS_PER_LEVEL * 2);
+    expect(d.coins).toBe(coins3 + bedIncomePerSecond(1) + buildingStats("mine", 2).coins!);
   });
 
   it("激光炮是高等级武器：建造与升级需要科技点，射程与伤害高于普通炮塔", () => {
