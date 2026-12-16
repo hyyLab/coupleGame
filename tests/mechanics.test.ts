@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { applyAction, createMatch, failDorm, finishDormPick, setSeed, spawnCorridorLoot, tick } from "../worker/game";
 import {
+  CELL,
   CONSOLE_LIGHTNING_PER_LEVEL,
   DORM_BASE_BED_HP,
   DORM_BASE_DOOR_HP,
   DORM_LAYOUTS,
   GHOST_HEAL_COOLDOWN,
   GHOST_RETREAT_RATIO,
+  MAP_HEIGHT,
+  MAP_WIDTH,
   MINE_COINS_PER_LEVEL,
   MINE_LIGHTNING_COST,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
   bedIncomePerSecond,
   buildingBaseHp,
   buildingInfo,
@@ -86,23 +91,30 @@ function placeGhost(s: MatchState, dormId: string, x: number, y: number, patch: 
 }
 
 describe("房间大小与建造位置", () => {
-  it("六间宿舍大小各不相同（大/中/小房），内部格子数与可建造格数随房间大小变化", () => {
-    const sizes = new Set<string>();
+  it("六间宿舍大小各不相同（大/中/小房）且都是围墙围起的异形房间，内部格子数与可建造格数随房间大小变化", () => {
+    const areas = new Set<number>();
     const slotCounts = new Set<number>();
+    const doorSides = new Set<string>();
     for (const d of ["dorm-1", "dorm-2", "dorm-3", "dorm-4", "dorm-5", "dorm-6"]) {
       const l = dormLayout(d);
-      sizes.add(`${l.w}x${l.h}`);
+      areas.add(l.cells.length);
       slotCounts.add(l.slots.length);
-      // 可建造格 = 全部内部格 - 双人床两格
-      expect(l.slots.length).toBe(l.w * l.h - 2);
+      doorSides.add(l.doorSide);
+      // 可建造格 = 全部内部地板格（异形 cells） - 双人床两格
+      expect(l.slots.length).toBe(l.cells.length - 2);
+      expect(l.slots.length).toBe(l.cells.length - l.bed.length);
+      // 异形房间：内部格子数少于外接矩形（不是规整矩形）
+      expect(l.cells.length).toBeLessThan(l.w * l.h);
       expect(l.slots.some((c) => c.x === l.bed[0].x && c.y === l.bed[0].y)).toBe(false);
       expect(l.slots.some((c) => c.x === l.bed[1].x && c.y === l.bed[1].y)).toBe(false);
     }
-    expect(sizes.size).toBe(6);
+    expect(areas.size).toBe(6);
     expect(Math.max(...slotCounts)).toBeGreaterThanOrEqual(Math.min(...slotCounts) * 2);
-    // 大房/小房示例：dorm-4 10×7、dorm-3 6×5
-    expect(dormLayout("dorm-4").w).toBe(10);
-    expect(dormLayout("dorm-3").h).toBe(5);
+    // 面积实例：dorm-4 最大（207 格），dorm-6 最小（92 格）
+    expect(dormLayout("dorm-4").cells.length).toBe(207);
+    expect(dormLayout("dorm-6").cells.length).toBe(92);
+    // 房门朝向覆盖四个方向（东/南/北/西）
+    expect([...doorSides].sort()).toEqual(["east", "north", "south", "west"]);
   });
 
   it("房间内除双人床以外的任意地板格都可以建造任意建筑；床与房门永远不能建造", () => {
@@ -112,15 +124,16 @@ describe("房间大小与建造位置", () => {
     d.lightning = 100;
     d.tech = 10;
     const layout = dormLayout("dorm-1");
-    // 选 6 个差异很大的位置：左上角、右上角、左下角、右下角、门内第一格、床边可站立格
+    // 选 6 个差异很大的位置：内部首格、末格、中间格、门内第一格、床边可站立格、靠墙拐角格
     const cells = [
-      { x: layout.ox, y: layout.oy },
-      { x: layout.ox + layout.w - 1, y: layout.oy },
-      { x: layout.ox, y: layout.oy + layout.h - 1 },
-      { x: layout.ox + layout.w - 1, y: layout.oy + layout.h - 1 },
+      layout.slots[0],
+      layout.slots[layout.slots.length - 1],
+      layout.slots[Math.floor(layout.slots.length / 2)],
       layout.inside,
       layout.bedApproach,
+      layout.slots[Math.floor(layout.slots.length / 3)],
     ];
+    expect(new Set(cells.map((c) => `${c.x},${c.y}`)).size).toBe(6);
     const kinds = ["turret", "frost", "repair", "generator", "console", "mine"] as const;
     cells.forEach((c, i) => {
       applyAction(s, "a", { type: "build", kind: kinds[i], x: c.x, y: c.y });
@@ -136,11 +149,11 @@ describe("房间大小与建造位置", () => {
     );
   });
 
-  it("房间由围墙围起：围墙围起来的每一格（双人床除外）都能建造；围墙格、房门格与走廊不可建造", () => {
+  it("房间由围墙围起且围墙只开一扇门：围墙内每格（除双人床）都能建造；围墙格、房门格与走廊不可建造", () => {
     for (const l of DORM_LAYOUTS) {
       const enclosed = dormEnclosedCells(l);
-      // 围起来的格子数 = 房间面积；可建造格 = 围起来的格子 − 双人床两格
-      expect(enclosed.length).toBe(l.w * l.h);
+      // 围起来的格子数 = 异形内部面积；可建造格 = 围起来的格子 − 双人床两格
+      expect(enclosed.length).toBe(l.cells.length);
       expect(l.slots.length).toBe(enclosed.length - l.bed.length);
       expect(l.slots.every((c) => isDormInterior(l, c.x, c.y) && !isBedCell(c.x, c.y))).toBe(true);
       // 围起来的每一格（除床外）都在 slots 中
@@ -148,21 +161,47 @@ describe("房间大小与建造位置", () => {
         const buildable = l.slots.some((sl) => sl.x === c.x && sl.y === c.y);
         expect(buildable).toBe(!l.bed.some((b) => b.x === c.x && b.y === c.y));
       }
-      // 围墙格与房门格不在房间内部、不可站立
+      // 围墙格与房门格不在房间内部、不可站立；围墙不是走廊
+      const wallKeys = new Set(l.walls.map((w) => `${w.x},${w.y}`));
+      expect(wallKeys.size).toBeGreaterThan(0);
       for (const w of dormWallCells(l)) {
         expect(isDormInterior(l, w.x, w.y)).toBe(false);
         expect(isWalkableCell(w.x, w.y)).toBe(false);
+        expect(isCorridorCell(w.x, w.y)).toBe(false);
       }
       expect(isDormInterior(l, l.door.x, l.door.y)).toBe(false);
+      expect(isCorridorCell(l.door.x, l.door.y)).toBe(false);
+      // 唯一开口校验：紧贴内部地板、但不是内部的格子，只能是围墙格或唯一房门格
+      const boundary = new Set<string>();
+      for (const c of l.cells) {
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nx = c.x + dx;
+          const ny = c.y + dy;
+          if (isDormInterior(l, nx, ny)) continue;
+          boundary.add(`${nx},${ny}`);
+        }
+      }
+      const doorKey = `${l.door.x},${l.door.y}`;
+      for (const k of boundary) {
+        expect(k === doorKey || wallKeys.has(k), `${l.id} 围墙缺口 ${k}`).toBe(true);
+      }
+      expect(wallKeys.size + 1).toBe(boundary.size);
+      expect(boundary.has(doorKey)).toBe(true);
+      // 房门恰好连接一格走廊（门外紧邻走廊格 = 鬼撞门点）与一格房间内部
+      expect(isCorridorCell(l.entry.x, l.entry.y)).toBe(true);
+      expect(Math.abs(l.entry.x - l.door.x) + Math.abs(l.entry.y - l.door.y)).toBe(1);
+      expect(Math.abs(l.inside.x - l.door.x) + Math.abs(l.inside.y - l.door.y)).toBe(1);
+      expect(isDormInterior(l, l.inside.x, l.inside.y)).toBe(true);
     }
-    // 实例：dorm-1 的围墙格 (0,1) 与走廊格 (11,5) 都不能建造
+    // 实例：dorm-1 的围墙格 (0,1)、房门 (28,6) 与门外走廊 (29,6) 都不能建造
     const s = makePlaying();
     const d = dorm(s);
     d.coins = 10000;
+    expect(isCorridorCell(29, 6)).toBe(true);
     for (const c of [
       { x: 0, y: 1 },
-      { x: 11, y: 5 },
-      { x: 10, y: 5 },
+      { x: 28, y: 6 },
+      { x: 29, y: 6 },
     ]) {
       expect(() => applyAction(s, "a", { type: "build", kind: "turret", x: c.x, y: c.y })).toThrow("只能建在自己房间的空地板上");
     }
@@ -178,9 +217,54 @@ describe("房间大小与建造位置", () => {
       expect(Math.abs(l.inside.x - l.door.x) + Math.abs(l.inside.y - l.door.y)).toBe(1);
       expect(Math.abs(l.entry.x - l.door.x) + Math.abs(l.entry.y - l.door.y)).toBe(1);
       expect(isDormInterior(l, l.inside.x, l.inside.y)).toBe(true);
-      // 门内第一格到床边可站立格同一行且都在房间内部
-      expect(l.inside.y).toBe(l.bedApproach.y);
+      expect(isCorridorCell(l.entry.x, l.entry.y)).toBe(true);
       expect(isDormInterior(l, l.bedApproach.x, l.bedApproach.y)).toBe(true);
+      // 门内第一格能沿可走格（走廊/房门/房间内部，不含床与围墙）走到床边可站立格
+      const walkable = (x: number, y: number) =>
+        (isCorridorCell(x, y) || isWalkableCell(x, y)) && !isBedCell(x, y) && !l.walls.some((w) => w.x === x && w.y === y);
+      const seen = new Set<string>([`${l.inside.x},${l.inside.y}`]);
+      const queue = [l.inside];
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi];
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nx = cur.x + dx;
+          const ny = cur.y + dy;
+          const k = `${nx},${ny}`;
+          if (seen.has(k) || !walkable(nx, ny)) continue;
+          seen.add(k);
+          queue.push({ x: nx, y: ny });
+        }
+      }
+      expect(seen.has(`${l.bedApproach.x},${l.bedApproach.y}`), `${l.id} 门内到床边不连通`).toBe(true);
+    }
+  });
+
+  it("镜头跟随视口：每个宿舍从自己的床上看，都能完整看到本宿舍全部可建造格、房门与门外撞门点", () => {
+    const halfW = VIEW_WIDTH / 2;
+    const halfH = VIEW_HEIGHT / 2;
+    for (const l of DORM_LAYOUTS) {
+      // 玩家在 bedApproach 点击上床后吸附到最近的床格
+      const bed = l.bed.reduce((best, b) => {
+        const d = Math.abs(b.x - l.bedApproach.x) + Math.abs(b.y - l.bedApproach.y);
+        const bd = Math.abs(best.x - l.bedApproach.x) + Math.abs(best.y - l.bedApproach.y);
+        return d < bd ? b : best;
+      }, l.bed[0]);
+      const px = (bed.x + 0.5) * CELL;
+      const py = (bed.y + 0.5) * CELL;
+      const cx = Math.max(halfW, Math.min(MAP_WIDTH - halfW, px));
+      const cy = Math.max(halfH, Math.min(MAP_HEIGHT - halfH, py));
+      const left = cx - halfW;
+      const top = cy - halfH;
+      const visible = (x: number, y: number) => {
+        const wx = (x + 0.5) * CELL;
+        const wy = (y + 0.5) * CELL;
+        return wx >= left && wx <= left + VIEW_WIDTH && wy >= top && wy <= top + VIEW_HEIGHT;
+      };
+      for (const c of l.slots) {
+        expect(visible(c.x, c.y), `${l.id} 床上看不到建筑格 (${c.x},${c.y})`).toBe(true);
+      }
+      expect(visible(l.door.x, l.door.y), `${l.id} 床上看不到房门`).toBe(true);
+      expect(visible(l.entry.x, l.entry.y), `${l.id} 床上看不到门外撞门点`).toBe(true);
     }
   });
 });
@@ -406,7 +490,7 @@ describe("猛鬼机制：门外撞门、残血撤退回血冷却、闯入拆建�
       maxHp: 1000,
       healCd: 0,
     });
-    g.homeX = 12;
+    g.homeX = 30;
     g.homeY = 0;
     expect(g.hp).toBeLessThanOrEqual(g.maxHp * GHOST_RETREAT_RATIO);
     const doorBefore = dorm(s).doorHp;
@@ -422,7 +506,7 @@ describe("猛鬼机制：门外撞门、残血撤退回血冷却、闯入拆建�
     let guard = 0;
     while (g.mode === "retreat" && guard++ < 20) tick(s);
     expect(g.mode).toBe("heal");
-    expect(g.x).toBe(12);
+    expect(g.x).toBe(30);
     expect(g.y).toBe(0);
     // 每秒恢复生命上限的 12%
     const hp0 = g.hp;

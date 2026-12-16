@@ -74,6 +74,9 @@ import type {
 } from "../src/game/types";
 import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/game/types";
 
+/** 猛鬼基础移速（格/秒）：64×48 大地图上保证 10~30 秒内能走到目标宿舍门外撞门点 */
+const GHOST_BASE_SPEED = 1.8;
+
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 const SEED = 20261215;
 const MAX_LOG = 60;
@@ -205,6 +208,7 @@ export function placePlayerAtCell(p: PlayerState, cx: number, cy: number): void 
   p.y = cy + 0.5;
   p.moveDx = 0;
   p.moveDy = 0;
+  p.moveTarget = null;
   p.moveAt = Date.now();
 }
 
@@ -240,6 +244,7 @@ export function respawnPlayer(s: MatchState, p: PlayerState): void {
   p.inBed = false;
   p.moveDx = 0;
   p.moveDy = 0;
+  p.moveTarget = null;
   p.moveAt = Date.now();
 }
 
@@ -251,6 +256,7 @@ export function spawnPlayerInCorridor(s: MatchState, p: PlayerState): void {
   p.inBed = false;
   p.moveDx = 0;
   p.moveDy = 0;
+  p.moveTarget = null;
   p.moveAt = Date.now();
 }
 
@@ -260,6 +266,21 @@ function ensurePlayerMovement(p: PlayerState): void {
   if (typeof p.moveDx !== "number" || !Number.isFinite(p.moveDx)) p.moveDx = 0;
   if (typeof p.moveDy !== "number" || !Number.isFinite(p.moveDy)) p.moveDy = 0;
   if (typeof p.moveAt !== "number" || !Number.isFinite(p.moveAt)) p.moveAt = Date.now();
+  const mt = p.moveTarget as unknown;
+  if (
+    !mt ||
+    typeof mt !== "object" ||
+    !Number.isFinite((mt as Cell).x) ||
+    !Number.isFinite((mt as Cell).y) ||
+    (mt as Cell).x < 0 ||
+    (mt as Cell).y < 0 ||
+    (mt as Cell).x >= GRID_COLS ||
+    (mt as Cell).y >= GRID_ROWS
+  ) {
+    p.moveTarget = null;
+  } else {
+    p.moveTarget = { x: Math.floor((mt as Cell).x), y: Math.floor((mt as Cell).y) };
+  }
   const valid =
     typeof p.x === "number" &&
     typeof p.y === "number" &&
@@ -278,41 +299,160 @@ function ensurePlayerMovement(p: PlayerState): void {
   if (p.inBed) {
     p.moveDx = 0;
     p.moveDy = 0;
+    p.moveTarget = null;
   }
 }
 
 /**
- * 把玩家按当前方向推进 dt 秒：速度上限 PLAYER_SPEED 格/秒，斜向归一化，
- * 分轴步进（撞墙时可沿另一轴滑动），单次最多结算 2 秒，客户端无法直接指定坐标。
+ * 玩家寻路（4 邻域 BFS）：只在玩家可站立的格子上搜索（走廊 / 房门 / 允许进入的宿舍内部，床铺与围墙不可走），
+ * 返回从起点到所有可达格的距离与父指针，用于点击移动寻路与 AI 走向床边。
+ */
+function playerReach(
+  p: PlayerState,
+  fromX: number,
+  fromY: number,
+  allowAnyDorm: boolean,
+): { dist: Map<string, number>; prev: Map<string, string> } {
+  const startKey = `${fromX},${fromY}`;
+  const dist = new Map<string, number>([[startKey, 0]]);
+  const prev = new Map<string, string>();
+  const queue: Cell[] = [{ x: fromX, y: fromY }];
+  for (let qi = 0; qi < queue.length; qi++) {
+    const cur = queue[qi];
+    const ck = `${cur.x},${cur.y}`;
+    const cd = dist.get(ck)!;
+    const neighbors: [number, number][] = [
+      [cur.x + 1, cur.y],
+      [cur.x - 1, cur.y],
+      [cur.x, cur.y + 1],
+      [cur.x, cur.y - 1],
+    ];
+    for (const [nx, ny] of neighbors) {
+      const nk = `${nx},${ny}`;
+      if (dist.has(nk)) continue;
+      if (!playerCanStandAt(p, nx, ny, allowAnyDorm)) continue;
+      dist.set(nk, cd + 1);
+      prev.set(nk, ck);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+  return { dist, prev };
+}
+
+/** 根据 BFS 父指针还原从 startKey 到 goalKey 的格子路径（不含起点，含终点） */
+function buildCellPath(startKey: string, goalKey: string, prev: Map<string, string>): Cell[] {
+  const path: Cell[] = [];
+  let cursor: string | undefined = goalKey;
+  while (cursor && cursor !== startKey) {
+    const [x, y] = cursor.split(",").map(Number);
+    path.unshift({ x, y });
+    cursor = prev.get(cursor);
+  }
+  return path;
+}
+
+/** 沿格子路径前进：依次走向每个格中心，最多消耗 remaining 格距离 */
+function followCellPath(
+  x: number,
+  y: number,
+  path: Cell[],
+  remaining: number,
+): { x: number; y: number; done: boolean } {
+  let cx = x;
+  let cy = y;
+  let i = 0;
+  while (remaining > 1e-6 && i < path.length) {
+    const tx = path[i].x + 0.5;
+    const ty = path[i].y + 0.5;
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const d = Math.hypot(dx, dy);
+    if (d <= remaining) {
+      cx = tx;
+      cy = ty;
+      remaining -= d;
+      i++;
+    } else {
+      cx += (dx / d) * remaining;
+      cy += (dy / d) * remaining;
+      remaining = 0;
+    }
+  }
+  return { x: cx, y: cy, done: i >= path.length };
+}
+
+/**
+ * 把玩家按当前输入推进 dt 秒：
+ * - 方向输入（键盘 WASD/方向键）：速度上限 PLAYER_SPEED 格/秒，斜向归一化，分轴步进（撞墙时可沿另一轴滑动）
+ * - 点击移动（moveTarget）：服务端 BFS 沿可站立格寻路，按 PLAYER_SPEED 沿路径走到目标格中心
+ * 单次最多结算 2 秒，客户端无法直接指定坐标。
  */
 export function advancePlayer(s: MatchState, p: PlayerState, dtSec: number): boolean {
+  if (!p.alive || p.inBed || dtSec <= 0) return false;
   const dx = p.moveDx ?? 0;
   const dy = p.moveDy ?? 0;
-  if (!p.alive || p.inBed || (dx === 0 && dy === 0) || dtSec <= 0) return false;
-  const len = Math.hypot(dx, dy);
-  if (len === 0) return false;
-  // 方向向量长度限制为 ≤1（斜向不超速）
-  const ndx = dx / Math.max(1, len);
-  const ndy = dy / Math.max(1, len);
-  let remaining = PLAYER_SPEED * Math.min(dtSec, 2);
   const x0 = typeof p.x === "number" ? p.x : 0;
   const y0 = typeof p.y === "number" ? p.y : 0;
-  let x = x0;
-  let y = y0;
   // 选房阶段或尚未入住宿舍时，可以走进任意宿舍；入住且选房结束后只能进自己宿舍
   const allowAnyDorm = s.pickLeft > 0 || !p.dormId;
-  const STEP = 0.1;
-  while (remaining > 1e-6) {
-    const step = Math.min(STEP, remaining);
-    remaining -= step;
-    const nx = x + ndx * step;
-    if (playerCanStandAt(p, Math.floor(nx), Math.floor(y), allowAnyDorm)) x = nx;
-    const ny = y + ndy * step;
-    if (playerCanStandAt(p, Math.floor(x), Math.floor(ny), allowAnyDorm)) y = ny;
+  if (dx !== 0 || dy !== 0) {
+    p.moveTarget = null;
+    const len = Math.hypot(dx, dy);
+    // 方向向量长度限制为 ≤1（斜向不超速）
+    const ndx = dx / Math.max(1, len);
+    const ndy = dy / Math.max(1, len);
+    let remaining = PLAYER_SPEED * Math.min(dtSec, 2);
+    let x = x0;
+    let y = y0;
+    const STEP = 0.1;
+    while (remaining > 1e-6) {
+      const step = Math.min(STEP, remaining);
+      remaining -= step;
+      const nx = x + ndx * step;
+      if (playerCanStandAt(p, Math.floor(nx), Math.floor(y), allowAnyDorm)) x = nx;
+      const ny = y + ndy * step;
+      if (playerCanStandAt(p, Math.floor(x), Math.floor(ny), allowAnyDorm)) y = ny;
+    }
+    p.x = x;
+    p.y = y;
+    return Math.abs(x - x0) > 1e-9 || Math.abs(y - y0) > 1e-9;
   }
-  p.x = x;
-  p.y = y;
-  return Math.abs(x - x0) > 1e-9 || Math.abs(y - y0) > 1e-9;
+  if (!p.moveTarget) return false;
+  const tx = Math.floor(p.moveTarget.x);
+  const ty = Math.floor(p.moveTarget.y);
+  const fx = Math.floor(x0);
+  const fy = Math.floor(y0);
+  const maxMove = PLAYER_SPEED * Math.min(dtSec, 2);
+  if (fx === tx && fy === ty) {
+    // 已经踏入目标格但还差最后一点到格中心：继续走到格中心再停下
+    const cx = tx + 0.5;
+    const cy = ty + 0.5;
+    const dx = cx - x0;
+    const dy = cy - y0;
+    const d = Math.hypot(dx, dy);
+    if (d <= maxMove) {
+      p.x = cx;
+      p.y = cy;
+      p.moveTarget = null;
+    } else {
+      p.x = x0 + (dx / d) * maxMove;
+      p.y = y0 + (dy / d) * maxMove;
+    }
+    return Math.abs(p.x - x0) > 1e-9 || Math.abs(p.y - y0) > 1e-9;
+  }
+  const { dist, prev } = playerReach(p, fx, fy, allowAnyDorm);
+  const goalKey = `${tx},${ty}`;
+  if (!dist.has(goalKey)) {
+    // 目标暂时不可达（例如准备阶段结束被锁定在宿舍外）：放弃点击移动
+    p.moveTarget = null;
+    return false;
+  }
+  const path = buildCellPath(`${fx},${fy}`, goalKey, prev);
+  const moved = followCellPath(x0, y0, path, maxMove);
+  p.x = moved.x;
+  p.y = moved.y;
+  if (moved.done) p.moveTarget = null;
+  return Math.abs(moved.x - x0) > 1e-9 || Math.abs(moved.y - y0) > 1e-9;
 }
 
 /** 按真实经过时间结算玩家移动（防止重复计时：每次结算后刷新 moveAt） */
@@ -360,44 +500,10 @@ function evictAI(s: MatchState, ai: PlayerState): void {
   spawnPlayerInCorridor(s, ai);
 }
 
-/** 沿路径点前进：从最近的路径点继续（距离相同取更靠后的点），避免越过路径点后来回折返 */
-function moveAlongWaypoints(
-  x: number,
-  y: number,
-  waypoints: { x: number; y: number }[],
-  remaining: number,
-): { x: number; y: number; done: boolean } {
-  let idx = 0;
-  for (let i = 1; i < waypoints.length; i++) {
-    const di = Math.hypot(waypoints[i].x - x, waypoints[i].y - y);
-    const db = Math.hypot(waypoints[idx].x - x, waypoints[idx].y - y);
-    if (di <= db + 1e-9) idx = i;
-  }
-  while (idx < waypoints.length && Math.hypot(waypoints[idx].x - x, waypoints[idx].y - y) < 0.05) idx++;
-  while (remaining > 1e-6 && idx < waypoints.length) {
-    const wp = waypoints[idx];
-    const dx = wp.x - x;
-    const dy = wp.y - y;
-    const dist = Math.hypot(dx, dy);
-    if (dist <= remaining) {
-      x = wp.x;
-      y = wp.y;
-      remaining -= dist;
-      idx++;
-    } else {
-      x += (dx / dist) * remaining;
-      y += (dy / dist) * remaining;
-      remaining = 0;
-    }
-  }
-  return { x, y, done: idx >= waypoints.length };
-}
-
 /**
  * AI 走向目标宿舍并上床（准备阶段与开战后通用，直到上床为止）：
- * - 在走廊时若准备阶段还没结束且还有拾取额度，会顺路走向最近的走廊奖励（走近自动拾取）
- * - 走廊入口、房门、门内第一格、床边可站立格都在房门所在行：不在这一行时先走到走廊入口点，
- *   到了房门行再沿这一行一直走到床边可站立格（单调前进，不会在房门与门内之间折返）
+ * - 在走廊时若还有拾取额度，会顺路走向最近的走廊奖励；走到奖励旁后由 AI 主动“点击”拾取（不会自动拾取）
+ * - 用玩家寻路 BFS 走向目标宿舍的床边可站立格：任意异形房间、任意朝向的房门都适用
  * - 到达床边可站立格后，若目标宿舍未满则上床（写入 dormId 并锁定本关）；已满则退回走廊并重新分配目标
  */
 function advanceAiPrep(s: MatchState, ai: PlayerState, dt: number): void {
@@ -416,58 +522,82 @@ function advanceAiPrep(s: MatchState, ai: PlayerState, dt: number): void {
     x = ai.x as number;
     y = ai.y as number;
   }
-  let remaining = PLAYER_SPEED * 0.9 * Math.max(0, Math.min(0.5, dt));
+  const remaining = PLAYER_SPEED * 0.9 * Math.max(0, Math.min(2, dt));
+  if (remaining <= 0) return;
   const cx = Math.floor(x);
   const cy = Math.floor(y);
-  const onDoor = cx === layout.door.x && cy === layout.door.y;
-  const insideInterior = isDormInterior(layout, cx, cy);
-  const insideOtherDorm = !onDoor && !insideInterior && dormAtCell(cx, cy) !== undefined;
-  const inCorridor = !onDoor && !insideInterior && !insideOtherDorm && isCorridorCell(cx, cy);
+  const allowAnyDorm = s.pickLeft > 0 || !ai.dormId;
 
-  // 1) 走廊顺路拾取：准备阶段还有额度时，走向最近的未领取奖励
-  if (inCorridor && s.pickLeft > 0 && (ai.pickupsThisWave ?? 0) < pickupLimit(s.wave)) {
+  // 先算去目标宿舍床边的 BFS（同时用于判断顺路奖励会不会绕远路）
+  const approach = layout.bedApproach;
+  const goalKey = `${approach.x},${approach.y}`;
+  const { dist, prev } = playerReach(ai, cx, cy, allowAnyDorm);
+  if (!dist.has(goalKey)) return;
+  const bedDist = dist.get(goalKey)!;
+
+  // 1) 走廊顺路拾取：还有额度时只挑“基本顺路”的奖励（绕路不超过 8 格），避免横穿整张地图；
+  //    走到奖励旁后由 AI 主动“点击”拾取（不会自动拾取）
+  if (isCorridorCell(cx, cy) && (ai.pickupsThisWave ?? 0) < pickupLimit(s.wave)) {
+    const fromGoal = playerReach(ai, approach.x, approach.y, allowAnyDorm).dist;
     let loot: GroundLoot | undefined;
-    let bestD = Infinity;
+    let bestScore = Infinity;
     for (const l of s.groundLoot) {
       if (l.claimedBy) continue;
-      const d = Math.hypot(l.x + 0.5 - x, l.y + 0.5 - y);
-      if (d < bestD && d <= 14) {
-        bestD = d;
+      const key = `${l.x},${l.y}`;
+      const dStart = dist.get(key);
+      const dGoal = fromGoal.get(key);
+      if (dStart === undefined || dGoal === undefined) continue;
+      const detour = dStart + dGoal - bedDist;
+      if (detour > 8) continue;
+      const straight = Math.hypot(l.x + 0.5 - x, l.y + 0.5 - y);
+      if (straight > 16) continue;
+      // 优先顺路程度高的，其次离自己近的
+      const score = detour * 4 + straight;
+      if (score < bestScore) {
+        bestScore = score;
         loot = l;
       }
     }
     if (loot) {
-      const moved = moveAlongWaypoints(x, y, [{ x: loot.x + 0.5, y: loot.y + 0.5 }], remaining);
+      const straight = Math.hypot(loot.x + 0.5 - x, loot.y + 0.5 - y);
+      if (straight <= PICKUP_RANGE - 0.2) {
+        try {
+          pickupLoot(s, ai, loot.id);
+        } catch {
+          /* 额度/状态变化时忽略，等待下一次同步 */
+        }
+        return;
+      }
+      const lootKey = `${loot.x},${loot.y}`;
+      const path = buildCellPath(`${cx},${cy}`, lootKey, prev);
+      const moved = followCellPath(x, y, path, remaining);
       ai.x = moved.x;
       ai.y = moved.y;
       return;
     }
   }
 
-  // 2) 走向目标宿舍：入口 → 房门 → 门内 → 床边可站立格 四点共线（都在房门所在行）。
-  //    不在房门行时先走到走廊入口点（到点后顺带沿房门行继续前进）；已在房门行或已进入房间时直奔床边可站立格。
-  //    不按“最近路径点”选点：右列宿舍房门与门内第一格之间隔着 1~3 格墙体，按最近点会在两者之间来回折返。
-  const rowY = layout.door.y + 0.5;
-  const entryPt = { x: layout.entry.x + 0.5, y: rowY };
-  const approach = { x: layout.bedApproach.x + 0.5, y: rowY };
-  if (insideOtherDorm) {
-    // 误入其他宿舍：先走回走廊入口再重新规划
-    const moved = moveAlongWaypoints(x, y, [entryPt], remaining);
-    ai.x = moved.x;
-    ai.y = moved.y;
-    return;
+  // 2) 沿 BFS 最短路径走向目标宿舍的床边可站立格（已踏入目标格但未到中心时直接补走到格中心）
+  const path = buildCellPath(`${cx},${cy}`, goalKey, prev);
+  let moved: { x: number; y: number; done: boolean };
+  if (path.length === 0) {
+    const tx = approach.x + 0.5;
+    const ty = approach.y + 0.5;
+    const dx = tx - x;
+    const dy = ty - y;
+    const d = Math.hypot(dx, dy);
+    if (d <= remaining) moved = { x: tx, y: ty, done: true };
+    else moved = { x: x + (dx / d) * remaining, y: y + (dy / d) * remaining, done: false };
+  } else {
+    moved = followCellPath(x, y, path, remaining);
   }
-  const onRow = Math.abs(y - rowY) < 0.06;
-  const first = insideInterior || onRow ? approach : entryPt;
-  const moved = moveAlongWaypoints(x, y, [first, approach], remaining);
   x = moved.x;
   y = moved.y;
   ai.x = x;
   ai.y = y;
 
   // 3) 到达床边可站立格：未满员则上床，否则退回走廊等待重新分配
-  const approachPt = approach;
-  if (Math.hypot(x - approachPt.x, y - approachPt.y) < 0.08) {
+  if (Math.hypot(x - (approach.x + 0.5), y - (approach.y + 0.5)) < 0.08) {
     const occupied = s.players.filter((o) => o.id !== ai.id && o.dormId === layout.id).length;
     if (occupied < DORM_CAPACITY) {
       ai.dormId = layout.id;
@@ -477,6 +607,7 @@ function advanceAiPrep(s: MatchState, ai: PlayerState, dt: number): void {
       ai.y = layout.bed[0].y + 0.5;
       ai.moveDx = 0;
       ai.moveDy = 0;
+      ai.moveTarget = null;
       pushLog(s, `${ai.name} 在 ${layout.name} 上床了`);
     } else {
       evictAI(s, ai);
@@ -486,8 +617,9 @@ function advanceAiPrep(s: MatchState, ai: PlayerState, dt: number): void {
 }
 
 /**
- * 位置同步：结算所有存活玩家的移动、准备阶段选房归属、AI 走向宿舍/床铺，以及走近自动拾取；
+ * 位置同步：结算所有存活玩家的移动（方向输入 / 点击移动寻路）、准备阶段选房归属、AI 走向宿舍/床铺；
  * 不推进关卡逻辑。房间每秒执行一次完整 tick，其间以更高频率调用本函数做位置广播，让移动更顺滑。
+ * 注意：不会自动拾取走廊奖励——所有角色都必须走到奖励旁并点击（AI 由自己走到旁边后主动拾取）。
  */
 export function syncMovement(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
@@ -506,7 +638,6 @@ export function syncMovement(s: MatchState, now: number = Date.now()): void {
     integratePlayer(s, p, now);
     updateDormClaim(s, p);
     if (p.isAI) advanceAiPrep(s, p, dt);
-    autoPickupNearby(s, p);
   }
 }
 
@@ -607,7 +738,7 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
         rage: g.rage ?? 0,
         x: g.x ?? GHOST_SPAWNS[0].x,
         y: g.y ?? GHOST_SPAWNS[0].y,
-        speed: g.speed ?? 1,
+        speed: g.speed ?? GHOST_BASE_SPEED,
         stun: g.stun ?? 0,
         boost: g.boost ?? 0,
         targetDormId: g.targetDormId ?? dorms[0].id,
@@ -702,7 +833,7 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
             rage: legacyGhost.rage ?? 0,
             x: GHOST_SPAWNS[0].x,
             y: GHOST_SPAWNS[0].y,
-            speed: legacyGhost.speed ?? 1,
+            speed: legacyGhost.speed ?? GHOST_BASE_SPEED,
             stun: legacyGhost.stun ?? 0,
             boost: legacyGhost.boost ?? 0,
             targetDormId: DORM_LAYOUTS[0].id,
@@ -1039,7 +1170,8 @@ function lootCreditDorm(s: MatchState, p: PlayerState): DormState | undefined {
 
 /**
  * 服务端权威拾取校验：走廊公共奖励先到先得、存活、已选宿舍、每关额度；奖励计入拾取者所在宿舍。
- * 所有角色都必须走到奖励旁（欧氏距离 ≤ PICKUP_RANGE）且未上床；AI 由 advanceAiPrep 走到奖励旁后自动拾取。
+ * 所有角色都必须走到奖励旁（欧氏距离 ≤ PICKUP_RANGE）且未上床，然后点击奖励拾取（不会自动拾取）；
+ * AI 由 advanceAiPrep 走到奖励旁后自己主动拾取。
  */
 export function pickupLoot(s: MatchState, p: PlayerState, lootId: string): void {
   const loot = findLoot(s, lootId);
@@ -1060,31 +1192,6 @@ export function pickupLoot(s: MatchState, p: PlayerState, lootId: string): void 
   applyLoot(s, dorm, loot, p);
 }
 
-/** 走近自动拾取：未上床的存活角色只要走到未领取奖励旁（≤ PICKUP_RANGE）且还有额度，就自动拾取最近的奖励 */
-function autoPickupNearby(s: MatchState, p: PlayerState): void {
-  if (!p.alive || p.inBed) return;
-  if ((p.pickupsThisWave ?? 0) >= pickupLimit(s.wave)) return;
-  const dorm = lootCreditDorm(s, p);
-  if (!dorm || dorm.status !== "active") return;
-  if (typeof p.x !== "number" || typeof p.y !== "number") return;
-  let best: GroundLoot | undefined;
-  let bestD = Infinity;
-  for (const l of s.groundLoot) {
-    if (l.claimedBy) continue;
-    const d = Math.hypot(p.x - (l.x + 0.5), p.y - (l.y + 0.5));
-    if (d <= PICKUP_RANGE && d < bestD) {
-      bestD = d;
-      best = l;
-    }
-  }
-  if (!best) return;
-  try {
-    pickupLoot(s, p, best.id);
-  } catch {
-    /* 额度/状态变化时忽略，等待下一次同步 */
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* 宿舍失守 / 对局结束                                                  */
 /* ------------------------------------------------------------------ */
@@ -1095,7 +1202,7 @@ function retargetGhost(s: MatchState, ghost: GhostState, excludeId?: string): bo
   const next = pool[Math.floor(nextRand(s) * pool.length)];
   if (next.id === ghost.targetDormId) return false;
   ghost.targetDormId = next.id;
-  ghost.retargetCd = 8;
+  ghost.retargetCd = 18 + Math.floor(nextRand(s) * 10);
   pushLog(s, `一只猛鬼改变了目标：转向 ${next.name}`);
   return true;
 }
@@ -1265,11 +1372,11 @@ export function spawnWave(s: MatchState): void {
       rage: 0,
       x: spawn.x,
       y: spawn.y,
-      speed: (s.wave >= 6 ? 1.15 : 1) * (route === "shade" ? 1.2 : 1),
+      speed: (s.wave >= 6 ? 2.0 : GHOST_BASE_SPEED) * (route === "shade" ? 1.2 : 1),
       stun: 0,
       boost: 0,
       targetDormId: target.id,
-      retargetCd: 6 + Math.floor(nextRand(s) * 6),
+      retargetCd: 22 + Math.floor(nextRand(s) * 14),
       killCd: 12,
       level: s.wave,
       homeX: spawn.x,
@@ -1312,6 +1419,7 @@ function onWaveCleared(s: MatchState): void {
     p.spectatingDormId = null;
     p.moveDx = 0;
     p.moveDy = 0;
+    p.moveTarget = null;
     p.moveAt = Date.now();
     if (!p.isAI) p.ready = false;
     spawnPlayerInCorridor(s, p);
@@ -1420,11 +1528,14 @@ function updateGhost(s: MatchState, ghost: GhostState): void {
   }
   if (!target || target.status !== "active") return;
 
-  // 定期随机切换攻击目标宿舍（只会在仍在守夜的宿舍之间切换）
+  // 定期随机切换攻击目标宿舍（只会在仍在守夜的宿舍之间切换）；
+  // 大地图上猛鬼赶路时间较长：只在离目标门外撞门点还有 6 格以上时才考虑改目标，避免来回折返永远到不了
   if (ghost.retargetCd > 0) ghost.retargetCd--;
   if (ghost.retargetCd <= 0) {
-    ghost.retargetCd = 8 + Math.floor(nextRand(s) * 8);
-    if (activeDorms(s).length > 1 && nextRand(s) < 0.6) {
+    ghost.retargetCd = 22 + Math.floor(nextRand(s) * 14);
+    const tEntry = dormLayout(target.id).entry;
+    const farFromEntry = Math.hypot(ghost.x - tEntry.x, ghost.y - tEntry.y) > 6;
+    if (activeDorms(s).length > 1 && farFromEntry && nextRand(s) < 0.35) {
       retargetGhost(s, ghost, ghost.targetDormId);
       target = s.dorms.find((d) => d.id === ghost.targetDormId);
       if (!target || target.status !== "active") return;
@@ -1919,7 +2030,7 @@ function startMatch(s: MatchState): void {
     spawnPlayerInCorridor(s, p);
   }
   spawnCorridorLoot(s);
-  pushLog(s, `第 ${s.wave} 关准备开始！${DORM_PICK_SECONDS} 秒内走进想住的宿舍、走到床边点击上床；走廊奖励已刷新，走近自动拾取`);
+  pushLog(s, `第 ${s.wave} 关准备开始！${DORM_PICK_SECONDS} 秒内走进想住的宿舍、走到床边点击上床；走廊奖励已刷新，走到奖励旁点击奖励拾取（不会自动拾取）`);
 }
 
 function resetMatch(s: MatchState): void {
@@ -1937,6 +2048,7 @@ function resetMatch(s: MatchState): void {
       inBed: false,
       moveDx: 0,
       moveDy: 0,
+      moveTarget: null,
       moveAt: Date.now(),
     }));
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
@@ -2014,7 +2126,39 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
     }
     p.moveDx = dx;
     p.moveDy = dy;
+    p.moveTarget = null;
     p.moveAt = Date.now();
+    return;
+  }
+  // 点击移动（手机触屏与桌面通用）：服务端 BFS 寻路，走到点击位置（不可站立格自动走到最近可达位置）
+  if (a.type === "move-to") {
+    if (p.inBed) throw new Error("已上床，本关内不能再移动");
+    const tx = Math.round(Number(a.x));
+    const ty = Math.round(Number(a.y));
+    if (!Number.isFinite(tx) || !Number.isFinite(ty) || tx < 0 || ty < 0 || tx >= GRID_COLS || ty >= GRID_ROWS) {
+      throw new Error("目标位置超出地图");
+    }
+    const allowAnyDorm = s.pickLeft > 0 || !p.dormId;
+    const fx = Math.floor(p.x as number);
+    const fy = Math.floor(p.y as number);
+    const { dist } = playerReach(p, fx, fy, allowAnyDorm);
+    // 选择离点击位置最近的可达站立格：点床会走到床边、点墙会走到墙外最近的地板/走廊、点其他宿舍会走到可达的最近处
+    let bestKey: string | null = null;
+    let bestD = Infinity;
+    dist.forEach((_d, key) => {
+      const [cx, cy] = key.split(",").map(Number);
+      const d = Math.hypot(cx - tx, cy - ty);
+      if (d < bestD - 1e-9) {
+        bestD = d;
+        bestKey = key;
+      }
+    });
+    if (!bestKey) throw new Error("无法到达该位置");
+    const [gx, gy] = (bestKey as string).split(",").map(Number);
+    p.moveDx = 0;
+    p.moveDy = 0;
+    p.moveAt = Date.now();
+    p.moveTarget = gx === fx && gy === fy ? null : { x: gx, y: gy };
     return;
   }
   const dorm = dormOfPlayer(s, p);
@@ -2036,6 +2180,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
       p.y = nearest.cell.y + 0.5;
       p.moveDx = 0;
       p.moveDy = 0;
+      p.moveTarget = null;
       p.moveAt = Date.now();
       pushLog(s, `${p.name} 上床了（本关内不可自由移动；点击房间里的空地可建造，点击房门/床/建筑可升级或拆除）`);
       break;

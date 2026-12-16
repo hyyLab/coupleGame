@@ -13,11 +13,10 @@ import {
 } from "../worker/game";
 import {
   BED_REACH,
-  CORRIDOR_MAX_X,
-  CORRIDOR_MIN_X,
   DORM_PICK_SECONDS,
   PICKUP_RANGE,
   PLAYER_SPEED,
+  corridorLootCells,
   dormLayout,
   isCorridorCell,
   isDormInterior,
@@ -103,7 +102,7 @@ function stand(s: MatchState, id: string, cx: number, cy: number): PlayerState {
   return p;
 }
 
-/** 让玩家走到床边并上床（dorm-1 的床边可站立格为 (3,5)，床在 (1,5)(2,5)） */
+/** 让玩家走到床边并上床（dorm-1 的床边可站立格为 bedApproach (4,2)，床在 (2,2)(3,2)） */
 function goToBed(s: MatchState, id: string): PlayerState {
   const p = player(s, id);
   const approach = dormLayout(p.dormId!).bedApproach;
@@ -120,11 +119,10 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(s.pickLeft).toBe(30);
     expect(s.ghosts).toHaveLength(0);
     expect(s.groundLoot.length).toBeGreaterThan(0);
+    const lootPool = new Set(corridorLootCells().map((c) => `${c.x},${c.y}`));
     for (const l of s.groundLoot) {
-      expect(l.x).toBeGreaterThanOrEqual(CORRIDOR_MIN_X);
-      expect(l.x).toBeLessThanOrEqual(CORRIDOR_MAX_X);
-      expect(l.y).toBeGreaterThanOrEqual(2);
-      expect(l.y).toBeLessThanOrEqual(20);
+      expect(isCorridorCell(l.x, l.y)).toBe(true);
+      expect(lootPool.has(`${l.x},${l.y}`)).toBe(true);
       expect(l.claimedBy).toBeFalsy();
     }
     for (const p of s.players) {
@@ -156,11 +154,11 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(a.dormId).toBe("dorm-1");
     expect(s.log.some((l) => l.includes("走进了"))).toBe(true);
     // 走回走廊 → 保留已选宿舍（可回走廊捡奖励，再回宿舍上床）
-    stand(s, "a", 13, 8);
+    stand(s, "a", 30, 20);
     applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
     expect(a.dormId).toBe("dorm-1");
-    // 准备期内可以走进另一间宿舍（dorm-2 内部 x=18..26，y=1..6）
-    stand(s, "a", 20, 3);
+    // 准备期内可以走进另一间宿舍（dorm-2 内部：上方横条 x=36..62，y=1..4）
+    stand(s, "a", 50, 3);
     applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
     expect(a.dormId).toBe("dorm-2");
     // B 一直留在走廊未入住
@@ -233,7 +231,7 @@ describe("玩家移动系统（服务端权威）", () => {
     if (fullDorm) {
       const before = s.players.filter((p) => p.dormId === fullDorm.id).map((p) => p.id);
       const fl = dormLayout(fullDorm.id);
-      stand(s, "a", fl.ox, fl.oy);
+      stand(s, "a", fl.cells[0].x, fl.cells[0].y);
       applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
       expect(player(s, "a").dormId).toBe(fullDorm.id);
       // 被挤走的 AI 回到走廊且被重新分配了其他目标宿舍
@@ -263,8 +261,8 @@ describe("玩家移动系统（服务端权威）", () => {
     // 锁定后只能进自己宿舍：其他宿舍内部不可站立，自己宿舍可站立
     const own = dormLayout(a.dormId!);
     const other = dormLayout(a.dormId === "dorm-1" ? "dorm-2" : "dorm-1");
-    expect(playerCanStandAt(a, own.ox, own.oy)).toBe(true);
-    expect(playerCanStandAt(a, other.ox, other.oy)).toBe(false);
+    expect(playerCanStandAt(a, own.cells[0].x, own.cells[0].y)).toBe(true);
+    expect(playerCanStandAt(a, other.cells[0].x, other.cells[0].y)).toBe(false);
   });
 
   it("未入住走廊时不能建造/升级/拾取，但可以自由移动", () => {
@@ -328,14 +326,14 @@ describe("玩家移动系统（服务端权威）", () => {
 
   it("斜向移动会归一化，总速度不超上限", () => {
     const s = makePlaying();
-    const a = stand(s, "a", 1, 1); // 中心 (1.5, 1.5)，右下方有空地
+    const a = stand(s, "a", 6, 4); // dorm-1 内部空地，中心 (6.5, 4.5)，右下方有空地
     applyAction(s, "a", { type: "move", dx: 1, dy: 1 });
     expect(Math.hypot(a.moveDx!, a.moveDy!)).toBeCloseTo(1, 5);
     moveAfter(s, "a", 500, 0, 0);
-    const dist = Math.hypot(a.x! - 1.5, a.y! - 1.5);
+    const dist = Math.hypot(a.x! - 6.5, a.y! - 4.5);
     expect(dist).toBeCloseTo(PLAYER_SPEED * 0.5, 1);
-    expect(a.x! - 1.5).toBeGreaterThan(1.2);
-    expect(a.y! - 1.5).toBeGreaterThan(1.2);
+    expect(a.x! - 6.5).toBeGreaterThan(1.2);
+    expect(a.y! - 4.5).toBeGreaterThan(1.2);
   });
 
   it("移动边界与碰撞：不能穿出宿舍/地图、不能走进床铺、不能进入其他宿舍", () => {
@@ -351,43 +349,44 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(a.y!).toBeGreaterThanOrEqual(1.0);
     expect(a.y!).toBeLessThan(1.1);
 
-    // 2) 床铺格 (1,5)(2,5) 不可进入：从 (2,4) 向下走会被床挡住
-    const b = stand(s, "b", 2, 4);
-    applyAction(s, "b", { type: "move", dx: 0, dy: 1 });
+    // 2) 床铺格 (2,2)(3,2) 不可进入：从 (2,3) 向上走会被床挡住
+    const b = stand(s, "b", 2, 3);
+    applyAction(s, "b", { type: "move", dx: 0, dy: -1 });
     moveAfter(s, "b", 1500, 0, 0);
-    expect(b.y!).toBeLessThan(5.0);
-    expect(b.y!).toBeGreaterThanOrEqual(4.0);
+    expect(b.y!).toBeGreaterThanOrEqual(3.0);
+    expect(b.y!).toBeLessThan(3.5);
 
-    // 3) 其他宿舍的门与内部不可进入：dorm-2 的门 (17,4)、内部 (18..26, 1..6)
-    const a2 = stand(s, "a", 16, 4);
-    expect(playerCanStandAt(a2, 17, 4)).toBe(false);
-    expect(playerCanStandAt(a2, 19, 4)).toBe(false);
-    applyAction(s, "a", { type: "move", dx: 1, dy: 0 });
+    // 3) 其他宿舍的门与内部不可进入：dorm-2 的门 (48,9)、内部上方横条 (36..62, 1..4) 与中间凸出 (44..53, 5..8)
+    const a2 = stand(s, "a", 48, 10);
+    expect(playerCanStandAt(a2, 48, 9)).toBe(false);
+    expect(playerCanStandAt(a2, 50, 3)).toBe(false);
+    applyAction(s, "a", { type: "move", dx: 0, dy: -1 });
     moveAfter(s, "a", 1500, 0, 0);
-    expect(a2.x!).toBeLessThan(17.0);
-    expect(a2.x!).toBeGreaterThanOrEqual(16.0);
+    expect(a2.y!).toBeGreaterThanOrEqual(10.0);
+    expect(a2.y!).toBeLessThan(10.5);
   });
 
   it("可以从自己宿舍走到房门和走廊，建筑不阻挡玩家", () => {
     const s = makePlaying();
-    const a = stand(s, "a", 8, 5);
-    // (8,5) 是 dorm-1 内部空地，右侧 (9,5) 仍是内部、(10,5) 是自己房门、(11,5) 是走廊
-    expect(playerCanStandAt(a, 9, 5)).toBe(true);
-    expect(playerCanStandAt(a, 10, 5)).toBe(true);
-    expect(playerCanStandAt(a, 11, 5)).toBe(true);
+    const a = stand(s, "a", 24, 6);
+    // dorm-1 门朝右：内部 (24..26, 6)、(27,6) 是门内第一格、(28,6) 是房门、(29,6) 是走廊
+    expect(playerCanStandAt(a, 26, 6)).toBe(true);
+    expect(playerCanStandAt(a, 27, 6)).toBe(true);
+    expect(playerCanStandAt(a, 28, 6)).toBe(true);
+    expect(playerCanStandAt(a, 29, 6)).toBe(true);
     applyAction(s, "a", { type: "move", dx: 1, dy: 0 });
-    moveAfter(s, "a", 600, 0, 0);
-    expect(Math.floor(a.x!)).toBeGreaterThanOrEqual(10);
+    moveAfter(s, "a", 1000, 0, 0);
+    expect(Math.floor(a.x!)).toBeGreaterThanOrEqual(27);
 
-    // B 走到床边并上床，在 (7,2) 建炮塔后 A 仍可穿过该格（不会把玩家卡死）
+    // B 走到床边并上床，在 (7,4) 建炮塔后 A 仍可穿过该格（不会把玩家卡死）
     const b = goToBed(s, "b");
     expect(b.inBed).toBe(true);
-    applyAction(s, "b", { type: "build", kind: "turret", x: 7, y: 2 });
+    applyAction(s, "b", { type: "build", kind: "turret", x: 7, y: 4 });
     expect(dormOf(s, "dorm-1").buildings).toHaveLength(1);
-    const a2 = stand(s, "a", 7, 1);
+    const a2 = stand(s, "a", 7, 3);
     applyAction(s, "a", { type: "move", dx: 0, dy: 1 });
     moveAfter(s, "a", 250, 0, 0);
-    expect(Math.floor(a2.y!)).toBe(2);
+    expect(Math.floor(a2.y!)).toBe(4);
   });
 
   it("防作弊：超范围输入被限幅、伪造坐标被忽略、时间跳跃被上限截断", () => {
@@ -422,7 +421,7 @@ describe("玩家移动系统（服务端权威）", () => {
     b.moveAt = Date.now() - 60_000;
     applyAction(s, "b", { type: "move", dx: 0, dy: 0 });
     expect(b.x! - 1.5).toBeLessThanOrEqual(PLAYER_SPEED * 2 + 0.05);
-    // dorm-1 内部最右列为 x=9，无法穿过墙体
+    // 2 秒最多走 8 格：从 (1.5,1.5) 到 9.5 左右，不会瞬移穿过整间房
     expect(b.x!).toBeLessThan(10);
     expect(playerCanStandAt(b, Math.floor(b.x!), Math.floor(b.y!))).toBe(true);
   });
@@ -432,13 +431,13 @@ describe("玩家移动系统（服务端权威）", () => {
     const a = stand(s, "a", 7, 1);
     expect(() => applyAction(s, "a", { type: "bed" })).toThrow("请先走到床边再上床");
 
-    // 走到床边可站立格 (3,5) 中心 (3.5,5.5)，距离最近床格 (2,5) 中心 1.0 ≤ BED_REACH
-    stand(s, "a", 3, 5);
+    // dorm-1 床在 (2,2)(3,2)，床边可站立格 (4,2) 中心 (4.5,2.5)，距离最近床格 (3,2) 中心 1.0 ≤ BED_REACH
+    stand(s, "a", 4, 2);
     expect(BED_REACH).toBeGreaterThanOrEqual(1);
     applyAction(s, "a", { type: "bed" });
     expect(a.inBed).toBe(true);
-    expect(a.x).toBe(2.5);
-    expect(a.y).toBe(5.5);
+    expect(a.x).toBe(3.5);
+    expect(a.y).toBe(2.5);
     expect(a.moveDx).toBe(0);
     expect(a.moveDy).toBe(0);
     expect(s.log[0]).toContain("上床");
@@ -450,8 +449,8 @@ describe("玩家移动系统（服务端权威）", () => {
     a.moveDx = 1;
     a.moveAt = Date.now() - 1000;
     tick(s, Date.now());
-    expect(a.x).toBe(2.5);
-    expect(a.y).toBe(5.5);
+    expect(a.x).toBe(3.5);
+    expect(a.y).toBe(2.5);
     expect(advancePlayer(s, a, 1)).toBe(false);
   });
 
@@ -480,16 +479,16 @@ describe("玩家移动系统（服务端权威）", () => {
     const s = makePlaying();
     const a = goToBed(s, "a");
     expect(a.inBed).toBe(true);
-    // 房间内除床以外的任意位置都能建造（包括角落、门内第一格、床边）
+    // 房间内除床以外的任意位置都能建造（包括内部首末格、门内第一格、床边、中部格）
     const layout = dormLayout("dorm-1");
     const corners = [
-      { x: layout.ox, y: layout.oy },
-      { x: layout.ox + layout.w - 1, y: layout.oy },
-      { x: layout.ox, y: layout.oy + layout.h - 1 },
-      { x: layout.ox + layout.w - 1, y: layout.oy + layout.h - 1 },
-      { x: layout.inside.x, y: layout.inside.y },
-      { x: layout.bedApproach.x, y: layout.bedApproach.y },
+      layout.slots[0],
+      layout.slots[layout.slots.length - 1],
+      layout.inside,
+      layout.bedApproach,
+      layout.slots[Math.floor(layout.slots.length / 2)],
     ];
+    expect(new Set(corners.map((c) => `${c.x},${c.y}`)).size).toBe(5);
     for (const c of corners) {
       expect(layout.slots.some((sl) => sl.x === c.x && sl.y === c.y)).toBe(true);
     }
@@ -545,18 +544,30 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
     expect(s.groundLoot.length).toBeGreaterThan(0);
     expect(s.ghosts).toHaveLength(0);
-    // 可以自由移动（走进宿舍）
+    // 可以自由移动（在走廊出生区里向右走）
+    const x0 = a.x!;
+    expect(isCorridorCell(Math.floor(x0), Math.floor(a.y!))).toBe(true);
     applyAction(s, "a", { type: "move", dx: 1, dy: 0 });
     expect(a.moveDx).toBe(1);
     moveAfter(s, "a", 500, 0, 0);
-    expect(a.x!).toBeGreaterThan(12.5 + 1.5);
+    expect(a.x!).toBeGreaterThan(x0 + 1.5);
   });
 
-  it("真实位置拾取走廊奖励：距离太远被拒绝，走到同格/相邻/对角相邻才可拾取，且进入拾取范围会自动拾取", () => {
+  it("真实位置拾取走廊奖励：距离太远被拒绝，走到相邻/对角相邻才可拾取；靠近不会自动拾取，必须点击奖励", () => {
     const s = makePlaying(7);
     const a = stand(s, "a", 1, 1);
-    // 选一件位于走廊中部、四周都在走廊内的奖励，避免测试走位落到其他宿舍
-    const loot = s.groundLoot.find((l) => l.x >= 12 && l.x <= 15 && l.y >= 3 && l.y <= 13)!;
+    // 选一件位于走廊中部、四周（含正右 2 格与右下对角）都在走廊内的奖励
+    const openCorridor = (l: { x: number; y: number }) =>
+      [
+        [0, 0],
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+        [2, 0],
+        [1, 1],
+      ].every(([dx, dy]) => isCorridorCell(l.x + dx, l.y + dy));
+    const loot = s.groundLoot.find(openCorridor)!;
     expect(loot).toBeTruthy();
     expect(() => applyAction(s, "a", { type: "pickup-loot", lootId: loot.id })).toThrow("距离太远");
     expect(loot.claimedBy).toBeFalsy();
@@ -574,18 +585,74 @@ describe("玩家移动系统（服务端权威）", () => {
     else if (loot.kind === "tech") expect(s.dorms[0].tech).toBe(before.tech + loot.amount);
     else if (loot.kind === "repair") expect(s.dorms[0].doorHp).toBeGreaterThanOrEqual(before.door);
 
-    // 走近奖励（进入拾取范围）后，同步位置时自动拾取，无需手动点击
+    // 走到奖励旁（进入拾取范围）不会自动拾取，必须点击奖励（pickup-loot）才拾取
     const s2 = makePlaying(9);
     const a2 = player(s2, "a");
-    const loot2 = s2.groundLoot.find((l) => l.x >= 12 && l.x <= 15 && l.y >= 3 && l.y <= 15)!;
+    const loot2 = s2.groundLoot.find(openCorridor)!;
     expect(loot2).toBeTruthy();
     placePlayerAtCell(a2, loot2.x + 1, loot2.y); // 相邻 1 格，在拾取范围内
     syncMovement(s2, Date.now());
+    syncMovement(s2, Date.now() + 250);
+    expect(loot2.claimedBy).toBeFalsy();
+    expect(a2.pickupsThisWave).toBe(0);
+    applyAction(s2, "a", { type: "pickup-loot", lootId: loot2.id });
     expect(loot2.claimedBy).toBe("a");
     expect(a2.pickupsThisWave).toBe(1);
   });
 
-  it("AI 伙伴由系统控制：走到奖励旁自动拾取（计入目标宿舍），不能执行玩家操作", () => {
+  it("点击移动（move-to）：服务端 BFS 寻路绕过围墙走到目标格，方向输入会取消点击目标，越界/上床后被拒绝", () => {
+    const s = makePlaying(3);
+    const a = player(s, "a"); // 入住 dorm-1，位于 (1,1)，未上床
+    expect(Math.floor(a.x!)).toBe(1);
+    expect(Math.floor(a.y!)).toBe(1);
+    // 点击走廊 (30,6)：从 dorm-1 内部穿过门内 (27,6) → 房门 (28,6) → 门外走廊 (29,6) → (30,6)
+    applyAction(s, "a", { type: "move-to", x: 30, y: 6 });
+    expect(a.moveTarget).toEqual({ x: 30, y: 6 });
+    expect(a.moveDx).toBe(0);
+    expect(a.moveDy).toBe(0);
+    let steps = 0;
+    while (a.moveTarget && steps++ < 40) advancePlayer(s, a, 1);
+    expect(a.moveTarget).toBeNull();
+    expect(Math.floor(a.x!)).toBe(30);
+    expect(Math.floor(a.y!)).toBe(6);
+    expect(isCorridorCell(30, 6)).toBe(true);
+
+    // 点击床铺格：只会走到床边可站立格，不会站到床上
+    applyAction(s, "a", { type: "move-to", x: 2, y: 2 });
+    expect(a.moveTarget).toBeTruthy();
+    expect(playerCanStandAt(a, a.moveTarget!.x, a.moveTarget!.y)).toBe(true);
+    steps = 0;
+    while (a.moveTarget && steps++ < 40) advancePlayer(s, a, 1);
+    expect(playerCanStandAt(a, Math.floor(a.x!), Math.floor(a.y!))).toBe(true);
+
+    // 点击围墙格 (10,0)：自动走到最近的可站立格（不会卡进围墙）
+    expect(isDormInterior(dormLayout("dorm-1"), 10, 0)).toBe(false);
+    expect(isCorridorCell(10, 0)).toBe(false);
+    applyAction(s, "a", { type: "move-to", x: 10, y: 0 });
+    expect(a.moveTarget).toBeTruthy();
+    expect(playerCanStandAt(a, a.moveTarget!.x, a.moveTarget!.y)).toBe(true);
+    steps = 0;
+    while (a.moveTarget && steps++ < 40) advancePlayer(s, a, 1);
+    expect(playerCanStandAt(a, Math.floor(a.x!), Math.floor(a.y!))).toBe(true);
+
+    // 方向输入（WASD/方向键）会取消点击移动目标
+    applyAction(s, "a", { type: "move-to", x: 30, y: 20 });
+    expect(a.moveTarget).toBeTruthy();
+    applyAction(s, "a", { type: "move", dx: 0, dy: -1 });
+    expect(a.moveTarget).toBeNull();
+    expect(a.moveDy).toBe(-1);
+    applyAction(s, "a", { type: "move", dx: 0, dy: 0 });
+
+    // 越界坐标被拒绝
+    expect(() => applyAction(s, "a", { type: "move-to", x: -1, y: 0 })).toThrow("目标位置超出地图");
+    expect(() => applyAction(s, "a", { type: "move-to", x: 64, y: 10 })).toThrow("目标位置超出地图");
+
+    // 上床后不能点击移动
+    goToBed(s, "a");
+    expect(() => applyAction(s, "a", { type: "move-to", x: 30, y: 6 })).toThrow("已上床，本关内不能再移动");
+  });
+
+  it("AI 伙伴由系统控制：走到顺路奖励旁主动拾取（计入目标宿舍），不能执行玩家操作", () => {
     const s = makePlaying(7, "dorm-1", "dorm-2", { aiInBed: false });
     for (const ai of s.players.filter((p) => p.isAI)) {
       expect(typeof ai.x).toBe("number");
@@ -593,7 +660,7 @@ describe("玩家移动系统（服务端权威）", () => {
       expect(ai.inBed).toBe(false);
       expect(() => applyAction(s, ai.id, { type: "move", dx: 1, dy: 0 })).toThrow("AI 不能执行玩家操作");
     }
-    // 走廊公共奖励会被 AI 走近后自动拾取，奖励计入 AI 的目标宿舍
+    // 走廊公共奖励会被 AI 走到旁边后主动拾取，奖励计入 AI 的目标宿舍
     const base = Date.now();
     for (let i = 0; i < 24; i++) tick(s, base + (i + 1) * 1000);
     const claimedByAI = s.groundLoot.filter((l) => l.claimedBy && l.claimedBy.startsWith("ai-"));
@@ -637,8 +704,8 @@ describe("玩家移动系统（服务端权威）", () => {
     const restored2 = normalizeMatchState(JSON.parse(JSON.stringify(s)))!;
     const ra2 = restored2.players.find((p) => p.id === "a")!;
     expect(ra2.inBed).toBe(true);
-    expect(ra2.x).toBe(2.5);
-    expect(ra2.y).toBe(5.5);
+    expect(ra2.x).toBe(3.5);
+    expect(ra2.y).toBe(2.5);
     expect(() => applyAction(restored2, "a", { type: "move", dx: 1, dy: 0 })).toThrow("已上床，本关内不能再移动");
   });
 
@@ -655,10 +722,8 @@ describe("玩家移动系统（服务端权威）", () => {
     expect(loot.id).toBe("legacy-1");
     expect(loot.kind).toBe("coins");
     expect(loot.quality).toBe("rare");
-    expect(loot.x).toBeGreaterThanOrEqual(CORRIDOR_MIN_X);
-    expect(loot.x).toBeLessThanOrEqual(CORRIDOR_MAX_X);
-    expect(loot.y).toBeGreaterThanOrEqual(2);
-    expect(loot.y).toBeLessThanOrEqual(20);
+    expect(isCorridorCell(loot.x, loot.y)).toBe(true);
+    expect(corridorLootCells().some((c) => c.x === loot.x && c.y === loot.y)).toBe(true);
     expect((restored.dorms[0] as unknown as Record<string, unknown>).groundLoot).toBeUndefined();
   });
 });

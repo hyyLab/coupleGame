@@ -475,10 +475,10 @@ button.upgrade-building:disabled {
 .game-panel > .game-title h2 { letter-spacing: .02em; }
 .canvas {
   position: relative;
-  /* 把 78vh/760px 的高度上限折算进宽度，任何视口下都严格保持新地图 28:24（896×768），不拉伸变形 */
-  width: min(100%, 960px, calc(min(78vh, 760px) * 28 / 24));
+  /* 把高度上限折算进宽度，任何视口下都严格保持视口比例 28:18（896×576），不拉伸变形；镜头在更大的 64×48 地图上跟随玩家 */
+  width: min(100%, 960px, calc(min(72vh, 620px) * 36 / 22));
   height: auto;
-  aspect-ratio: 28 / 24;
+  aspect-ratio: 36 / 22;
   margin: 16px auto 0;
   border: 1px solid rgba(126, 166, 210, .42);
   border-radius: 14px;
@@ -523,8 +523,7 @@ button.upgrade-building:disabled {
 }
 
 /* ------------------------------------------------------------------ */
-/* 玩家移动、上床交互与虚拟摇杆                                        */
-/* ------------------------------------------------------------------ */
+/* 玩家移动与上床交互：手机端点击地图移动（不再使用虚拟摇杆） */
 .move-bar {
   display: flex;
   align-items: center;
@@ -560,36 +559,6 @@ button.upgrade-building:disabled {
 }
 .move-bar .bed-lock { color: #ffe6ad; }
 
-/* 虚拟摇杆：放在操作栏内随页面排版，不悬浮遮挡地图与其他按钮 */
-.joystick-wrap {
-  flex: 0 0 auto;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.joystick {
-  width: 116px;
-  height: 116px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 45%, rgba(52, 84, 120, .55), rgba(10, 19, 32, .62));
-  border: 2px solid rgba(126, 166, 210, .55);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, .35), inset 0 0 18px rgba(80, 130, 180, .25);
-  touch-action: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: grab;
-}
-.joystick-knob {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 38% 32%, #bfe9ff, #5ea6d8 62%, #2f6a99);
-  border: 2px solid rgba(230, 246, 255, .85);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, .4);
-  pointer-events: none;
-  will-change: transform;
-}
 @media (max-width: 760px) {
   .move-bar { padding: 8px 10px; gap: 10px; align-items: stretch; }
   .move-text { flex-direction: column; align-items: stretch; justify-content: center; gap: 8px; }
@@ -905,7 +874,7 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .game-stage>.game-title h2{margin:0 0 5px;font-size:clamp(17px,1.6vw,21px)}
 .game-stage>.game-title span{display:block;color:#93abc4;font-size:11px;line-height:1.6}
 .game-stage>.game-title>.tag{display:inline-flex;align-items:center;padding:7px 11px;border-radius:99px}
-.canvas{width:min(100%,960px,calc(min(78vh,760px)*28/24));height:auto;aspect-ratio:28/24;margin:14px auto 0;border:1px solid rgba(126,191,236,.4);border-radius:14px;background:#091421;box-shadow:0 16px 38px rgba(0,0,0,.38),0 0 0 4px rgba(91,150,199,.055)}
+.canvas{width:min(100%,960px,calc(min(72vh,620px)*36/22));height:auto;aspect-ratio:36/22;margin:14px auto 0;border:1px solid rgba(126,191,236,.4);border-radius:14px;background:#091421;box-shadow:0 16px 38px rgba(0,0,0,.38),0 0 0 4px rgba(91,150,199,.055)}
 .canvas canvas{display:block;width:100%!important;height:100%!important;image-rendering:auto;touch-action:none}
 .stage-hint{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:11px;padding:9px 11px;border:1px solid rgba(128,167,207,.16);border-radius:11px;background:rgba(5,15,26,.52);color:#94acc3;font-size:11px}
 .stage-hint span{padding:5px 8px;border-radius:7px;background:rgba(69,111,150,.1)}
@@ -927,7 +896,9 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .loot-legend{gap:7px;margin-top:8px;font-size:10px}
 .loot-legend span{padding:4px 7px;border:1px solid rgba(132,166,198,.12);border-radius:7px;background:rgba(30,53,75,.3)}
 .loot-list{max-height:110px;overflow:auto;gap:5px}
-.loot-chip{padding:4px 8px;border-radius:8px;background:rgba(8,17,29,.6);font-size:10px}
+.loot-chip{padding:4px 8px;border-radius:8px;background:rgba(8,17,29,.6);font-size:10px;font:inherit;font-size:10px;cursor:pointer}
+.loot-chip:disabled{cursor:default;opacity:.72}
+.loot-chip.claimed{opacity:.55}
 .players{display:flex;flex-wrap:wrap;gap:7px;padding-top:12px}
 .players span{padding:6px 9px;border:1px solid rgba(130,168,204,.16);border-radius:8px;background:rgba(8,19,32,.55);font-size:10px}
 .p-on{color:#8ce6b4}.p-off{color:#ff9ca3}.p-dead{color:#73849a}
@@ -1073,7 +1044,6 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  .move-bar .move-hint{flex:0 0 auto;font-size:10.5px;line-height:1.45}
  .move-bar .bed-btn{width:100%;white-space:normal;min-height:42px;padding:8px 10px;font-size:12px}
  .bed-lock{font-size:11px;line-height:1.55}
- .joystick{width:96px;height:96px}.joystick-knob{width:40px;height:40px}
  /* 选中目标后的上下文操作：保持在舞台内，2 列紧凑排列 */
  .context-actions{margin-top:9px;padding:11px;border-radius:12px}
  .context-head{gap:8px}
@@ -1137,7 +1107,6 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
  .resource-hud small{font-size:8px}
  .context-actions button.build-option{padding-left:27px;font-size:10px}
  .context-actions .build-option:before{left:7px;width:13px;font-size:13px}
- .joystick{width:88px;height:88px}.joystick-knob{width:36px;height:36px}
 }
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}

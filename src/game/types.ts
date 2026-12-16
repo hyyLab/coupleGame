@@ -56,9 +56,11 @@ export interface PlayerState {
   y?: number;
   /** 是否已上床：上床后本关内不能再自由移动，过关重置/下一关复活时恢复可移动 */
   inBed?: boolean;
-  /** 当前移动方向输入（服务端按真实时间积分，斜向归一化，长度 ≤1） */
+  /** 当前移动方向输入（服务端按真实时间积分，斜向归一化，长度 ≤1；键盘 WASD/方向键） */
   moveDx?: number;
   moveDy?: number;
+  /** 点击移动的目标格（服务端 BFS 寻路后按真实时间推进；到达/被方向输入覆盖后清空） */
+  moveTarget?: { x: number; y: number } | null;
   /** 上次移动积分的时间戳（毫秒，服务端记录） */
   moveAt?: number;
 }
@@ -181,6 +183,8 @@ export type ClientAction =
   | { type: "open-box"; box: BoxKind }
   | { type: "pickup-loot"; lootId: string }
   | { type: "move"; dx: number; dy: number }
+  /** 点击移动：走到指定格（服务端自动寻路，不可站立的格会走到最近可达位置） */
+  | { type: "move-to"; x: number; y: number }
   | { type: "bed" }
   | { type: "restart" };
 

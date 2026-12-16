@@ -7,10 +7,11 @@ import {
   DORM_LAYOUTS,
   DOOR_BUFF_LEVEL,
   DOOR_UPGRADE_HP,
-  MAP_HEIGHT,
-  MAP_WIDTH,
   MAX_BUILDINGS,
   MAX_BUILDING_LEVEL,
+  PICKUP_RANGE,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
   bedIncomePerSecond,
   bedUpgradeCost,
   boxInfo,
@@ -148,7 +149,7 @@ export default function App() {
   // 渲染倍率：让画布后备像素 ≥ 容器 CSS 宽 × 设备像素比（向上取整到 0.05，限制在 1~2.5，兼顾清晰度与移动端性能）
   const readScale = (el?: HTMLElement | null) => {
     const cssW = el?.clientWidth || Math.min(Math.max(window.innerWidth - 32, 320), 960);
-    const want = (cssW * (window.devicePixelRatio || 1)) / MAP_WIDTH;
+    const want = (cssW * (window.devicePixelRatio || 1)) / VIEW_WIDTH;
     return Math.min(2.5, Math.max(1, Math.ceil(want * 20) / 20));
   };
   const [renderScale, setRenderScale] = useState(() => readScale(null));
@@ -178,9 +179,9 @@ export default function App() {
     const game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: mountRef.current,
-      // Phaser 3 没有 resolution 配置项：用 逻辑尺寸×渲染倍率 作为画布后备分辨率，场景内相机 zoom=渲染倍率 还原世界坐标
-      width: MAP_WIDTH * renderScale,
-      height: MAP_HEIGHT * renderScale,
+      // Phaser 3 没有 resolution 配置项：用 视口逻辑尺寸×渲染倍率 作为画布后备分辨率，场景内相机 zoom=渲染倍率 还原世界坐标
+      width: VIEW_WIDTH * renderScale,
+      height: VIEW_HEIGHT * renderScale,
       backgroundColor: "#0c1421",
       antialias: true,
       roundPixels: false,
@@ -291,8 +292,8 @@ export default function App() {
   };
   sendMoveRef.current = sendMove;
 
-  // 触屏设备检测（粗指针 / 无悬停 / 支持多点触控 / 支持触摸事件）：只在触屏设备显示虚拟摇杆；
-  // 首次触摸后也会强制启用，避免个别浏览器媒体查询不准确导致摇杆不出现
+  // 触屏设备检测（粗指针 / 无悬停 / 支持多点触控 / 支持触摸事件）：仅用于切换操作提示文案；
+  // 手机端与电脑端都用点击地图移动（电脑额外支持 WASD / 方向键）
   useEffect(() => {
     const mq = (q: string) => typeof window.matchMedia === "function" && window.matchMedia(q).matches;
     const touchCapable =
@@ -450,7 +451,7 @@ export default function App() {
     setSpectateDormId(null);
   }
 
-  /* ---------------- 地图点击：上床后选中房门·床·任意非床地板格 / 已失守宿舍建筑可拆 / 阵亡切换观战 ---------------- */
+  /* ---------------- 地图点击：上床前=点击移动/点击奖励拾取；上床后=选中房门·床·地板格 / 拆失守宿舍建筑 / 阵亡切换观战 ---------------- */
   function handleCellClick(x: number, y: number) {
     if (!s || s.status !== "playing") return;
     const layout = dormAtCell(x, y);
@@ -459,9 +460,29 @@ export default function App() {
       if (layout) switchSpectate(layout.id);
       return;
     }
-    // 上床前触控只负责移动（摇杆 / 键盘）：地图点击不做任何操作，也不弹提示
+    // 上床前：点击地图任意位置即移动（手机触屏与桌面通用）；点击奖励时，走到旁边后再次点击即拾取（不会自动拾取）
     if (!myInBed) {
       setSelection(null);
+      if (!me) return;
+      const loot = (s.groundLoot ?? []).find((l) => !l.claimedBy && l.x === x && l.y === y);
+      if (loot) {
+        const near =
+          typeof me.x === "number" &&
+          typeof me.y === "number" &&
+          Math.hypot(me.x - (loot.x + 0.5), me.y - (loot.y + 0.5)) <= PICKUP_RANGE;
+        if (near) {
+          act({ type: "pickup-loot", lootId: loot.id });
+          return;
+        }
+        // 距离太远：先寻路走到奖励旁（到了旁边再点一次奖励才拾取）
+        if (!canMove) return;
+        moveDirRef.current = { dx: 0, dy: 0 };
+        act({ type: "move-to", x: loot.x, y: loot.y });
+        return;
+      }
+      if (!canMove) return;
+      moveDirRef.current = { dx: 0, dy: 0 };
+      act({ type: "move-to", x, y });
       return;
     }
     if (!layout) {
@@ -553,9 +574,9 @@ export default function App() {
             <ol>
               <li>一人点击「创建双人房间」，把生成的 5 位房间号发给队友。</li>
               <li>另一人输入房间号，点击「加入房间」。看到两位真人都在线才算会合成功。</li>
-              <li>双方准备后由一人点击「开始守夜」：所有角色从走廊出生，30 秒准备时间内走进想住的宿舍并走到床边点击「上床休息」；奖励开局即刷新在走廊，走近自动拾取。</li>
+              <li>双方准备后由一人点击「开始守夜」：所有角色从走廊出生，30 秒准备时间内点击地图（手机触屏）或 WASD/方向键（电脑）移动，走进想住的宿舍并走到床边点击「上床休息」；奖励开局即刷新在走廊，走到奖励旁点击奖励拾取。</li>
             </ol>
-            <small>大厅不再选宿舍；六间宿舍大小各不相同、每间最多住 2 人，四名 AI 伙伴也会从走廊出发各自找宿舍并上床入住。过关后所有人回到大厅重生，双方再准备开始下一关。</small>
+            <small>大厅不再选宿舍；六间宿舍大小与形状各不相同（L 形 / T 形等异形房间，各自被围墙围起且只开一扇门），每间最多住 2 人，四名 AI 伙伴也会从走廊出发各自找宿舍并上床入住。地图更大、镜头跟随角色移动。过关后所有人回到大厅重生，双方再准备开始下一关。</small>
           </div>
         </section>
         <footer>双人躺平：猛鬼进化 · 六宿舍守夜 · 服务端权威结算 · 不含任何付费抽奖</footer>
@@ -618,7 +639,7 @@ export default function App() {
               <span>
                 {s.wave > 1
                   ? `第 ${s.wave - 1} 关已击退：所有人已回到大厅重生，所有宿舍已重置。双方准备后由房主开始第 ${s.wave} 关；开局预留 30 秒准备（走进宿舍 → 走到床边点击上床），奖励开局即刷新。`
-                  : "大厅不再选宿舍：开局后所有角色（含 AI）都出生在走廊，30 秒内走进想住的宿舍并走到床边点击「上床休息」才算入住；走廊奖励开局即刷新，走近自动拾取。"}
+                  : "大厅不再选宿舍：开局后所有角色（含 AI）都出生在走廊，30 秒内走进想住的宿舍并走到床边点击「上床休息」才算入住；走廊奖励开局即刷新，走到奖励旁点击奖励拾取（不会自动拾取）。"}
               </span>
             </div>
             <span className="tag lobby">{s.wave > 1 ? `第 ${s.wave} 关待开始` : "等待开局"}</span>
@@ -655,9 +676,9 @@ export default function App() {
           <div className="how-to-play">
             <b>六宿舍守夜怎么玩？</b>
             <ol>
-              <li>六间宿舍大小各不相同，每间都由围墙围起：围墙围起来的区域就是房间，围起来的每一格（双人床两格除外）都能建造任意建筑，围墙与房门不可建造；每间宿舍各自拥有独立的金币、闪电、科技、房门、床铺与建筑，同宿舍的两个人共享全部资源。</li>
-              <li>每关开局（含第一关）预留 30 秒准备：所有角色出生在走廊，走进想住的宿舍并走到床边点击「上床休息」才算入住；只有上床后才能建造 / 升级 / 拆除，上床前触控只负责移动。</li>
-              <li>开局瞬间走廊就会刷新本关奖励（金币 / 闪电 / 维修 / 科技 / 防御塔 / 道具），走到奖励旁自动拾取并计入你所在宿舍；每人每关有拾取额度，AI 伙伴也会竞争。</li>
+              <li>六间宿舍大小与形状各不相同（L 形 / T 形等异形房间），每间都由围墙完整围起且只开一扇门——门就是猛鬼进攻的位置；围墙围起来的每一格（双人床两格除外）都能建造任意建筑，围墙与房门不可建造；每间宿舍各自拥有独立的金币、闪电、科技、房门、床铺与建筑，同宿舍的两个人共享全部资源。地图更大，镜头会跟随你的角色移动。</li>
+              <li>每关开局（含第一关）预留 30 秒准备：所有角色出生在走廊，点击地图任意位置（手机触屏）或用 WASD / 方向键（电脑）移动，走进想住的宿舍并走到床边点击「上床休息」才算入住；只有上床后才能建造 / 升级 / 拆除，上床前只能移动和拾取奖励。</li>
+              <li>开局瞬间走廊就会刷新本关奖励（金币 / 闪电 / 维修 / 科技 / 防御塔 / 道具），走到奖励旁点击奖励拾取并计入你所在宿舍（不会自动拾取）；每人每关有拾取额度，AI 伙伴也会竞争。</li>
               <li>经济循环：床每秒产出基础金币，升级床只提高每秒金币；用金币购买游戏机产出闪电，闪电满 20 可购买矿石机，矿石机产出金币并可升级；激光炮等高等级武器还需要科技点。</li>
               <li>房门升级增加耐久上限并回满，Lv{DOOR_BUFF_LEVEL} 解锁铁壁（减伤 15%）、Lv{DOOR_BUFF_LEVEL + 2} 强化为减伤 30%；床耐久低，主要靠房门与防御塔抵挡。猛鬼在门外走廊撞门，门破后闯入拆建筑；残血会撤回出生点回血（有冷却）。</li>
               <li>上床后点击自己宿舍的房门、双人床或任意非床地板格可升级 / 建造 / 拆除；也可以点击已无人存活（失守）宿舍的建筑拆除，返还归自己宿舍。击退全部猛鬼后所有人回到大厅重生，双方再准备开始下一关。</li>
@@ -787,10 +808,8 @@ export default function App() {
                   {myInBed
                     ? `你已在 ${myDorm?.name ?? "宿舍"} 上床，准备结束后猛鬼来袭`
                     : myDorm
-                      ? `你已进入 ${myDorm.name}：走到床边点击「上床休息」才算入住、才能建造；${
-                          isTouch ? "拖动摇杆" : "WASD / 方向键"
-                        }走出房门可换房`
-                      : `${isTouch ? "拖动摇杆" : "用 WASD / 方向键"} 从走廊走进任意一间宿舍，再走到床边点击上床；走廊奖励走近自动拾取`}
+                      ? `你已进入 ${myDorm.name}：走到床边点击「上床休息」才算入住、才能建造；${isTouch ? "点击地图" : "WASD / 方向键或点击地图"}走出房门可换房`
+                      : `${isTouch ? "点击地图" : "用 WASD / 方向键或点击地图"} 从走廊走进任意一间宿舍，再走到床边点击上床；走到走廊奖励旁点击奖励拾取`}
                 </span>
               </div>
             )}
@@ -803,15 +822,14 @@ export default function App() {
                   </span>
                 ) : (
                   <>
-                    {isTouch && <Joystick onMove={sendMove} />}
                     <div className="move-text">
                       <span className="move-hint">
-                        {isTouch ? "拖动摇杆移动" : "WASD / 方向键移动"}
+                        {isTouch ? "点击地图任意位置移动" : "WASD / 方向键 或 点击地图移动"}
                         {inPickPhase
-                          ? " · 走进想住的宿舍 → 走到床边点击上床（上床前只能移动，奖励走近自动拾取）"
+                          ? " · 走进想住的宿舍 → 走到床边点击上床（上床前只能移动；走到奖励旁点击奖励拾取）"
                           : !myDorm
                             ? " · 走进你的宿舍并走到床边点击上床"
-                            : " · 走到床边点击「上床休息」后才能建造；靠近走廊奖励自动拾取"}
+                            : " · 走到床边点击「上床休息」后才能建造；走到走廊奖励旁点击奖励拾取"}
                       </span>
                       {myDorm && (
                         <button
@@ -1028,7 +1046,7 @@ export default function App() {
               {alive
                 ? myInBed
                   ? "你已上床：点击自己宿舍的房门 / 双人床 / 任意非床地板格可升级或建造；点击已无人存活（失守）宿舍的建筑可拆除，返还归自己宿舍。"
-                  : `${isTouch ? "拖动摇杆" : "WASD / 方向键"}移动${inPickPhase ? "，走进想住的宿舍并走到床边点击上床" : "，走到床边点击上床"}；靠近走廊奖励会自动拾取（每人每关 ${myQuota} 件）。上床前触控只负责移动。`
+                  : `${isTouch ? "点击地图任意位置" : "WASD / 方向键 或 点击地图"}移动${inPickPhase ? "，走进想住的宿舍并走到床边点击上床" : "，走到床边点击上床"}；走到走廊奖励旁点击奖励拾取（不会自动拾取，每人每关 ${myQuota} 件）。`
                 : "你已阵亡，点击地图上任意宿舍（或下方总览卡片）可切换观战视角。"}
             </p>
 
@@ -1036,7 +1054,7 @@ export default function App() {
               <div className="game-title">
                 <h3>走廊公共奖励</h3>
                 <small>
-                  每关开局瞬间刷新在房间外走廊，先到先得；走到奖励旁自动拾取并计入你所在宿舍（需先走进宿舍）。每人每关最多 {myQuota} 件（每 3 关 +1），AI 伙伴也会竞争。
+                  每关开局瞬间刷新在房间外走廊，先到先得；走到奖励旁<strong>点击奖励</strong>拾取并计入你所在宿舍（需先走进宿舍，不会自动拾取）。每人每关最多 {myQuota} 件（每 3 关 +1），AI 伙伴也会竞争。
                 </small>
               </div>
               <div className="loot-legend">
@@ -1056,15 +1074,27 @@ export default function App() {
                 {corridorLoot.map((l) => {
                   const claimer = l.claimedBy ? s.players.find((p) => p.id === l.claimedBy) : null;
                   return (
-                    <span
+                    <button
+                      type="button"
                       key={l.id}
                       className={`loot-chip ${claimer ? "claimed" : ""}`}
                       style={{ borderColor: lootQualityCss[l.quality], color: claimer ? undefined : lootQualityCss[l.quality] }}
+                      disabled={Boolean(claimer) || !alive || myInBed}
+                      title={
+                        claimer
+                          ? `已被 ${claimer.name} 拾取`
+                          : myInBed
+                            ? "已上床，本关无法拾取"
+                            : "走到奖励旁点击拾取（也可直接点这里尝试拾取）"
+                      }
+                      onClick={() => {
+                        if (!claimer && alive && !myInBed) act({ type: "pickup-loot", lootId: l.id });
+                      }}
                     >
                       ◆ {lootQualityNames[l.quality]}·{lootKindNames[l.kind]}
                       {l.kind === "tower" ? ` Lv${l.amount}` : l.kind === "item" ? "" : ` +${l.amount}`} · ({l.x},{l.y}) ·{" "}
-                      {claimer ? `已被 ${claimer.name} 拾取` : "未领取"}
-                    </span>
+                      {claimer ? `已被 ${claimer.name} 拾取` : "未领取 · 点击拾取"}
+                    </button>
                   );
                 })}
                 {corridorLoot.length === 0 && (
@@ -1477,89 +1507,3 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
   );
 }
 
-/**
- * 触屏虚拟摇杆：输出归一化方向 [-1,1]，拖动超过阈值才移动，松手/取消自动归零。
- * 使用原生 Pointer Events + 指针捕获（手指滑出摇杆范围仍可继续拖动），并阻止触摸滚动/缩放。
- */
-function Joystick({ onMove }: { onMove: (dx: number, dy: number) => void }) {
-  const baseRef = useRef<HTMLDivElement>(null);
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const onMoveRef = useRef(onMove);
-  onMoveRef.current = onMove;
-
-  useEffect(() => {
-    const el = baseRef.current;
-    if (!el) return;
-    const FULL = 44; // 达到满速的拖动半径（px）
-    const KNOB_MAX = 32; // 摇杆帽最大偏移（px），保证不超出底座
-    const DEAD = 0.18; // 死区
-    let activeId: number | null = null;
-
-    const update = (clientX: number, clientY: number) => {
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
-      let dx = (clientX - (r.left + r.width / 2)) / FULL;
-      let dy = (clientY - (r.top + r.height / 2)) / FULL;
-      const len = Math.hypot(dx, dy);
-      if (len > 1) {
-        dx /= len;
-        dy /= len;
-      }
-      setKnob({ x: dx * KNOB_MAX, y: dy * KNOB_MAX });
-      const mag = Math.hypot(dx, dy);
-      if (mag < DEAD) onMoveRef.current(0, 0);
-      else onMoveRef.current(dx, dy);
-    };
-    const down = (e: PointerEvent) => {
-      if (activeId !== null) return;
-      activeId = e.pointerId;
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch {
-        /* 某些浏览器不支持指针捕获 */
-      }
-      e.preventDefault();
-      update(e.clientX, e.clientY);
-    };
-    const move = (e: PointerEvent) => {
-      if (e.pointerId !== activeId) return;
-      e.preventDefault();
-      update(e.clientX, e.clientY);
-    };
-    const up = (e: PointerEvent) => {
-      if (e.pointerId !== activeId) return;
-      activeId = null;
-      setKnob({ x: 0, y: 0 });
-      onMoveRef.current(0, 0);
-    };
-    const block = (e: Event) => e.preventDefault();
-
-    el.addEventListener("pointerdown", down);
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-    el.addEventListener("lostpointercapture", up);
-    el.addEventListener("touchstart", block, { passive: false });
-    el.addEventListener("touchmove", block, { passive: false });
-    el.addEventListener("contextmenu", block);
-    return () => {
-      el.removeEventListener("pointerdown", down);
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-      el.removeEventListener("lostpointercapture", up);
-      el.removeEventListener("touchstart", block);
-      el.removeEventListener("touchmove", block);
-      el.removeEventListener("contextmenu", block);
-      onMoveRef.current(0, 0);
-    };
-  }, []);
-
-  return (
-    <div className="joystick-wrap" aria-label="移动摇杆">
-      <div ref={baseRef} className="joystick" role="slider" aria-label="移动摇杆" aria-valuetext="拖动移动">
-        <div className="joystick-knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
-      </div>
-    </div>
-  );
-}

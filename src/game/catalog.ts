@@ -8,78 +8,112 @@ export interface Cell {
   y: number;
 }
 
-/** 全局网格：28 列 × 24 行，中间是纵向走廊（x=11..16），两侧各 3 间大小不同的宿舍 */
-export const GRID_COLS = 28;
-export const GRID_ROWS = 24;
+/** 全局网格：64 列 × 48 行的大地图；中间纵向走廊 + 上/下两条横向走廊，六个区块各放一间异形围墙宿舍 */
+export const GRID_COLS = 64;
+export const GRID_ROWS = 48;
 export const CELL = 32;
-/** 地图逻辑尺寸（像素）：GameScene 画布与 Phaser 逻辑分辨率一致 */
+/** 地图逻辑尺寸（像素）：世界坐标范围，镜头只显示其中视口大小的一块并跟随玩家 */
 export const MAP_WIDTH = GRID_COLS * CELL;
 export const MAP_HEIGHT = GRID_ROWS * CELL;
+
+/** 摄像机视口（格）：随玩家移动，只显示玩家周围区域 */
+export const VIEW_COLS = 36;
+export const VIEW_ROWS = 22;
+export const VIEW_WIDTH = VIEW_COLS * CELL;
+export const VIEW_HEIGHT = VIEW_ROWS * CELL;
 
 export const DORM_COUNT = 6;
 export const DORM_CAPACITY = 2;
 
-/** 走廊范围（猛鬼入口与主要通道） */
-export const CORRIDOR_MIN_X = 11;
-export const CORRIDOR_MAX_X = 16;
+/** 纵向主走廊（猛鬼入口在顶部，玩家出生在底部） */
+export const CORRIDOR_MIN_X = 29;
+export const CORRIDOR_MAX_X = 34;
+/** 上方横向走廊（连接纵向主走廊，供朝下/朝上的房门使用） */
+export const CORRIDOR_H1_MIN_Y = 10;
+export const CORRIDOR_H1_MAX_Y = 13;
+/** 下方横向走廊 */
+export const CORRIDOR_H2_MIN_Y = 34;
+export const CORRIDOR_H2_MAX_Y = 37;
 
-/** 猛鬼出生点：走廊最上方 */
+/** 猛鬼出生点：纵向主走廊最上方 */
 export const GHOST_SPAWNS: Cell[] = [
-  { x: 12, y: 0 },
-  { x: 13, y: 0 },
-  { x: 14, y: 0 },
-  { x: 15, y: 0 },
-  { x: 12, y: 1 },
-  { x: 13, y: 1 },
-  { x: 14, y: 1 },
-  { x: 15, y: 1 },
+  { x: 30, y: 0 },
+  { x: 31, y: 0 },
+  { x: 32, y: 0 },
+  { x: 33, y: 0 },
+  { x: 30, y: 1 },
+  { x: 31, y: 1 },
+  { x: 32, y: 1 },
+  { x: 33, y: 1 },
 ];
 
 /** 每关开局的准备时长（秒）：所有角色在走廊出生，走进宿舍、走到床边点击上床，限时结束猛鬼来袭 */
 export const DORM_PICK_SECONDS = 30;
 
-/** 玩家（真人与 AI）出生点：走廊最下方，远离上方猛鬼入口 */
+/** 玩家（真人与 AI）出生点：纵向主走廊最下方，远离上方猛鬼入口 */
 export const CORRIDOR_PLAYER_SPAWNS: Cell[] = [
-  { x: 12, y: 22 },
-  { x: 13, y: 22 },
-  { x: 14, y: 22 },
-  { x: 15, y: 22 },
-  { x: 12, y: 21 },
-  { x: 13, y: 21 },
-  { x: 14, y: 21 },
-  { x: 15, y: 21 },
+  { x: 30, y: 46 },
+  { x: 31, y: 46 },
+  { x: 32, y: 46 },
+  { x: 33, y: 46 },
+  { x: 30, y: 45 },
+  { x: 31, y: 45 },
+  { x: 32, y: 45 },
+  { x: 33, y: 45 },
 ];
 
-/** 走廊公共奖励可生成的格：避开顶部猛鬼入口（y<=1）与底部玩家出生区（y>=19，留出足够距离，出生时不会立刻自动拾取） */
-export const CORRIDOR_LOOT_MIN_Y = 2;
-export const CORRIDOR_LOOT_MAX_Y = 18;
+/** 走廊公共奖励可生成的纵向范围（避开顶部猛鬼入口 y<=3 与底部玩家出生区 y>=43） */
+export const CORRIDOR_LOOT_MIN_Y = 4;
+export const CORRIDOR_LOOT_MAX_Y = 42;
+/** 奖励只刷新在地图中部走廊区（x=19..44），避免散落到地图边缘没人捡 */
+export const CORRIDOR_LOOT_MIN_X = 19;
+export const CORRIDOR_LOOT_MAX_X = 44;
 
 export function corridorLootCells(): Cell[] {
   const cells: Cell[] = [];
+  const entries = new Set(DORM_LAYOUTS.map((d) => `${d.entry.x},${d.entry.y}`));
   for (let y = CORRIDOR_LOOT_MIN_Y; y <= CORRIDOR_LOOT_MAX_Y; y++) {
-    for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
+    for (let x = CORRIDOR_LOOT_MIN_X; x <= CORRIDOR_LOOT_MAX_X; x++) {
+      if (!isCorridorCell(x, y)) continue;
+      if (entries.has(`${x},${y}`)) continue;
       cells.push({ x, y });
     }
   }
   return cells;
 }
 
+/** 房门朝向：门位于房间的哪一侧（north=门在房间上方，entry 在门上方走廊；其余同理） */
+export type DoorSide = "north" | "south" | "east" | "west";
+
+export const DOOR_SIDE_VECTOR: Record<DoorSide, Cell> = {
+  north: { x: 0, y: -1 },
+  south: { x: 0, y: 1 },
+  east: { x: 1, y: 0 },
+  west: { x: -1, y: 0 },
+};
+
 export interface DormLayout {
   id: string;
   name: string;
   index: number;
-  /** 宿舍内部地板左上角（全局格坐标）与宽高（每间宿舍大小不同） */
+  /** 内部地板的外接矩形（仅用于镜头定位/标签/失守遮罩；房间实际形状见 cells） */
   ox: number;
   oy: number;
   w: number;
   h: number;
-  /** 房门所在格（位于墙体上，紧邻走廊） */
+  /** 房间内部地板格（任意形状的连通多边形，由围墙完整围起） */
+  cells: Cell[];
+  /** 围墙格：紧贴内部地板外沿的一圈墙（不含房门与地图外；不可建造、不可站立） */
+  walls: Cell[];
+  /** 房门所在格（位于围墙上，只开这一扇门） */
   door: Cell;
-  /** 房门外侧紧邻的走廊格 */
+  /** 房门朝向（门在房间的哪一侧） */
+  doorSide: DoorSide;
+  /** 房门外侧紧邻的走廊格：猛鬼进攻时站在这里撞门 */
   entry: Cell;
-  /** 双人床占用的两格（靠内侧墙，与房门同一行） */
+  /** 双人床占用的两格（相邻的内部地板格） */
   bed: Cell[];
-  /** 从房门进入后的第一格（门内） */
+  /** 从房门进入后的第一格（门内，属于房间内部） */
   inside: Cell;
   /** 床边可站立格（走到这里即可上床） */
   bedApproach: Cell;
@@ -89,57 +123,174 @@ export interface DormLayout {
 
 const DORM_NAMES = ["101 宿舍", "102 宿舍", "201 宿舍", "202 宿舍", "301 宿舍", "302 宿舍"];
 
+interface DormSpec {
+  /** 组成房间内部的矩形（含端点）：[x0, y0, x1, y1]，并集即异形房间 */
+  rects: [number, number, number, number][];
+  doorSide: DoorSide;
+  door: Cell;
+  bed: [Cell, Cell];
+  bedApproach: Cell;
+}
+
 /**
- * 六间宿舍规格（每间大小不同）：
- * - 左列宿舍右边贴走廊（内部最右列固定 x=9，门在 x=10，走廊入口 x=11），右列宿舍左边贴走廊（内部最左列固定 x=18，门在 x=17，入口 x=16）——门内第一格必须紧邻房门
- * - 六间宿舍大小各不相同（大/中/小房面积差一倍以上），门与双人床在同一行（doorDy 为相对 oy 的行偏移）：左列床靠左墙，右列床靠右墙
- * - 房间由围墙围起：围墙围起来的区域（内部矩形）即房间，围起来的每一格（双人床两格除外）都能建造任意建筑；围墙格、房门格与走廊不可建造
+ * 六间宿舍规格（大小、形状、门朝向各不相同）：
+ * - 每间由围墙完整围起、只开一扇门；门紧贴走廊，门内第一格紧贴房门；门朝向覆盖 上/下/左/右
+ * - 内部不是矩形：L 形 / T 形等异形多边形，围起来的每一格（双人床两格除外）都能建造任意建筑
+ * - 围墙格、房门格与走廊不可建造；猛鬼只能从唯一的门进攻（站在 entry 撞门，门破后才可闯入）
  */
-const DORM_SPECS: { side: "left" | "right"; ox: number; oy: number; w: number; h: number; doorDy: number }[] = [
-  { side: "left", ox: 1, oy: 1, w: 9, h: 8, doorDy: 4 }, // dorm-1 101：9×8（大房）
-  { side: "right", ox: 18, oy: 1, w: 9, h: 6, doorDy: 3 }, // dorm-2 102：9×6（中房）
-  { side: "left", ox: 4, oy: 10, w: 6, h: 5, doorDy: 2 }, // dorm-3 201：6×5（小房，内部 x=4..9 紧贴房门）
-  { side: "right", ox: 18, oy: 8, w: 10, h: 7, doorDy: 4 }, // dorm-4 202：10×7（大房）
-  { side: "left", ox: 2, oy: 16, w: 8, h: 7, doorDy: 3 }, // dorm-5 301：8×7（中房）
-  { side: "right", ox: 18, oy: 16, w: 7, h: 5, doorDy: 2 }, // dorm-6 302：7×5（小房）
+const DORM_SPECS: DormSpec[] = [
+  {
+    // 101：左上大房，L 形（右上是缺口），门朝右开向纵向主走廊
+    rects: [
+      [1, 1, 13, 8],
+      [14, 4, 27, 8],
+    ],
+    doorSide: "east",
+    door: { x: 28, y: 6 },
+    bed: [
+      { x: 2, y: 2 },
+      { x: 3, y: 2 },
+    ],
+    bedApproach: { x: 4, y: 2 },
+  },
+  {
+    // 102：右上，T 形（上方横条 + 中间向下延伸），门朝下开向上方横向走廊
+    rects: [
+      [36, 1, 62, 4],
+      [44, 5, 53, 8],
+    ],
+    doorSide: "south",
+    door: { x: 48, y: 9 },
+    bed: [
+      { x: 60, y: 2 },
+      { x: 61, y: 2 },
+    ],
+    bedApproach: { x: 59, y: 2 },
+  },
+  {
+    // 201：左中，L 形（左上小方块 + 下方长条），门朝右开向纵向主走廊
+    rects: [
+      [1, 20, 8, 27],
+      [9, 24, 27, 27],
+    ],
+    doorSide: "east",
+    door: { x: 28, y: 25 },
+    bed: [
+      { x: 2, y: 21 },
+      { x: 3, y: 21 },
+    ],
+    bedApproach: { x: 4, y: 21 },
+  },
+  {
+    // 202：右中，L 形（上方长条 + 左下大块，右下是缺口），门朝上开向上方横向走廊
+    rects: [
+      [36, 15, 62, 18],
+      [36, 19, 46, 27],
+    ],
+    doorSide: "north",
+    door: { x: 49, y: 14 },
+    bed: [
+      { x: 44, y: 20 },
+      { x: 45, y: 20 },
+    ],
+    bedApproach: { x: 46, y: 20 },
+  },
+  {
+    // 301：左下，T 形（上方横条 + 中间向下延伸），门朝上开向下方横向走廊
+    rects: [
+      [1, 39, 27, 41],
+      [8, 42, 22, 46],
+    ],
+    doorSide: "north",
+    door: { x: 15, y: 38 },
+    bed: [
+      { x: 9, y: 45 },
+      { x: 10, y: 45 },
+    ],
+    bedApproach: { x: 11, y: 45 },
+  },
+  {
+    // 302：右下小房，L 形（左下横条 + 右上凸起），门朝左开向纵向主走廊
+    rects: [
+      [36, 42, 48, 46],
+      [40, 39, 48, 41],
+    ],
+    doorSide: "west",
+    door: { x: 35, y: 44 },
+    bed: [
+      { x: 37, y: 45 },
+      { x: 38, y: 45 },
+    ],
+    bedApproach: { x: 39, y: 45 },
+  },
 ];
+
+const keyOf = (x: number, y: number) => `${x},${y}`;
 
 function buildDormLayouts(): DormLayout[] {
   const layouts: DormLayout[] = [];
   DORM_SPECS.forEach((spec, index) => {
-    const { side, ox, oy, w, h } = spec;
-    const doorY = oy + spec.doorDy;
-    const left = side === "left";
-    const door: Cell = left ? { x: 10, y: doorY } : { x: 17, y: doorY };
-    const entry: Cell = left ? { x: 11, y: doorY } : { x: 16, y: doorY };
-    const bed: Cell[] = left
-      ? [
-          { x: ox, y: doorY },
-          { x: ox + 1, y: doorY },
-        ]
-      : [
-          { x: ox + w - 2, y: doorY },
-          { x: ox + w - 1, y: doorY },
-        ];
-    const inside: Cell = left ? { x: ox + w - 1, y: doorY } : { x: ox, y: doorY };
-    const bedApproach: Cell = left ? { x: ox + 2, y: doorY } : { x: ox + w - 3, y: doorY };
-    const slots: Cell[] = [];
-    // 围墙围起来的区域 = 房间内部地板；围起来的每一格（除双人床两格外）都可以建造任意建筑
-    for (let x = ox; x < ox + w; x++) {
-      for (let y = oy; y < oy + h; y++) {
-        if (bed.some((b) => b.x === x && b.y === y)) continue;
-        slots.push({ x, y });
+    const cellSet = new Set<string>();
+    for (const [x0, y0, x1, y1] of spec.rects) {
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) cellSet.add(keyOf(x, y));
       }
     }
+    const cells: Cell[] = [...cellSet].map((k) => {
+      const [x, y] = k.split(",").map(Number);
+      return { x, y };
+    });
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const c of cells) {
+      minX = Math.min(minX, c.x);
+      maxX = Math.max(maxX, c.x);
+      minY = Math.min(minY, c.y);
+      maxY = Math.max(maxY, c.y);
+    }
+    const vec = DOOR_SIDE_VECTOR[spec.doorSide];
+    const entry: Cell = { x: spec.door.x + vec.x, y: spec.door.y + vec.y };
+    const inside: Cell = { x: spec.door.x - vec.x, y: spec.door.y - vec.y };
+    const door = { ...spec.door };
+    const bed = [{ ...spec.bed[0] }, { ...spec.bed[1] }];
+    const bedApproach = { ...spec.bedApproach };
+    // 围墙格：所有紧邻内部地板、但不在内部地板里的格（去房门、去地图外）
+    const wallSet = new Set<string>();
+    for (const c of cells) {
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const nx = c.x + dx;
+        const ny = c.y + dy;
+        if (nx < 0 || ny < 0 || nx >= GRID_COLS || ny >= GRID_ROWS) continue;
+        const k = keyOf(nx, ny);
+        if (cellSet.has(k)) continue;
+        if (nx === door.x && ny === door.y) continue;
+        wallSet.add(k);
+      }
+    }
+    const walls: Cell[] = [...wallSet].map((k) => {
+      const [x, y] = k.split(",").map(Number);
+      return { x, y };
+    });
+    const slots = cells.filter((c) => !bed.some((b) => b.x === c.x && b.y === c.y));
     layouts.push({
       id: `dorm-${index + 1}`,
       name: DORM_NAMES[index],
       index,
-      ox,
-      oy,
-      w,
-      h,
+      ox: minX,
+      oy: minY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1,
+      cells,
+      walls,
       door,
+      doorSide: spec.doorSide,
       entry,
       bed,
       inside,
@@ -153,53 +304,46 @@ function buildDormLayouts(): DormLayout[] {
 export const DORM_LAYOUTS: DormLayout[] = buildDormLayouts();
 export const DORM_IDS: string[] = DORM_LAYOUTS.map((d) => d.id);
 
+const INTERIOR_LOOKUP = new Map<string, DormLayout>();
+const DOOR_LOOKUP = new Map<string, DormLayout>();
+for (const layout of DORM_LAYOUTS) {
+  for (const c of layout.cells) INTERIOR_LOOKUP.set(keyOf(c.x, c.y), layout);
+  DOOR_LOOKUP.set(keyOf(layout.door.x, layout.door.y), layout);
+}
+
 export function dormLayout(id: string): DormLayout {
   const layout = DORM_LAYOUTS.find((d) => d.id === id);
   if (!layout) throw new Error(`未知宿舍：${id}`);
   return layout;
 }
 
-/** 宿舍是否被围墙围起来的区域（房间内部地板）：围墙围起来的格子即房间，围起来的每一格（床除外）都能建造 */
+/** 宿舍是否被围墙围起来的区域（房间内部地板，支持任意异形房间） */
 export function isDormInterior(layout: DormLayout, x: number, y: number): boolean {
-  return x >= layout.ox && x < layout.ox + layout.w && y >= layout.oy && y < layout.oy + layout.h;
+  return INTERIOR_LOOKUP.get(keyOf(x, y)) === layout;
 }
 
 /** 围墙围起来的全部格子（含双人床两格）；可建造格 slots = 围起来的格子 − 双人床两格 */
 export function dormEnclosedCells(layout: DormLayout): Cell[] {
-  const cells: Cell[] = [];
-  for (let x = layout.ox; x < layout.ox + layout.w; x++) {
-    for (let y = layout.oy; y < layout.oy + layout.h; y++) {
-      cells.push({ x, y });
-    }
-  }
-  return cells;
+  return layout.cells;
 }
 
-/** 围墙上的格子（房间内部矩形外扩一圈，不含房门与走廊入口）：围墙本身不可建造、不可站立 */
+/** 围墙上的格子（紧贴内部地板的一圈墙，不含房门）：围墙本身不可建造、不可站立 */
 export function dormWallCells(layout: DormLayout): Cell[] {
-  const cells: Cell[] = [];
-  for (let x = layout.ox - 1; x <= layout.ox + layout.w; x++) {
-    for (let y = layout.oy - 1; y <= layout.oy + layout.h; y++) {
-      if (isDormInterior(layout, x, y)) continue;
-      if (x === layout.door.x && y === layout.door.y) continue;
-      if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) continue;
-      cells.push({ x, y });
-    }
-  }
-  return cells;
+  return layout.walls;
 }
 
 export function isCorridorCell(x: number, y: number): boolean {
-  return x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X && y >= 0 && y < GRID_ROWS;
+  if (x < 0 || y < 0 || x >= GRID_COLS || y >= GRID_ROWS) return false;
+  if (x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X) return true;
+  if (y >= CORRIDOR_H1_MIN_Y && y <= CORRIDOR_H1_MAX_Y) return true;
+  if (y >= CORRIDOR_H2_MIN_Y && y <= CORRIDOR_H2_MAX_Y) return true;
+  return false;
 }
 
 /** 格子所属宿舍（内部或房门格）；走廊/墙外返回 undefined */
 export function dormAtCell(x: number, y: number): DormLayout | undefined {
-  for (const layout of DORM_LAYOUTS) {
-    if (isDormInterior(layout, x, y)) return layout;
-    if (layout.door.x === x && layout.door.y === y) return layout;
-  }
-  return undefined;
+  const k = keyOf(x, y);
+  return INTERIOR_LOOKUP.get(k) ?? DOOR_LOOKUP.get(k);
 }
 
 export function isDoorCell(x: number, y: number): boolean {
@@ -219,7 +363,7 @@ export function dormFreeCells(dormId: string): Cell[] {
   return dormLayout(dormId).slots;
 }
 
-/** 全局格子是否可通行（走廊 / 房门 / 任意宿舍内部）；墙体与外部不可通行 */
+/** 全局格子是否可通行（走廊 / 房门 / 任意宿舍内部）；围墙、缺口与外部不可通行 */
 export function isWalkableCell(x: number, y: number): boolean {
   if (isCorridorCell(x, y)) return true;
   return dormAtCell(x, y) !== undefined;

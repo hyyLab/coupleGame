@@ -95,7 +95,7 @@ describe("完整六宿舍对局流程", () => {
     // 开局：30 秒准备阶段，所有角色都在走廊、未入住、不刷怪；走廊奖励开局就出现
     expect(s.pickLeft).toBe(DORM_PICK_SECONDS);
     expect(s.players.every((p) => p.dormId === null)).toBe(true);
-    expect(s.players.every((p) => p.y! >= 21)).toBe(true);
+    expect(s.players.every((p) => p.y! >= 44)).toBe(true);
     expect(s.ghosts).toHaveLength(0);
     expect(s.groundLoot.length).toBeGreaterThan(0);
     expect(s.wave).toBe(1);
@@ -242,7 +242,7 @@ describe("完整六宿舍对局流程", () => {
       retargetCd: 99,
       healCd: 0,
       mode: "attack",
-      homeX: 12,
+      homeX: 30,
       homeY: 0,
     });
     g.hp = g.maxHp;

@@ -1,14 +1,25 @@
 import Phaser from "phaser";
 import {
   CELL,
+  CORRIDOR_H1_MAX_Y,
+  CORRIDOR_H1_MIN_Y,
+  CORRIDOR_H2_MAX_Y,
+  CORRIDOR_H2_MIN_Y,
   CORRIDOR_MAX_X,
   CORRIDOR_MIN_X,
+  CORRIDOR_PLAYER_SPAWNS,
+  DOOR_SIDE_VECTOR,
   DORM_LAYOUTS,
   GHOST_SPAWNS,
   GRID_COLS,
   GRID_ROWS,
   MAP_HEIGHT,
   MAP_WIDTH,
+  PICKUP_RANGE,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
+  dormAtCell,
+  isCorridorCell,
   lootQualityColor,
   pathColor,
   type DormLayout,
@@ -17,8 +28,9 @@ import type { Building, DormState, GhostPath, GroundLoot, MatchState, PlayerStat
 
 const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
-const WIDTH = MAP_WIDTH; // 28 × 32 = 896
-const HEIGHT = MAP_HEIGHT; // 24 × 32 = 768
+/** 摄像机视口逻辑尺寸（世界单位）：只显示玩家周围这一块，镜头随玩家移动 */
+const VIEW_W = VIEW_WIDTH; // 36 × 32 = 1152
+const VIEW_H = VIEW_HEIGHT; // 22 × 32 = 704
 
 const LOOT_GLYPH: Record<GroundLoot["kind"], string> = {
   coins: "币",
@@ -88,6 +100,8 @@ interface PlayerVisual {
 export class GameScene extends Phaser.Scene {
   private snapshot?: MatchState;
   private viewDormId?: string;
+  /** 静态地图层：背景、走廊、围墙、房间地板与标签，只绘制一次 */
+  private bgLayer?: Phaser.GameObjects.Container;
   private layer?: Phaser.GameObjects.Container;
   private ghostVisuals = new Map<string, GhostVisual>();
   private ghostPrevHp = new Map<string, number>();
@@ -104,12 +118,14 @@ export class GameScene extends Phaser.Scene {
   private prevGhosts = new Map<string, { x: number; y: number; hp: number; color: number }>();
   /** React 注入：点击地图格回调（全局格坐标） */
   public cellClick?: (x: number, y: number) => void;
-  /** React 注入：当前玩家 id（高亮自己） */
+  /** React 注入：当前玩家 id（高亮自己，镜头跟随） */
   public selfId?: string;
   /** 当前选中目标（建筑位 / 房门 / 双人床，用于高亮） */
   public selection?: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null;
   /** 上一次完整重绘时的“静态结构”签名：仅玩家坐标变化时跳过重建，直接更新插值目标 */
   private staticSig = "";
+  /** 镜头当前焦点（世界像素坐标，平滑跟随玩家） */
+  private camFocus?: { x: number; y: number };
 
   constructor(private renderScale = 1) {
     super("board");
@@ -123,12 +139,16 @@ export class GameScene extends Phaser.Scene {
   }
 
   create(): void {
+    this.bgLayer = this.add.container(0, 0);
     this.layer = this.add.container(0, 0);
     this.fxLayer = this.add.container(0, 0);
-    // 画布后备分辨率为 逻辑尺寸×渲染倍率；相机 zoom=渲染倍率 并居中，世界坐标仍是 896×768
-    this.scale.setGameSize(WIDTH * this.renderScale, HEIGHT * this.renderScale);
-    this.cameras.main.setZoom(this.renderScale);
-    this.cameras.main.centerOn(WIDTH / 2, HEIGHT / 2);
+    // 画布后备分辨率为 视口×渲染倍率；相机 zoom=渲染倍率，世界坐标是整张 64×48 大地图
+    this.scale.setGameSize(VIEW_W * this.renderScale, VIEW_H * this.renderScale);
+    const cam = this.cameras.main;
+    cam.setBounds(0, 0, MAP_WIDTH, MAP_HEIGHT);
+    cam.setZoom(this.renderScale);
+    cam.centerOn(MAP_WIDTH / 2, MAP_HEIGHT / 2);
+    this.paintStatic();
     this.paint();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       const cell = this.cellFromPointer(pointer);
@@ -137,9 +157,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * 把指针事件换算成地图格坐标。
-   * 直接用浏览器实时 DOM 矩形与原始指针的 clientX/clientY 换算，避免页面布局变化（如横幅消失、提示出现）导致画布位移后，
-   * Phaser 缓存的画布边界尚未刷新而把点击算偏一格。
+   * 把指针事件换算成地图格坐标（世界坐标，随镜头滚动）。
+   * 用浏览器实时 DOM 矩形 + 相机当前可视世界区域（worldView）换算，避免页面布局变化导致画布位移后点击算偏。
    */
   private cellFromPointer(pointer: Phaser.Input.Pointer): { x: number; y: number } | null {
     const rect = this.game.canvas.getBoundingClientRect();
@@ -160,11 +179,19 @@ export class GameScene extends Phaser.Scene {
     }
     let gx: number;
     let gy: number;
+    const cam = this.cameras.main;
     if (clientX !== undefined && clientY !== undefined) {
-      gx = ((clientX - rect.left) / rect.width) * WIDTH;
-      gy = ((clientY - rect.top) / rect.height) * HEIGHT;
+      const fx = (clientX - rect.left) / rect.width;
+      const fy = (clientY - rect.top) / rect.height;
+      const wv = cam.worldView;
+      const vx = wv.width > 0 ? wv.x : cam.midPoint.x - VIEW_W / 2;
+      const vy = wv.height > 0 ? wv.y : cam.midPoint.y - VIEW_H / 2;
+      const vw = wv.width > 0 ? wv.width : VIEW_W;
+      const vh = wv.height > 0 ? wv.height : VIEW_H;
+      gx = vx + fx * vw;
+      gy = vy + fy * vh;
     } else {
-      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const world = cam.getWorldPoint(pointer.x, pointer.y);
       gx = world.x;
       gy = world.y;
     }
@@ -224,6 +251,17 @@ export class GameScene extends Phaser.Scene {
       isAI: p.isAI,
       dormId: p.dormId ?? null,
     }));
+    const me = this.selfId ? s.players.find((p) => p.id === this.selfId) : undefined;
+    let nearLoot: string | null = null;
+    if (me && me.alive && !me.inBed && typeof me.x === "number" && typeof me.y === "number") {
+      for (const l of s.groundLoot ?? []) {
+        if (l.claimedBy) continue;
+        if (Math.hypot(me.x - (l.x + 0.5), me.y - (l.y + 0.5)) <= PICKUP_RANGE) {
+          nearLoot = l.id;
+          break;
+        }
+      }
+    }
     return JSON.stringify({
       status: s.status,
       wave: s.wave,
@@ -233,6 +271,8 @@ export class GameScene extends Phaser.Scene {
       viewDormId,
       selection,
       selfId: this.selfId ?? null,
+      nearLoot,
+      moveTarget: me?.moveTarget ?? null,
       players,
       dorms: s.dorms,
       groundLoot: s.groundLoot,
@@ -333,10 +373,155 @@ export class GameScene extends Phaser.Scene {
       const bob = visual.moving && !visual.inBed ? Math.abs(Math.sin(time / 85 + visual.phase)) * 1.6 : 0;
       visual.container.y = y - bob;
     }
+    this.updateCamera();
+  }
+
+  /** 镜头跟随：存活时跟随自己角色；阵亡观战时跟随所观战宿舍的中心；边界处自动停在地图边缘 */
+  private updateCamera(): void {
+    const cam = this.cameras.main;
+    let tx = MAP_WIDTH / 2;
+    let ty = MAP_HEIGHT / 2;
+    const selfVisual = this.selfId ? this.playerVisuals.get(this.selfId) : undefined;
+    if (selfVisual) {
+      tx = selfVisual.container.x;
+      ty = selfVisual.container.y;
+    } else if (this.viewDormId) {
+      const layout = DORM_LAYOUTS.find((d) => d.id === this.viewDormId);
+      if (layout) {
+        tx = (layout.ox + layout.w / 2) * CELL;
+        ty = (layout.oy + layout.h / 2) * CELL;
+      }
+    }
+    const viewW = cam.width / cam.zoom;
+    const viewH = cam.height / cam.zoom;
+    const halfW = viewW / 2;
+    const halfH = viewH / 2;
+    tx = Math.max(halfW, Math.min(MAP_WIDTH - halfW, tx));
+    ty = Math.max(halfH, Math.min(MAP_HEIGHT - halfH, ty));
+    if (!this.camFocus) {
+      this.camFocus = { x: tx, y: ty };
+    } else {
+      const k = 0.16;
+      this.camFocus.x += (tx - this.camFocus.x) * k;
+      this.camFocus.y += (ty - this.camFocus.y) * k;
+      if (Math.hypot(tx - this.camFocus.x, ty - this.camFocus.y) < 0.4) {
+        this.camFocus.x = tx;
+        this.camFocus.y = ty;
+      }
+    }
+    cam.centerOn(this.camFocus.x, this.camFocus.y);
   }
 
   private cellCenter(x: number, y: number): { px: number; py: number } {
     return { px: (x + 0.5) * CELL, py: (y + 0.5) * CELL };
+  }
+
+  /** 静态地图：深色底板、走廊地砖、鬼/玩家出生区、六间宿舍的围墙与地板（只画一次） */
+  private paintStatic(): void {
+    if (!this.bgLayer) return;
+    this.bgLayer.removeAll(true);
+    const g = this.add.graphics();
+    this.bgLayer.add(g);
+
+    g.fillStyle(0x08111d);
+    g.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+    // 背景暗砖（非走廊、非房间内部、非房门）
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 0; x < GRID_COLS; x++) {
+        if (isCorridorCell(x, y)) continue;
+        if (dormAtCell(x, y)) continue;
+        const px = x * CELL;
+        const py = y * CELL;
+        g.fillStyle((x + y) % 2 === 0 ? 0x0d1826 : 0x101c2c);
+        g.fillRect(px, py, CELL, CELL);
+        g.lineStyle(1, 0x1c2c40, 0.35);
+        g.strokeRect(px + 1, py + 1, CELL - 2, CELL - 2);
+      }
+    }
+    // 走廊地砖
+    for (let y = 0; y < GRID_ROWS; y++) {
+      for (let x = 0; x < GRID_COLS; x++) {
+        if (!isCorridorCell(x, y)) continue;
+        const px = x * CELL;
+        const py = y * CELL;
+        g.fillStyle((x + y) % 2 === 0 ? 0x1b2c44 : 0x18273d);
+        g.fillRect(px, py, CELL, CELL);
+        g.lineStyle(1, 0x2e4663, 0.42);
+        g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
+      }
+    }
+    // 走廊中轴引导线
+    const vMid = ((CORRIDOR_MIN_X + CORRIDOR_MAX_X + 1) / 2) * CELL;
+    g.lineStyle(1, 0x2c4360, 0.85);
+    g.lineBetween(vMid, CELL, vMid, MAP_HEIGHT - CELL);
+    for (const y of [(CORRIDOR_H1_MIN_Y + CORRIDOR_H1_MAX_Y + 1) / 2, (CORRIDOR_H2_MIN_Y + CORRIDOR_H2_MAX_Y + 1) / 2]) {
+      g.lineBetween(0, y * CELL, MAP_WIDTH, y * CELL);
+    }
+    // 顶部纵向走廊：猛鬼入口
+    const spawnMinX = Math.min(...GHOST_SPAWNS.map((c) => c.x));
+    const spawnMaxX = Math.max(...GHOST_SPAWNS.map((c) => c.x));
+    const spawnMaxY = Math.max(...GHOST_SPAWNS.map((c) => c.y));
+    g.fillStyle(0x4a2230, 0.88);
+    g.fillRect(spawnMinX * CELL, 0, (spawnMaxX - spawnMinX + 1) * CELL, (spawnMaxY + 1) * CELL);
+    g.fillStyle(0x7a3040, 0.92);
+    for (let x = spawnMinX; x <= spawnMaxX; x++) {
+      g.fillTriangle(x * CELL + 8, 6, x * CELL + CELL - 8, 6, x * CELL + CELL / 2, CELL - 7);
+    }
+    // 底部纵向走廊：玩家出生区
+    const psMinX = Math.min(...CORRIDOR_PLAYER_SPAWNS.map((c) => c.x));
+    const psMaxX = Math.max(...CORRIDOR_PLAYER_SPAWNS.map((c) => c.x));
+    const psMinY = Math.min(...CORRIDOR_PLAYER_SPAWNS.map((c) => c.y));
+    g.fillStyle(0x1f4a5c, 0.4);
+    g.fillRect(psMinX * CELL, psMinY * CELL, (psMaxX - psMinX + 1) * CELL, (GRID_ROWS - psMinY) * CELL);
+    g.lineStyle(2, 0x3f86a3, 0.5);
+    g.strokeRect(psMinX * CELL + 3, psMinY * CELL + 3, (psMaxX - psMinX + 1) * CELL - 6, (GRID_ROWS - psMinY) * CELL - 6);
+
+    // 六间宿舍：围墙 + 地板 + 名称标签
+    for (const layout of DORM_LAYOUTS) this.paintDormStatic(g, layout);
+  }
+
+  private paintDormStatic(g: Phaser.GameObjects.Graphics, layout: DormLayout): void {
+    // 围墙格：厚墙块（不可通行、不可建造）
+    for (const w of layout.walls) {
+      const px = w.x * CELL;
+      const py = w.y * CELL;
+      g.fillStyle(0x24374e, 1);
+      g.fillRect(px, py, CELL, CELL);
+      g.fillStyle(0x314a66, 1);
+      g.fillRect(px + 2, py + 2, CELL - 4, CELL - 4);
+      g.lineStyle(1, 0x486687, 0.75);
+      g.strokeRect(px + 3, py + 3, CELL - 6, CELL - 6);
+      g.fillStyle(0x1a2a3e, 0.85);
+      g.fillRect(px + 4, py + CELL - 7, CELL - 8, 3);
+    }
+    // 房间内部地板（异形：按 cells 逐格绘制；床格颜色更深）
+    for (const c of layout.cells) {
+      const isBed = layout.bed.some((b) => b.x === c.x && b.y === c.y);
+      const px = c.x * CELL;
+      const py = c.y * CELL;
+      g.fillStyle(isBed ? 0x2a2b45 : (c.x + c.y) % 2 === 0 ? 0x22344e : 0x1f3050);
+      g.fillRect(px + 1, py + 1, CELL - 2, CELL - 2);
+      // 淡淡的地板缝，提示任意地板格都可以建造（床铺格除外）
+      if (!isBed) {
+        g.lineStyle(1, 0x2c4260, 0.35);
+        g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
+      }
+    }
+    // 房门格底（门本体在动态层按耐久绘制）
+    const dpx = layout.door.x * CELL;
+    const dpy = layout.door.y * CELL;
+    g.fillStyle(0x182a3f, 1);
+    g.fillRect(dpx, dpy, CELL, CELL);
+    // 宿舍名 + 面积（格数）：放在第一块内部地板格左上角
+    const anchor = layout.cells[0];
+    const nameText = this.label(anchor.x * CELL + 4, anchor.y * CELL + 3, `${layout.name.replace(" 宿舍", "")} · ${layout.cells.length}格`, {
+      fontSize: "10px",
+      color: "#93aecb",
+      fontStyle: "bold",
+      backgroundColor: "rgba(8,17,29,0.72)",
+      padding: { x: 3, y: 1 },
+    });
+    this.bgLayer?.add(nameText);
   }
 
   private paint(): void {
@@ -358,71 +543,26 @@ export class GameScene extends Phaser.Scene {
     this.orbitItems = [];
 
     const g = this.add.graphics();
-    // 先把地图底层加入容器，后续的宿舍名/奖励/猛鬼等元素才能叠加在地图之上
+    // 先把动态地图层加入容器，后续的奖励/猛鬼等元素才能叠加在地图之上
     this.layer.add(g);
     const s = this.snapshot;
-    const viewLayout = this.viewDormId ? DORM_LAYOUTS.find((d) => d.id === this.viewDormId) : undefined;
 
-    // 背景底板：深色石材质感与细网格，全部使用矢量绘制，缩放时不依赖低清位图。
-    g.fillStyle(0x0a1320);
-    g.fillRect(0, 0, WIDTH, HEIGHT);
-    const corridorCols = CORRIDOR_MAX_X - CORRIDOR_MIN_X + 1;
-    for (let y = 0; y < GRID_ROWS; y++) {
-      for (let x = 0; x < GRID_COLS; x++) {
-        if (x >= CORRIDOR_MIN_X && x <= CORRIDOR_MAX_X) continue;
-        const px = x * CELL;
-        const py = y * CELL;
-        g.fillStyle((x + y) % 2 === 0 ? 0x111f31 : 0x142338);
-        g.fillRect(px, py, CELL, CELL);
-        g.lineStyle(1, 0x263a52, 0.42);
-        g.strokeRect(px + 1, py + 1, CELL - 2, CELL - 2);
-        g.fillStyle(0x45617e, 0.12);
-        g.fillCircle(px + 5, py + 5, 1.1);
-      }
-    }
-    for (let y = 0; y < GRID_ROWS; y++) {
-      for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
-        g.fillStyle((x + y) % 2 === 0 ? 0x1b2b42 : 0x18263b);
-        g.fillRect(x * CELL, y * CELL, CELL, CELL);
-      }
-    }
-    // 走廊顶部：猛鬼入口（覆盖 y=0/1 的出生点区域）
-    const spawnMinX = Math.min(...GHOST_SPAWNS.map((c) => c.x));
-    const spawnMaxX = Math.max(...GHOST_SPAWNS.map((c) => c.x));
-    g.fillStyle(0x4a2230, 0.85);
-    g.fillRect(spawnMinX * CELL, 0, (spawnMaxX - spawnMinX + 1) * CELL, CELL);
-    g.fillStyle(0x7a3040, 0.9);
-    for (let x = spawnMinX; x <= spawnMaxX; x++) {
-      g.fillTriangle(x * CELL + 8, 6, x * CELL + CELL - 8, 6, x * CELL + CELL / 2, CELL - 7);
-    }
-    // 走廊地砖与边缘灯带
-    for (let y = 1; y < GRID_ROWS; y++) {
-      for (let x = CORRIDOR_MIN_X; x <= CORRIDOR_MAX_X; x++) {
-        g.lineStyle(1, 0x314761, 0.42);
-        g.strokeRect(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4);
-      }
-    }
-    g.fillStyle(0x6b3547, 0.28);
-    g.fillRect(CORRIDOR_MIN_X * CELL, CELL - 3, corridorCols * CELL, 3);
-    // 走廊中轴装饰线
-    const corridorMid = ((CORRIDOR_MIN_X + CORRIDOR_MAX_X + 1) / 2) * CELL;
-    g.lineStyle(1, 0x2c4360, 0.9);
-    g.lineBetween(corridorMid, CELL, corridorMid, HEIGHT);
-    for (let y = 1; y < GRID_ROWS; y++) {
-      g.fillStyle(0x273c5e, 0.7);
-      g.fillRect(corridorMid - 1, y * CELL, 2, 2);
-    }
-
-    // 六间宿舍
+    // 六间宿舍动态部分（门、床、选中高亮、失守/冻结遮罩）
     for (const layout of DORM_LAYOUTS) {
       const dorm = s?.dorms.find((d) => d.id === layout.id);
-      this.paintDorm(g, layout, dorm, s, layout.id === this.viewDormId);
+      this.paintDormDynamic(g, layout, dorm, layout.id === this.viewDormId);
     }
 
-    // 地面奖励标记（走廊公共区域）
+    // 地面奖励标记（走廊公共区域；走到奖励旁时高亮提示可点击拾取）
     if (s) {
+      const me = this.selfId ? s.players.find((p) => p.id === this.selfId) : undefined;
+      const canPickup = Boolean(me && me.alive && !me.inBed && typeof me.x === "number" && typeof me.y === "number");
       for (const loot of s.groundLoot ?? []) {
-        if (!loot.claimedBy) this.paintLoot(loot);
+        if (loot.claimedBy) continue;
+        const inRange =
+          canPickup &&
+          Math.hypot((me!.x as number) - (loot.x + 0.5), (me!.y as number) - (loot.y + 0.5)) <= PICKUP_RANGE;
+        this.paintLoot(loot, inRange);
       }
     }
 
@@ -444,6 +584,20 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
+    // 点击移动目标标记（自己）
+    if (s && s.status === "playing" && this.selfId) {
+      const me = s.players.find((p) => p.id === this.selfId);
+      if (me && me.alive && !me.inBed && me.moveTarget) {
+        const c = this.cellCenter(me.moveTarget.x, me.moveTarget.y);
+        g.lineStyle(2, 0x7fe7ff, 0.9);
+        g.strokeCircle(c.px, c.py, 10);
+        g.lineStyle(1, 0x7fe7ff, 0.55);
+        g.strokeCircle(c.px, c.py, 15);
+        g.fillStyle(0x7fe7ff, 0.9);
+        g.fillCircle(c.px, c.py, 2.4);
+      }
+    }
+
     // 猛鬼（多只同时渲染）
     if (s && s.status === "playing") {
       for (const ghost of s.ghosts) {
@@ -461,67 +615,15 @@ export class GameScene extends Phaser.Scene {
         this.paintPlayer(p, prevPlayerPositions.get(p.id));
       }
     }
-
-    // 底部状态文字
-    if (s) {
-      const label =
-        s.status === "lobby"
-          ? "等待开局"
-          : s.status === "ended"
-            ? `守夜结束 · 最高第 ${s.highestWave} 关`
-            : s.pickLeft > 0
-              ? `第 ${s.wave} 关 · 准备阶段 ${s.pickLeft}s（走进宿舍 → 走到床边点击上床）`
-              : `第 ${s.wave} 关 · 猛鬼 ${s.ghosts.length} 只`;
-      const txt = this.label(10, HEIGHT - 22, label, { fontSize: "12px", color: "#9fb1c6" });
-      this.layer.add(txt);
-    }
-    if (viewLayout && s) {
-      const txt = this.label(WIDTH - 10, HEIGHT - 22, `视角：${viewLayout.name}`, {
-        fontSize: "12px",
-        color: "#ffd36a",
-      });
-      txt.setOrigin(1, 0);
-      this.layer.add(txt);
-    }
   }
 
-  private paintDorm(
+  private paintDormDynamic(
     g: Phaser.GameObjects.Graphics,
     layout: DormLayout,
     dorm: DormState | undefined,
-    s: MatchState | undefined,
     active: boolean,
   ): void {
-    const x0 = layout.ox * CELL;
-    const y0 = layout.oy * CELL;
-    const w = layout.w * CELL;
-    const h = layout.h * CELL;
-
-    // 地板（每间宿舍大小不同：按 layout.w × layout.h 绘制）
-    for (let x = layout.ox; x < layout.ox + layout.w; x++) {
-      for (let y = layout.oy; y < layout.oy + layout.h; y++) {
-        const isBed = layout.bed.some((b) => b.x === x && b.y === y);
-        g.fillStyle(isBed ? 0x2a2b45 : (x + y) % 2 === 0 ? 0x22344e : 0x1f3050);
-        g.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
-        // 淡淡的地板缝，提示任意地板格都可以建造（床铺格除外）
-        if (!isBed) {
-          g.lineStyle(1, 0x2c4260, 0.35);
-          g.strokeRect(x * CELL + 2, y * CELL + 2, CELL - 4, CELL - 4);
-        }
-      }
-    }
-    // 墙体描边
-    g.lineStyle(3, 0x334c68, 1);
-    g.strokeRect(x0 - 1.5, y0 - 1.5, w + 3, h + 3);
-
-    // 宿舍名 + 房间尺寸
-    const nameText = this.label(x0 + 4, y0 + 2, `${layout.name.replace(" 宿舍", "")} · ${layout.w}×${layout.h}`, {
-      fontSize: "9px",
-      color: "#7f97b4",
-      fontStyle: "bold",
-    });
-    this.layer?.add(nameText);
-
+    const vec = DOOR_SIDE_VECTOR[layout.doorSide];
     if (dorm) {
       // 房门（按耐久变色；耐久归零即被撞破，画成残破门框）
       const door = layout.door;
@@ -537,6 +639,18 @@ export class GameScene extends Phaser.Scene {
         g.lineStyle(2, 0xa04545, 0.95);
         g.lineBetween(dx + 8, dy + 8, dx + CELL - 8, dy + CELL - 8);
         g.lineBetween(dx + CELL - 8, dy + 8, dx + 8, dy + CELL - 8);
+      } else {
+        // 门朝向标记：小三角指向门外走廊（猛鬼进攻方向）
+        const cx = dx + CELL / 2;
+        const cy = dy + CELL / 2;
+        const tipX = cx + vec.x * 13;
+        const tipY = cy + vec.y * 13;
+        const baseX = cx + vec.x * 7;
+        const baseY = cy + vec.y * 7;
+        const px = -vec.y * 4;
+        const py = vec.x * 4;
+        g.fillStyle(0xffd36a, 0.95);
+        g.fillTriangle(tipX, tipY, baseX + px, baseY + py, baseX - px, baseY - py);
       }
       // 门等级刻度（门下方小点，最多显示 5 个；Lv3+ 铁壁 Buff 用金色光环提示）
       for (let i = 0; i < Math.min(5, dorm.doorLevel); i++) {
@@ -553,12 +667,17 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(doorBroken ? 0x5a2a30 : doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(dx + 3, dy + 1, (CELL - 6) * doorRatio, 3);
 
-      // 双人床（两格，按 layout.bed 实际位置绘制：左列宿舍靠左墙，右列宿舍靠右墙）
+      // 双人床（两格，按 layout.bed 实际位置绘制）
       const bedXs = layout.bed.map((b) => b.x);
-      const bedX = Math.min(...bedXs) * CELL + 2;
-      const bedY = layout.bed[0].y * CELL + 3;
-      const bedW = 2 * CELL - 4;
-      const bedH = CELL - 6;
+      const bedYs = layout.bed.map((b) => b.y);
+      const minBX = Math.min(...bedXs);
+      const maxBX = Math.max(...bedXs);
+      const minBY = Math.min(...bedYs);
+      const maxBY = Math.max(...bedYs);
+      const bedX = minBX * CELL + 2;
+      const bedY = minBY * CELL + 3;
+      const bedW = (maxBX - minBX + 1) * CELL - 4;
+      const bedH = (maxBY - minBY + 1) * CELL - 6;
       g.fillStyle(0x0c1421, 0.6);
       g.fillRoundedRect(bedX - 1, bedY + 2, bedW + 2, bedH, 5);
       g.fillStyle(0x68433f);
@@ -599,11 +718,11 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      // 失守遮罩
+      // 失守遮罩（按房间实际形状逐格覆盖）
       if (dorm.status === "failed") {
         g.fillStyle(0x3a0f16, 0.55);
-        g.fillRect(x0, y0, w, h);
-        const failText = this.label(x0 + w / 2, y0 + h / 2 - 6, "失守", {
+        for (const c of layout.cells) g.fillRect(c.x * CELL, c.y * CELL, CELL, CELL);
+        const failText = this.label((layout.ox + layout.w / 2) * CELL, (layout.oy + layout.h / 2) * CELL - 6, "失守", {
           fontSize: "16px",
           color: "#ff9298",
           fontStyle: "bold",
@@ -612,19 +731,18 @@ export class GameScene extends Phaser.Scene {
         this.layer?.add(failText);
       } else if (dorm.frozen > 0) {
         g.fillStyle(0x5fd4e8, 0.12);
-        g.fillRect(x0, y0, w, h);
+        for (const c of layout.cells) g.fillRect(c.x * CELL, c.y * CELL, CELL, CELL);
       }
     }
 
     // 当前视角高亮
     if (active) {
       g.lineStyle(2.5, 0xffd36a, 0.95);
-      g.strokeRect(x0 - 4, y0 - 4, w + 8, h + 8);
+      g.strokeRect(layout.ox * CELL - 4, layout.oy * CELL - 4, layout.w * CELL + 8, layout.h * CELL + 8);
     }
-    void s;
   }
 
-  private paintLoot(loot: GroundLoot): void {
+  private paintLoot(loot: GroundLoot, inRange = false): void {
     if (!this.layer) return;
     const c = this.cellCenter(loot.x, loot.y);
     const color = lootQualityColor[loot.quality];
@@ -645,6 +763,12 @@ export class GameScene extends Phaser.Scene {
       const ring = this.add.circle(0, 0, 13, 0xbd83ff, 0);
       ring.setStrokeStyle(1.5, 0xbd83ff, 0.85);
       container.add(ring);
+    }
+    // 已走到奖励旁：金色可拾取光环（点击奖励即可拾取）
+    if (inRange) {
+      const pickRing = this.add.circle(0, 0, 16, 0xffe08a, 0.12);
+      pickRing.setStrokeStyle(2, 0xffe08a, 0.95);
+      container.add(pickRing);
     }
     const glyph = this.label(0, 0, LOOT_GLYPH[loot.kind], {
       fontSize: "9px",

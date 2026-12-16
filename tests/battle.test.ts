@@ -24,6 +24,7 @@ import {
   bedIncomePerSecond,
   buildingInfo,
   buildingUpgradeCost,
+  corridorLootCells,
   doorUpgradeCost,
   dormFreeCells,
   dormLayout,
@@ -368,6 +369,22 @@ describe("房门升级与门未破阻挡", () => {
     expect(dorm(s).doorHp).toBe(1000 - 20 * 7);
     expect(dorm(s).status).toBe("active");
   });
+
+  it("64×48 大地图上猛鬼会在合理时间内走到目标宿舍门外撞门点并撞门（不会一直赶路）", () => {
+    const s = makePlaying(7);
+    const door0 = new Map(s.dorms.map((d) => [d.id, d.doorHp]));
+    let atEntry = false;
+    for (let i = 0; i < 45; i++) {
+      tick(s);
+      for (const g of s.ghosts) {
+        const l = dormLayout(g.targetDormId!);
+        if (Math.abs(g.x - l.entry.x) < 0.08 && Math.abs(g.y - l.entry.y) < 0.08) atEntry = true;
+      }
+      if (atEntry && s.dorms.some((d) => d.doorHp < (door0.get(d.id) ?? d.doorHp))) break;
+    }
+    expect(atEntry).toBe(true);
+    expect(s.dorms.some((d) => d.doorHp < (door0.get(d.id) ?? d.doorHp))).toBe(true);
+  });
 });
 
 describe("猛鬼行为（六宿舍）", () => {
@@ -614,13 +631,12 @@ describe("走廊公共奖励（房间外）", () => {
     expect(s.groundLoot.length).toBeGreaterThan(0);
     // 4 名 AI 各自目标宿舍 → 6 + 4×2 = 14 件（准备阶段一开始就刷新，不随波次补刷）
     expect(s.groundLoot.length).toBe(6 + 4 * 2);
+    const lootPool = new Set(corridorLootCells().map((c) => `${c.x},${c.y}`));
+    expect(lootPool.size).toBeGreaterThan(100);
     for (const loot of s.groundLoot) {
-      // 在走廊（房间外），不在任何宿舍内部/门/床上
+      // 在走廊（房间外），不在任何宿舍内部/门/床上，且不在宿舍门外撞门点
       expect(isCorridorCell(loot.x, loot.y)).toBe(true);
-      expect(loot.y).toBeGreaterThanOrEqual(2);
-      expect(loot.y).toBeLessThanOrEqual(20);
-      expect(loot.x).toBeGreaterThanOrEqual(11);
-      expect(loot.x).toBeLessThanOrEqual(16);
+      expect(lootPool.has(`${loot.x},${loot.y}`)).toBe(true);
       expect("dormId" in loot).toBe(false);
       expect(loot.claimedBy).toBeNull();
     }
@@ -1077,9 +1093,10 @@ describe("多鬼战斗系统", () => {
 
   it("猛鬼技能：腐蚀喷涌损伤屏障与房门", () => {
     const s = makePlaying();
-    const wallSlot = slot("dorm-1", 7); // (4,2)
+    // dorm-1 内部：屏障建在 (6,2)，腐蚀鬼在 (6,4)（相距 2 格，在腐蚀范围内）
+    const wallSlot = { x: 6, y: 2 };
     applyAction(s, "a", { type: "build", kind: "wall", x: wallSlot.x, y: wallSlot.y });
-    placeGhost(s, "dorm-1", 4, 3, { path: "corrosive", rage: 100, retargetCd: 99 });
+    placeGhost(s, "dorm-1", 6, 4, { path: "corrosive", rage: 100, retargetCd: 99 });
     tick(s);
     const wall = dorm(s).buildings.find((b) => b.kind === "wall")!;
     expect(wall.hp).toBe(160 - 45);
