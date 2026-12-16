@@ -8,8 +8,8 @@ import {
   CORRIDOR_MAX_X,
   CORRIDOR_MIN_X,
   CORRIDOR_PLAYER_SPAWNS,
+  DEFAULT_MAP,
   DOOR_SIDE_VECTOR,
-  DORM_LAYOUTS,
   GHOST_SPAWNS,
   GRID_COLS,
   GRID_ROWS,
@@ -18,13 +18,24 @@ import {
   PICKUP_RANGE,
   VIEW_HEIGHT,
   VIEW_WIDTH,
-  dormAtCell,
+  buildingStats,
+  ghostKillBounty,
   isCorridorCell,
   lootQualityColor,
+  mapView,
   pathColor,
   type DormLayout,
+  type MapView,
 } from "./catalog";
-import type { Building, DormState, GhostPath, GroundLoot, MatchState, PlayerState } from "./types";
+import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, MatchState, PlayerState } from "./types";
+
+/** 地图选中目标（React 注入）：preview 为建造按钮悬停时的射程预览 */
+export interface SceneSelection {
+  kind: "slot" | "door" | "bed";
+  x?: number;
+  y?: number;
+  preview?: BuildingKind | null;
+}
 
 const GHOST_FRAME: Record<GhostPath, number> = { brute: 0, shade: 1, corrosive: 2, frost: 3 };
 
@@ -135,8 +146,10 @@ export class GameScene extends Phaser.Scene {
   public cellClick?: (x: number, y: number) => void;
   /** React 注入：当前玩家 id（高亮自己，镜头跟随） */
   public selfId?: string;
-  /** 当前选中目标（建筑位 / 房门 / 双人床，用于高亮） */
-  public selection?: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null;
+  /** 当前选中目标（建筑位 / 房门 / 双人床，用于高亮与射程圈） */
+  public selection?: SceneSelection | null;
+  /** 当前地图（六间固定宿舍 + 本关扩建房间）：变化时重画静态层 */
+  private map: MapView = DEFAULT_MAP;
   /** 上一次完整重绘时的“静态结构”签名：仅玩家坐标变化时跳过重建，直接更新插值目标 */
   private staticSig = "";
   /** 镜头当前焦点（世界像素坐标，平滑跟随玩家） */
@@ -226,11 +239,7 @@ export class GameScene extends Phaser.Scene {
     return this.add.text(x, y, text, { resolution: this.renderScale, ...style });
   }
 
-  setState(
-    s: MatchState,
-    viewDormId: string,
-    selection?: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null,
-  ): void {
+  setState(s: MatchState, viewDormId: string, selection?: SceneSelection | null): void {
     // 检测猛鬼掉血用于受击闪白
     for (const g of s.ghosts) {
       const prev = this.ghostPrevHp.get(g.id);
@@ -241,7 +250,14 @@ export class GameScene extends Phaser.Scene {
     this.snapshot = s;
     this.viewDormId = viewDormId;
     this.selection = selection ?? null;
+    const view = mapView(s.extraRooms);
+    const mapChanged = view.key !== this.map.key;
+    this.map = view;
     if (!this.sys.isActive()) return;
+    if (mapChanged) {
+      this.paintStatic();
+      this.staticSig = "";
+    }
     const sig = this.computeStaticSig(s, viewDormId, selection ?? null);
     if (this.layer && sig === this.staticSig) {
       // 高频位置同步广播：只有玩家坐标变化，跳过全量重绘，仅更新插值目标
@@ -253,11 +269,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 计算不包含玩家瞬时坐标的状态签名（位置变化不触发重绘） */
-  private computeStaticSig(
-    s: MatchState,
-    viewDormId: string,
-    selection: { kind: "slot" | "door" | "bed"; x?: number; y?: number } | null,
-  ): string {
+  private computeStaticSig(s: MatchState, viewDormId: string, selection: SceneSelection | null): string {
     const players = s.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -413,7 +425,7 @@ export class GameScene extends Phaser.Scene {
       tx = selfVisual.container.x;
       ty = selfVisual.container.y;
     } else if (this.viewDormId) {
-      const layout = DORM_LAYOUTS.find((d) => d.id === this.viewDormId);
+      const layout = this.map.find(this.viewDormId);
       if (layout) {
         tx = (layout.ox + layout.w / 2) * CELL;
         ty = (layout.oy + layout.h / 2) * CELL;
@@ -455,10 +467,10 @@ export class GameScene extends Phaser.Scene {
     // 实心围墙：除走廊、宿舍内部与房门外，地图其余格子全部画成围墙块（宿舍围墙 + 填充围墙连成一体），
     // 不再有深色暗砖“阴影”空白区；玩家不想让去的区域一眼就是走不通的厚墙。
     const dormWallKeys = new Set<string>();
-    for (const layout of DORM_LAYOUTS) for (const w of layout.walls) dormWallKeys.add(`${w.x},${w.y}`);
+    for (const layout of this.map.rooms) for (const w of layout.walls) dormWallKeys.add(`${w.x},${w.y}`);
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 0; x < GRID_COLS; x++) {
-        if (isCorridorCell(x, y) || dormAtCell(x, y)) continue;
+        if (isCorridorCell(x, y) || this.map.dormAt(x, y)) continue;
         this.paintWallTile(g, x, y, dormWallKeys.has(`${x},${y}`));
       }
     }
@@ -500,8 +512,8 @@ export class GameScene extends Phaser.Scene {
     g.lineStyle(2, 0x3f86a3, 0.5);
     g.strokeRect(psMinX * CELL + 3, psMinY * CELL + 3, (psMaxX - psMinX + 1) * CELL - 6, (GRID_ROWS - psMinY) * CELL - 6);
 
-    // 六间宿舍：围墙 + 地板 + 名称标签
-    for (const layout of DORM_LAYOUTS) this.paintDormStatic(g, layout);
+    // 全部房间（固定宿舍 + 本关扩建房间）：地板 + 名称标签
+    for (const layout of this.map.rooms) this.paintDormStatic(g, layout);
   }
 
   /** 单格围墙块：厚石墙质感；宿舍围墙偏蓝更亮（围出房间轮廓），填充围墙为灰蓝石墙并有少量铆钉/裂纹点缀 */
@@ -541,17 +553,16 @@ export class GameScene extends Phaser.Scene {
   private paintDormStatic(g: Phaser.GameObjects.Graphics, layout: DormLayout): void {
     // 围墙格已由 paintStatic 统一绘制成厚墙块（与填充围墙连成一体），这里只画房间内部地板与房门格底
     // 房间内部地板（异形：按 cells 逐格绘制；床格颜色更深）
+    // 床位不在静态层画：有人走进房间后才铺床（动态层绘制），空房间的床位就是普通地板
+    const floor = layout.extra ? [0x233a47, 0x20364a] : [0x22344e, 0x1f3050];
     for (const c of layout.cells) {
-      const isBed = layout.bed.some((b) => b.x === c.x && b.y === c.y);
       const px = c.x * CELL;
       const py = c.y * CELL;
-      g.fillStyle(isBed ? 0x2a2b45 : (c.x + c.y) % 2 === 0 ? 0x22344e : 0x1f3050);
+      g.fillStyle((c.x + c.y) % 2 === 0 ? floor[0] : floor[1]);
       g.fillRect(px + 1, py + 1, CELL - 2, CELL - 2);
       // 淡淡的地板缝，提示任意地板格都可以建造（床铺格除外）
-      if (!isBed) {
-        g.lineStyle(1, 0x2c4260, 0.35);
-        g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
-      }
+      g.lineStyle(1, layout.extra ? 0x2f5260 : 0x2c4260, 0.35);
+      g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
     }
     // 房门格底（门本体在动态层按耐久绘制）
     const dpx = layout.door.x * CELL;
@@ -559,14 +570,23 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(0x182a3f, 1);
     g.fillRect(dpx, dpy, CELL, CELL);
     // 宿舍名 + 面积（格数）：放在第一块内部地板格左上角
-    const anchor = layout.cells[0];
-    const nameText = this.label(anchor.x * CELL + 4, anchor.y * CELL + 3, `${layout.name.replace(" 宿舍", "")} · ${layout.cells.length}格`, {
-      fontSize: "10px",
-      color: "#93aecb",
-      fontStyle: "bold",
-      backgroundColor: "rgba(8,17,29,0.72)",
-      padding: { x: 3, y: 1 },
-    });
+    // 标签放在不压床的位置：找第一个「本格和右侧两格都不是床位」的地板格（小房间里床常在左上角）
+    const isBed = (x: number, y: number) => layout.bed.some((b) => b.x === x && b.y === y);
+    const anchor =
+      layout.cells.find((c) => !isBed(c.x, c.y) && !isBed(c.x + 1, c.y) && !isBed(c.x + 2, c.y) && !isBed(c.x + 3, c.y)) ??
+      layout.cells[0];
+    const nameText = this.label(
+      anchor.x * CELL + 4,
+      anchor.y * CELL + 3,
+      `${layout.name.replace(" 宿舍", "")}${layout.extra ? " · 扩建" : ""} · ${layout.cells.length}格`,
+      {
+        fontSize: "10px",
+        color: layout.extra ? "#8fe3d0" : "#93aecb",
+        fontStyle: "bold",
+        backgroundColor: "rgba(8,17,29,0.72)",
+        padding: { x: 3, y: 1 },
+      },
+    );
     this.bgLayer?.add(nameText);
   }
 
@@ -593,10 +613,11 @@ export class GameScene extends Phaser.Scene {
     this.layer.add(g);
     const s = this.snapshot;
 
-    // 六间宿舍动态部分（门、床、选中高亮、失守/冻结遮罩）
-    for (const layout of DORM_LAYOUTS) {
+    // 各房间动态部分（门、床、选中高亮、失守/冻结遮罩）
+    for (const layout of this.map.rooms) {
       const dorm = s?.dorms.find((d) => d.id === layout.id);
-      this.paintDormDynamic(g, layout, dorm, layout.id === this.viewDormId);
+      const bedReady = Boolean(dorm && (dorm.bedPlaced || s?.players.some((p) => p.dormId === dorm.id)));
+      this.paintDormDynamic(g, layout, dorm, layout.id === this.viewDormId, bedReady);
     }
 
     // 地面奖励标记（走廊公共区域；走到奖励旁时高亮提示可点击拾取）
@@ -612,22 +633,38 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // 建筑
+    // 建筑（炮塔 / 激光炮对射程内最近的猛鬼画出射击光束，升级后的射程与火力一眼可见）
     if (s) {
-      for (const layout of DORM_LAYOUTS) {
+      const beams = this.add.graphics();
+      for (const layout of this.map.rooms) {
         const dorm = s.dorms.find((d) => d.id === layout.id);
         if (!dorm) continue;
         for (const b of dorm.buildings) {
           const c = this.cellCenter(b.x, b.y);
-          const aim = s.ghosts
-            .filter((ghost) => ghost.hp > 0)
-            .sort(
-              (a, b2) =>
-                Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
-            )[0];
+          const live = s.ghosts.filter((ghost) => ghost.hp > 0);
+          const aim = live.sort(
+            (a, b2) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
+          )[0];
           this.paintBuilding(g, b, c.px, c.py, aim ? this.cellCenter(aim.x, aim.y) : undefined);
+          if ((b.kind === "turret" || b.kind === "laser") && aim && dorm.status === "active" && s.status === "playing") {
+            const range = buildingStats(b.kind, b.level).range ?? 0;
+            const firing = Math.hypot(aim.x - b.x, aim.y - b.y) <= range && (dorm.frozen <= 0 || (b.kind === "laser" && b.level >= 3));
+            if (firing) {
+              const t = this.cellCenter(aim.x, aim.y);
+              const color = b.kind === "laser" ? 0xff6f91 : 0x9be7ff;
+              const width = b.kind === "laser" ? 1.5 + b.level * 0.6 : 1 + b.level * 0.4;
+              beams.lineStyle(width + 2, color, 0.18);
+              beams.lineBetween(c.px, c.py, t.px, t.py);
+              beams.lineStyle(width, color, 0.75);
+              beams.lineBetween(c.px, c.py, t.px, t.py);
+              beams.fillStyle(0xffffff, 0.85);
+              beams.fillCircle(t.px, t.py, 1.5 + b.level * 0.5);
+            }
+          }
         }
       }
+      this.layer.add(beams);
+      this.paintRangeOverlay(s);
     }
 
     // 点击移动目标标记（自己）
@@ -666,11 +703,66 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * 射程圈：点击已有的炮塔 / 激光炮 / 寒冰装置时显示当前作用范围（实线）与升级后的范围（虚环）；
+   * 在空地板上悬停建造按钮时预览该建筑 Lv1 的范围。
+   */
+  private paintRangeOverlay(s: MatchState): void {
+    const sel = this.selection;
+    if (!this.layer || !sel || sel.kind !== "slot" || sel.x === undefined || sel.y === undefined) return;
+    let kind: BuildingKind | null = null;
+    let level = 1;
+    for (const d of s.dorms) {
+      const b = d.buildings.find((x) => x.x === sel.x && x.y === sel.y);
+      if (b) {
+        kind = b.kind;
+        level = b.level;
+        break;
+      }
+    }
+    if (!kind && sel.preview) kind = sel.preview;
+    if (!kind) return;
+    const cur = buildingStats(kind, level).range;
+    if (cur === undefined) return;
+    const color = kind === "laser" ? 0xff6f91 : kind === "frost" ? 0x6ce8ff : 0x62c9ff;
+    const c = this.cellCenter(sel.x, sel.y);
+    const ring = this.add.graphics();
+    ring.fillStyle(color, 0.08);
+    ring.fillCircle(c.px, c.py, cur * CELL);
+    ring.lineStyle(2, color, 0.85);
+    ring.strokeCircle(c.px, c.py, cur * CELL);
+    // 升级后的范围：虚线环（满级不显示）
+    const next = level < 5 ? buildingStats(kind, level + 1).range : undefined;
+    if (next !== undefined && next > cur) {
+      const r = next * CELL;
+      const segs = Math.max(24, Math.round(r / 6));
+      ring.lineStyle(1.5, color, 0.5);
+      for (let i = 0; i < segs; i += 2) {
+        const a0 = (Math.PI * 2 * i) / segs;
+        const a1 = (Math.PI * 2 * (i + 1)) / segs;
+        ring.beginPath();
+        ring.arc(c.px, c.py, r, a0, a1);
+        ring.strokePath();
+      }
+    }
+    this.layer.add(ring);
+    const label = this.label(c.px, c.py - cur * CELL - 8, `${kind === "frost" ? "范围" : "射程"} ${cur.toFixed(1)} 格${next && next > cur ? ` → ${next.toFixed(1)}` : ""}`, {
+      fontSize: "9px",
+      color: "#e8f6ff",
+      fontStyle: "bold",
+      backgroundColor: "rgba(8,17,29,0.8)",
+      padding: { x: 3, y: 1 },
+    });
+    label.setOrigin(0.5, 1);
+    this.layer.add(label);
+  }
+
   private paintDormDynamic(
     g: Phaser.GameObjects.Graphics,
     layout: DormLayout,
     dorm: DormState | undefined,
     active: boolean,
+    bedReady = true,
   ): void {
     const vec = DOOR_SIDE_VECTOR[layout.doorSide];
     if (dorm) {
@@ -716,7 +808,13 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(doorBroken ? 0x5a2a30 : doorRatio > 0.5 ? 0x66d68b : doorRatio > 0.25 ? 0xffd36a : 0xe66b75);
       g.fillRect(dx + 3, dy + 1, (CELL - 6) * doorRatio, 3);
 
-      // 双人床（两格，按 layout.bed 实际位置绘制）
+      // 双人床（两格，按 layout.bed 实际位置绘制）：有人走进房间后才铺好；空房间只画淡淡的床位轮廓
+      if (!bedReady) {
+        for (const bed of layout.bed) {
+          g.lineStyle(1, 0x5a7190, 0.35);
+          g.strokeRect(bed.x * CELL + 4, bed.y * CELL + 4, CELL - 8, CELL - 8);
+        }
+      }
       const bedXs = layout.bed.map((b) => b.x);
       const bedYs = layout.bed.map((b) => b.y);
       const minBX = Math.min(...bedXs);
@@ -727,28 +825,30 @@ export class GameScene extends Phaser.Scene {
       const bedY = minBY * CELL + 3;
       const bedW = (maxBX - minBX + 1) * CELL - 4;
       const bedH = (maxBY - minBY + 1) * CELL - 6;
-      g.fillStyle(0x0c1421, 0.6);
-      g.fillRoundedRect(bedX - 1, bedY + 2, bedW + 2, bedH, 5);
-      g.fillStyle(0x68433f);
-      g.fillRoundedRect(bedX, bedY, bedW, bedH - 3, 4);
-      g.fillStyle(0xd7b8a0);
-      g.fillRoundedRect(bedX + 3, bedY + 3, bedW - 6, bedH - 10, 3);
-      g.fillStyle(0x7c9ab8);
-      g.fillRoundedRect(bedX + 5, bedY + 12, bedW - 10, 10, 2);
-      g.fillStyle(0x9fb4cb);
-      g.fillRoundedRect(bedX + 6, bedY + 5, 12, 6, 2);
-      g.fillRoundedRect(bedX + bedW - 18, bedY + 5, 12, 6, 2);
-      // 床等级刻度
-      for (let i = 0; i < Math.min(5, dorm.bedLevel); i++) {
-        g.fillStyle(0xffd36a);
-        g.fillCircle(bedX + 6 + i * 7, bedY + bedH - 7, 2);
+      if (bedReady) {
+        g.fillStyle(0x0c1421, 0.6);
+        g.fillRoundedRect(bedX - 1, bedY + 2, bedW + 2, bedH, 5);
+        g.fillStyle(0x68433f);
+        g.fillRoundedRect(bedX, bedY, bedW, bedH - 3, 4);
+        g.fillStyle(0xd7b8a0);
+        g.fillRoundedRect(bedX + 3, bedY + 3, bedW - 6, bedH - 10, 3);
+        g.fillStyle(0x7c9ab8);
+        g.fillRoundedRect(bedX + 5, bedY + 12, bedW - 10, 10, 2);
+        g.fillStyle(0x9fb4cb);
+        g.fillRoundedRect(bedX + 6, bedY + 5, 12, 6, 2);
+        g.fillRoundedRect(bedX + bedW - 18, bedY + 5, 12, 6, 2);
+        // 床等级刻度
+        for (let i = 0; i < Math.min(5, dorm.bedLevel); i++) {
+          g.fillStyle(0xffd36a);
+          g.fillCircle(bedX + 6 + i * 7, bedY + bedH - 7, 2);
+        }
+        // 床血条
+        const bedRatio = Math.max(0, Math.min(1, dorm.bedHp / dorm.bedMaxHp));
+        g.fillStyle(0x000000, 0.55);
+        g.fillRect(bedX, bedY + bedH + 1, bedW, 4);
+        g.fillStyle(bedRatio > 0.5 ? 0x7ac74f : bedRatio > 0.25 ? 0xffd36a : 0xe66b75);
+        g.fillRect(bedX, bedY + bedH + 1, bedW * bedRatio, 4);
       }
-      // 床血条
-      const bedRatio = Math.max(0, Math.min(1, dorm.bedHp / dorm.bedMaxHp));
-      g.fillStyle(0x000000, 0.55);
-      g.fillRect(bedX, bedY + bedH + 1, bedW, 4);
-      g.fillStyle(bedRatio > 0.5 ? 0x7ac74f : bedRatio > 0.25 ? 0xffd36a : 0xe66b75);
-      g.fillRect(bedX, bedY + bedH + 1, bedW * bedRatio, 4);
 
       // 选中高亮（建筑位 / 房门 / 双人床；其他宿舍的建筑选中时也按格高亮）
       const sel = this.selection;
@@ -1056,6 +1156,27 @@ export class GameScene extends Phaser.Scene {
       g.fillCircle(px + Math.cos(a) * 15.5, py + Math.sin(a) * 15.5, 1.7);
     }
 
+    // 里程碑外观：Lv3 银蓝外环，Lv5 金色双环 + 等级角标，升级后的建筑一眼能认出来
+    if (b.level >= 3) {
+      g.lineStyle(b.level >= 5 ? 2 : 1.4, b.level >= 5 ? 0xffd36a : 0x9fd8ff, b.level >= 5 ? 0.95 : 0.8);
+      g.strokeCircle(px, py, 17);
+      if (b.level >= 5) {
+        g.lineStyle(1, 0xfff0b5, 0.6);
+        g.strokeCircle(px, py, 18.5);
+      }
+    }
+    if (b.level >= 2 && this.layer) {
+      const badge = this.label(px + 9, py + 7, `${b.level}`, {
+        fontSize: "8px",
+        color: b.level >= 5 ? "#1a1206" : "#eaf6ff",
+        fontStyle: "bold",
+        backgroundColor: b.level >= 5 ? "#ffd36a" : b.level >= 3 ? "#2b6f96" : "#33475f",
+        padding: { x: 2, y: 0 },
+      });
+      badge.setOrigin(0.5, 0.5);
+      this.layer.add(badge);
+    }
+
     // 受损血条更醒目，但保持贴近建筑，不遮挡相邻格。
     if (b.hp < b.maxHp) {
       const ratio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
@@ -1173,8 +1294,8 @@ export class GameScene extends Phaser.Scene {
         if (!nextGhostIds.has(id) && prev.hp > 0) {
           const c = this.cellCenter(prev.x, prev.y);
           this.spawnFx("defeat", c.px, c.py, prev.color);
-          // 击退赏金飘字（与服务端一致：普通猛鬼 30+15×关卡 金币，小鬼/分身 8+4×关卡 金币）
-          const coins = prev.summonKind ? 8 + 4 * prev.level : 30 + 15 * prev.level;
+          // 击退赏金飘字（与服务端同一个公式）
+          const coins = ghostKillBounty(prev.level, prev.summonKind).coins;
           this.spawnFloatText(c.px, c.py - 18, `击退 +${coins}金`, prev.summonKind ? "#ffe2a8" : "#ffd36a");
         }
       }
@@ -1187,6 +1308,13 @@ export class GameScene extends Phaser.Scene {
             this.spawnFloatText(c.px, c.py - 18, g.summonKind === "clone" ? "分身!" : "小鬼!", "#c9a8ff");
           } else {
             this.spawnFx("pickup", c.px, c.py, pathColor[g.path]);
+          }
+        } else if (prev && g.hp > 0 && prev.hp - g.hp >= 1 && g.hp < prev.hp) {
+          // 受击伤害飘字：升级炮塔后数字明显变大
+          const dmg = Math.round(prev.hp - g.hp);
+          this.spawnFloatText(c.px + (Math.random() - 0.5) * 10, c.py - 14, `-${dmg}`, g.summonKind ? "#d6e2f0" : "#fff1c2", 10);
+          if (g.growth > prev.growth) {
+            this.spawnFloatText(c.px, c.py - 26, `成长 +${g.growth - prev.growth}`, "#ffb86b");
           }
         } else if (prev && g.growth > prev.growth) {
           this.spawnFx("pickup", c.px, c.py, 0xffb86b);
@@ -1213,11 +1341,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 飘字反馈：在指定世界坐标生成一条上浮淡出的文字（击退赏金 / 召唤 / 成长），纯视觉爽点 */
-  private spawnFloatText(px: number, py: number, text: string, color: string): void {
-    if (!this.fxLayer || this.floatTexts.length >= 16) return;
+  private spawnFloatText(px: number, py: number, text: string, color: string, size = 11): void {
+    if (!this.fxLayer || this.floatTexts.length >= 28) return;
     const obj = this.add
       .text(px, py, text, {
-        fontSize: "11px",
+        fontSize: `${size}px`,
         color,
         fontStyle: "bold",
         stroke: "#08111d",

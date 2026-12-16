@@ -4,7 +4,7 @@ import { GameScene } from "./game/GameScene";
 import { RoomClient, fetchRoomInfo, type ConnState } from "./game/client";
 import {
   BED_REACH,
-  DORM_LAYOUTS,
+  BUILDING_PERKS,
   DOOR_BUFF_LEVEL,
   DOOR_UPGRADE_HP,
   MAX_BUILDINGS,
@@ -16,16 +16,16 @@ import {
   bedUpgradeCost,
   boxInfo,
   buildingInfo,
+  buildingStatLines,
   buildingTechCost,
   buildingUpgradeCost,
   doorBuffText,
   doorDefenseMult,
   doorUpgradeCost,
-  dormAtCell,
-  dormLayout,
   dupeCoins,
   LOOT_POOL,
   lootQualityCss,
+  mapView,
   pathColor,
   pickupLimit,
   rarityColor,
@@ -82,6 +82,28 @@ function sellRefundText(kind: BuildingKind): string {
   return parts.join(" + ") || "0";
 }
 
+/** 建筑属性对比：当前等级 → 下一级（满级只显示当前） */
+function statCompare(kind: BuildingKind, level: number): { label: string; cur: string; next?: string }[] {
+  const cur = buildingStatLines(kind, level);
+  const next = level < MAX_BUILDING_LEVEL ? buildingStatLines(kind, level + 1) : [];
+  return cur.map((line) => ({
+    label: line.label,
+    cur: line.value,
+    next: next.find((n) => n.label === line.label && n.value !== line.value)?.value,
+  }));
+}
+
+/** 下一个尚未解锁的里程碑特效 */
+function nextPerk(kind: BuildingKind, level: number): { level: number; text: string } | null {
+  const perks = BUILDING_PERKS[kind];
+  if (!perks) return null;
+  const next = Object.keys(perks)
+    .map(Number)
+    .filter((lv) => lv > level)
+    .sort((a, b) => a - b)[0];
+  return next ? { level: next, text: perks[next] } : null;
+}
+
 function isNarrowViewport(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -127,6 +149,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** 建造按钮悬停时的射程预览（只影响地图上的射程圈） */
+  const [previewKind, setPreviewKind] = useState<BuildingKind | null>(null);
   const [spectateDormId, setSpectateDormId] = useState<string | null>(null);
   const [modal, setModal] = useState<null | "shop" | "bag" | "book">(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -208,6 +232,8 @@ export default function App() {
       })()
     : null;
   const humans = s ? s.players.filter((p) => !p.isAI) : [];
+  /** 本关地图：六间固定宿舍 + 本关随机生成的扩建房间 */
+  const view = mapView(s?.extraRooms);
   const me = humans.find((p) => p.token === myToken) ?? humans[0];
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
@@ -228,7 +254,7 @@ export default function App() {
       myDorm &&
       typeof me.x === "number" &&
       typeof me.y === "number" &&
-      dormLayout(myDorm.id).bed.some(
+      (view.find(myDorm.id)?.bed ?? []).some(
         (b) => Math.hypot((me.x as number) - (b.x + 0.5), (me.y as number) - (b.y + 0.5)) <= BED_REACH,
       ),
   );
@@ -252,7 +278,7 @@ export default function App() {
     const scene = sceneRef.current;
     if (scene) {
       scene.selfId = me?.id;
-      scene.setState(s, viewDormId, selection);
+      scene.setState(s, viewDormId, selection ? { ...selection, preview: previewKind } : null);
     }
     const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
     fresh.forEach((l) => seenLogs.current.add(l));
@@ -264,7 +290,12 @@ export default function App() {
       setTimeout(() => setDrop((cur) => (cur?.seq === seq ? null : cur)), 2600);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, viewDormId, selection, renderScale]);
+  }, [s, viewDormId, selection, previewKind, renderScale]);
+
+  // 选中目标变化时清空射程预览
+  useEffect(() => {
+    setPreviewKind(null);
+  }, [selection]);
 
   // 切换视角时清空选中目标
   useEffect(() => {
@@ -454,7 +485,7 @@ export default function App() {
   /* ---------------- 地图点击：上床前=点击移动/点击奖励拾取；上床后=选中房门·床·地板格 / 拆失守宿舍建筑 / 阵亡切换观战 ---------------- */
   function handleCellClick(x: number, y: number) {
     if (!s || s.status !== "playing") return;
-    const layout = dormAtCell(x, y);
+    const layout = view.dormAt(x, y);
     if (!alive) {
       // 阵亡后点击任意宿舍切换观战视角
       if (layout) switchSpectate(layout.id);
@@ -682,6 +713,8 @@ export default function App() {
               <li>开局瞬间走廊就会刷新本关奖励（金币 / 闪电 / 维修 / 科技 / 防御塔 / 道具），走到奖励旁点击奖励拾取并计入你所在宿舍（不会自动拾取）；每人每关有拾取额度，AI 伙伴也会竞争。</li>
               <li>经济循环：床每秒产出基础金币，升级床只提高每秒金币；用金币购买游戏机产出闪电，闪电满 20 可购买矿石机，矿石机产出金币并可升级；激光炮等高等级武器还需要科技点。</li>
               <li>房门升级增加耐久上限并回满，Lv{DOOR_BUFF_LEVEL} 解锁铁壁（减伤 15%）、Lv{DOOR_BUFF_LEVEL + 2} 强化为减伤 30%；床耐久低，主要靠房门与防御塔抵挡。猛鬼在门外走廊撞门，门破后闯入拆建筑；残血会撤回出生点回血（有冷却）。</li>
+              <li>每关还会随机开放 2~4 间扩建房间（房间形状、大小和房门位置每关都不一样）。有人走进房间才会铺床；准备结束还没人住的房间会收回床铺，猛鬼只会攻击有人的宿舍。</li>
+              <li>建筑升级按曲线成长：炮塔 Lv1→Lv5 每秒伤害 12→100、射程 3.5→5.5 格，Lv3 / Lv5 各解锁一个特效。上床后点击建筑可看到射程圈（虚线是升级后的范围）和「当前 → 下一级」的属性对比。</li>
               <li>上床后点击自己宿舍的房门、双人床或任意非床地板格可升级 / 建造 / 拆除；也可以点击已无人存活（失守）宿舍的建筑拆除，返还归自己宿舍。击退全部猛鬼后所有人回到大厅重生，双方再准备开始下一关。</li>
             </ol>
             <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色回到大厅重生，并发放击退奖励。</small>
@@ -710,11 +743,11 @@ export default function App() {
               <b>✦ {viewDorm?.tech ?? 0}</b>
             </div>
             <div>
-              <small>团队能量</small>
+              <small>团队能量（跨关累计）</small>
               <b>⚡ {viewDorm?.teamEnergy ?? 0}</b>
             </div>
             <div>
-              <small>深渊碎片</small>
+              <small>深渊碎片（跨关累计）</small>
               <b>☠ {viewDorm?.abyssShards ?? 0}</b>
             </div>
             <div>
@@ -966,7 +999,13 @@ export default function App() {
                               className={`secondary build-option build-option-${k}`}
                               key={k}
                               disabled={disabled}
-                              title={`${info.desc}（${buildCostText(k)}）`}
+                              title={`${info.desc}（${buildCostText(k)}）Lv1：${buildingStatLines(k, 1)
+                                .map((l) => `${l.label} ${l.value}`)
+                                .join(" · ")}`}
+                              onMouseEnter={() => setPreviewKind(k)}
+                              onMouseLeave={() => setPreviewKind(null)}
+                              onFocus={() => setPreviewKind(k)}
+                              onBlur={() => setPreviewKind(null)}
                               onClick={() => buildAt(k)}
                             >
                               {info.name} · {buildCostText(k)}
@@ -998,6 +1037,32 @@ export default function App() {
                         </button>
                       )}
                       {selectedBuilding && !selectingOtherDorm && (
+                        <div className="building-stats" aria-label="建筑属性">
+                          {statCompare(selectedBuilding.kind, selectedBuilding.level).map((line) => (
+                            <span key={line.label} className={line.next ? "stat up" : "stat"}>
+                              {line.label} <b>{line.cur}</b>
+                              {line.next && <em> → {line.next}</em>}
+                            </span>
+                          ))}
+                          {BUILDING_PERKS[selectedBuilding.kind] &&
+                            Object.entries(BUILDING_PERKS[selectedBuilding.kind]!).map(([lv, text]) => (
+                              <span
+                                key={lv}
+                                className={selectedBuilding.level >= Number(lv) ? "perk on" : "perk"}
+                                title={selectedBuilding.level >= Number(lv) ? "已解锁" : `升到 Lv${lv} 解锁`}
+                              >
+                                {selectedBuilding.level >= Number(lv) ? "✓" : `Lv${lv}`} {text}
+                              </span>
+                            ))}
+                          {(() => {
+                            const np = nextPerk(selectedBuilding.kind, selectedBuilding.level);
+                            return np && np.level === selectedBuilding.level + 1 ? (
+                              <span className="perk next">下一级解锁：{np.text}</span>
+                            ) : null;
+                          })()}
+                        </div>
+                      )}
+                      {selectedBuilding && !selectingOtherDorm && (
                         <>
                           <button
                             className="upgrade-building"
@@ -1009,7 +1074,10 @@ export default function App() {
                             title={
                               selectedBuilding.level >= MAX_BUILDING_LEVEL
                                 ? "该建筑已达到最高等级"
-                                : `升级后效果增强并恢复耐久，需要 ${upgradeCostText(selectedBuilding.kind, selectedBuilding.level)}`
+                                : `升级后：${statCompare(selectedBuilding.kind, selectedBuilding.level)
+                                    .filter((l) => l.next)
+                                    .map((l) => `${l.label} ${l.cur}→${l.next}`)
+                                    .join("，")}；需要 ${upgradeCostText(selectedBuilding.kind, selectedBuilding.level)}`
                             }
                             onClick={() => act({ type: "upgrade-building", x: selectedBuilding.x, y: selectedBuilding.y })}
                           >
@@ -1042,7 +1110,7 @@ export default function App() {
                 {summonCount > 0 ? ` · 召唤物 ${summonCount} 只` : ""}
                 {inPickPhase ? "（准备结束后来袭）" : ""}
               </span>
-              <span>击退全部猛鬼：所有人回到大厅重生，双方再准备开始下一关；每间宿舍团队能量 +1、深渊碎片 +1，并重置局内资源</span>
+              <span>击退全部猛鬼：所有人回到大厅重生，双方再准备开始下一关；团队能量 +1、深渊碎片 +1（跨关累计、全队共享），并重置局内资源；下一关扩建房间重新随机</span>
             </div>
             <p className="map-hint">
               {alive
@@ -1233,7 +1301,7 @@ export default function App() {
             onToggle={(e) => toggleFold("overview", (e.currentTarget as HTMLDetailsElement).open)}
           >
             <summary>
-              <span className="fold-title">六宿舍总览</span>
+              <span className="fold-title">宿舍总览</span>
               <span className="fold-sub">金色边框为当前视角</span>
             </summary>
             <div className="fold-body">
@@ -1479,7 +1547,7 @@ function Header({
         <h1>
           双人躺平 <span>· 猛鬼进化</span>
         </h1>
-        <p>同床共建，双人守夜；六间宿舍，各自为战。</p>
+        <p>同床共建，双人守夜；六间宿舍 + 每关随机扩建房间，各自为战。</p>
       </div>
       <div className="head-right">
         <div className={conn === "connected" ? "online" : "offline"}>
