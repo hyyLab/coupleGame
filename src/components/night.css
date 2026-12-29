@@ -94,3 +94,39 @@
   .floor-grid button small { display: none; }
   .duo-match .hall-item { flex-direction: row; gap: 1px; font-size: 11px; }
 }
+
+/* P7 视口由容器裁切，画布与命中区域等大。横屏过宽时只在两侧留边。 */
+.duo-match .walk-stage .canvas {
+  aspect-ratio: auto;
+  width: min(100cqw, 220cqh);
+  height: min(100cqh, 120cqw);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.walk-stage canvas:active { cursor: grabbing; }
+.duo-match .center-room {
+  flex: none;
+  min-height: 29px;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: var(--mint);
+  box-shadow: none;
+}
+.walk-stage .duo-message { min-width: 0; }
+.walk-stage .duo-crisis { min-width: 0; flex: 1; }
+.walk-stage .duo-message:has(.duo-crisis) .center-room { display: none; }
+.walk-stage .floor-picker { overflow: auto; }
+.walk-stage .floor-grid button { overflow-wrap: anywhere; }
+@media (max-width: 900px) and (orientation: portrait), (max-width: 680px) {
+  .walk-stage + .duo-dock.hall-rooms {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    grid-template-rows: clamp(136px, 20dvh, 174px);
+  }
+  .walk-stage + .hall-rooms .duo-line { font-size: 12px; gap: 2px; }
+  .walk-stage + .hall-rooms .room-plan { gap: 1px; }
+  .walk-stage + .hall-rooms .room-plan i { min-width: 0; }
+  .walk-stage + .hall-rooms .room-plan .pixel { flex: none; }
+  .walk-stage .duo-message { padding-block: 1px; gap: 4px; font-size: 11px; }
+  .duo-match .center-room { padding-inline: 6px; }
+}

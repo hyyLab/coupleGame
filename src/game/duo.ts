@@ -1,5 +1,5 @@
-import { buildRoomLayout, buildingInfo, buildingStats, MapView } from "./catalog";
-import type { DormState, DuoBoon, DuoSignal, DuoSkill, DuoState, GhostPath, NightRoom, Mod } from "./types";
+import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, MapView } from "./catalog";
+import type { DormState, DuoBoon, DuoSignal, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Mod } from "./types";
 
 export const DUO_DAWN = 420;
 export const DUO_WAVES = [8, 48, 90, 135, 180, 225, 270, 315] as const;
@@ -37,19 +37,39 @@ export const MODS: Record<Mod, string> = {
   power: "重弹 +25% 伤害", speed: "速射 每3秒多一轮", side: "副炮 追加40%单伤", chase: "追踪 全路锁敌",
 };
 
-// 两翼均是连续地板。保留门到床的中线和床两侧的床头柜，编号兼容原门前八格。
-function floor(room: NightRoom) {
+export const NEIGHBORS = [
+  { name: "栗子巷", pair: "豆豆和阿米", hp: 48, interval: 12 },
+  { name: "月牙湾", pair: "圆圆和小满", hp: 60, interval: 18 },
+];
+export const HALL_COINS = 160;
+export const HALL_ITEMS: Record<HallItem, string> = {
+  turret: "连发炮塔", console: "游戏机", mine: "矿石机", ice: "雪糕",
+};
+export const HALL_GATES = { nook: { x: 30, y: 8 }, loft: { x: 34, y: 8 } };
+export function hallCell(x: number, y: number) {
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 28 && x <= 36 && y >= 9 && y <= 14;
+}
+
+// 按宽度缓存。先保留 P5/P6 的编号，扩出的侧翼从外一列继续编号。
+function floor(width: number) {
   const cells = [];
   for (let y = 16; y <= 19; y++) {
-    for (let offset = y < 18 ? 1 : 2; offset <= ROOMS[room].width; offset++) {
+    for (let offset = y < 18 ? 1 : 2; offset <= width; offset++) {
       for (const x of [32 - offset, 32 + offset]) cells.push({ x, y });
     }
   }
-  return cells.sort((a, b) => Number(Math.abs(a.x - 32) === 3) - Number(Math.abs(b.x - 32) === 3));
+  const band = (x: number) => Math.max(2, Math.abs(x - 32));
+  return cells.sort((a, b) => band(a.x) - band(b.x));
 }
-export const floors = { nook: floor("nook"), loft: floor("loft") };
+const byWidth = [0, 1, 2, 3, 4, 5].map(floor);
+export const floors = { nook: byWidth[2], loft: byWidth[3] };
+export function roomPlan(n: DuoNight, key = n.room!) {
+  const base = ROOMS[key];
+  const width = n.widths?.[key] ?? base.width;
+  return { ...base, width, cells: byWidth[width], limit: width === 2 ? 9 : width * 4 };
+}
 export function duoFloor(duo?: DuoState) {
-  return duo?.night?.room ? floors[duo.night.room] : DUO_LAYOUT.slots;
+  return duo?.night?.room ? roomPlan(duo.night).cells : DUO_LAYOUT.slots;
 }
 export function boltRate(d: DormState, duo?: DuoState) {
   return d.buildings.reduce((n, b) => n + (b.kind === "console" ? buildingStats("console", b.level).lightning! : 0),
@@ -76,6 +96,16 @@ export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; bolt?:
   mine: { name: "矿石机", cost: 0, bolt: 20, desc: "消耗共享闪电，增加两人金币收入" },
   generator: { name: "梦境工厂", cost: buildingInfo.generator.cost, desc: "每秒为每位躺下的玩家增加金币" },
 };
+
+// 床的增长已是指数曲线。扩建后的高阶建筑和反复修满门额外耗金，旧局沿用旧表。
+export function duoUpgradeCost(kind: DuoKind, level: number, duo?: DuoState) {
+  const steps = [0, 1, 2, 4, 7];
+  return duo?.night?.widths && level < steps.length
+    ? buildingUpgradeCost(kind, 1) * steps[level] : buildingUpgradeCost(kind, level);
+}
+export function duoDoorCost(level: number, duo?: DuoState) {
+  return doorUpgradeCost(level) + (duo?.night?.widths ? 30 * Math.max(0, level - 3) ** 2 : 0);
+}
 
 export const SKILL_CD = 24;
 export const COMBO_CD = 40;

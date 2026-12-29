@@ -1,4 +1,4 @@
-import { BOXES, duoFloor, floors, DUO_BUILDINGS, boltRate, MIRRORS, MIRROR_DURATION, MODS, PICK_LIMIT, ROOMS, type DuoKind } from "../game/duo";
+import { BOXES, duoFloor, roomPlan, NEIGHBORS, DUO_BUILDINGS, boltRate, MIRRORS, MIRROR_DURATION, MODS, PICK_LIMIT, ROOMS, type DuoKind } from "../game/duo";
 import type { Building, ClientAction, NightRoom, PublicMatchState } from "../game/types";
 import { Pixel } from "./MoonRoom";
 import "./night.css";
@@ -41,19 +41,22 @@ export function Rooms({ state: s, selfId, connected, act }: Play) {
   const seat = seatOf(s, selfId);
   return <aside className="duo-dock hall-rooms">
     {(Object.keys(ROOMS) as NightRoom[]).map(key => {
-      const room = ROOMS[key];
+      const room = roomPlan(n, key);
       const closed = n.room && n.room !== key;
       return <section className={"duo-build suite " + key} key={key} data-closed={!!closed}>
         <div className="duo-line">
           <strong>{room.name}</strong>
-          <b>{room.shield ? "厚门 +250 耐久" : "宽敞 · 多建 3 座"}</b>
+          <b>{room.shield ? "厚门 +250" : "宽敞大房"}</b>
         </div>
         <div className="room-plan" aria-hidden="true">
           {Array.from({ length: room.width * 2 + 1 }, (_, i) =>
             i === room.width ? <Pixel key={i} name="bed" /> : <i key={i} />)}
         </div>
-        <small>{floors[key].length} 格空地 · 可建 {room.limit} 座 {closed ? " · 搭档已选另一个房间" : ""}</small>
-        <div className="duo-upgrades">
+        <small>{room.cells.length} 格空地 · 可建 {room.limit} 座 {closed && !n.widths ? " · 搭档已选另一个房间" : ""}</small>
+        {n.widths ? <button className={"check-in enter-" + key} disabled={!connected || !!n.room}
+          onClick={() => act({ type: "check-in", room: key })}>
+          {closed ? "已关闭" : n.room ? "一起进房中…" : "一起住" + room.name}
+        </button> : <div className="duo-upgrades">
           {([0, 1] as const).map(side => {
             const taken = !closed && n.seats.some(t => t.side === side);
             return <button key={side} className={"check-in " + key + "-" + side}
@@ -62,7 +65,7 @@ export function Rooms({ state: s, selfId, connected, act }: Play) {
               {side ? "右床" : "左床"} · {taken ? (seat.side === side ? "我" : "搭档") : closed ? "关闭" : "入住"}
             </button>;
           })}
-        </div>
+        </div>}
       </section>;
     })}
   </aside>;
@@ -93,7 +96,7 @@ export function NightActions({ state: s, selfId, connected, act, open }: Play & 
         : attack ? "每秒 −3% · " + MIRROR_DURATION[n.mirror] + "s" : "等鬼出现"}</small>
     </button>
     <button className="secondary night-layout" onClick={open}>
-      地板 · {d.buildings.length}/{ROOMS[n.room!].limit}
+      地板 · {d.buildings.length}/{roomPlan(n).limit}
       <small>{d.name} · 点格建造</small>
     </button>
     <button className="secondary night-evolve"
@@ -111,7 +114,7 @@ export function FloorGrid({ state: s, moving, close, choose }: {
   close: () => void;
   choose: (x: number, y: number) => void;
 }) {
-  const room = ROOMS[s.duo!.night!.room!];
+  const room = roomPlan(s.duo!.night!);
   const w = room.width;
   return <section className="floor-picker">
     <div className="duo-line"><b>{moving ? "搬到空格" : room.name + " · 上方是门"}</b>
@@ -134,6 +137,11 @@ export function NightRecord({ state: s, selfId }: Play) {
   return <div className="night-record">
     <b>室友小栗 · AI 补刀伤害 {n.helperDamage} · 修门 {n.helperRepair}</b>
     <p>每 6 秒，门低于 60% 时修 12，否则只打受伤的小鬼。补刀赏金照发。</p>
+    {n.neighbors?.map((room, i) => <div key={i}>
+      <b>{NEIGHBORS[i].name} · {NEIGHBORS[i].pair}（AI）</b>
+      <p>{!room.hp ? "失守" : s.wave > 3 ? "休息" : "同床守夜"} · 门 {room.hp}/{NEIGHBORS[i].hp} · 小炮 {room.towers}/2 · 分担 {room.blocked} · 伤害 {room.damage}</p>
+    </div>)}
+    {n.widths && <p>前三波邻居会建小炮，分担部分小鬼攻击。拖动画面可看两翼和邻居，点「看床」回到床边。</p>}
     <b>共享装备 · 无需放置</b>
     <p>游戏机 +{n.gear.console} 电/秒 · 矿石 +{n.gear.ore} 金/秒 · 雪糕减速 {n.gear.ice}%</p>
     <p>炮塔和激光改造 · {n.mods.map(m => MODS[m]).join(" / ") || "待开启"}</p>

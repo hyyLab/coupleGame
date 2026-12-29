@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { DuoCamera } from "../src/game/duoCamera";
+import { hallHit } from "../src/game/hallArt";
+import { padsFor } from "../src/game/sceneFeedback";
+import { createMatch, applyAction } from "../worker/game";
+import type { PublicMatchState } from "../src/game/types";
+
+const rect = { left: 0, top: 0, width: 390, height: 250, right: 390, bottom: 250 } as DOMRect;
+const touch = (x: number, y: number, primary = true) => ({
+  clientX: x, clientY: y, pointerId: primary ? 1 : 2, isPrimary: primary, button: 0,
+  currentTarget: { setPointerCapture() {} },
+}) as unknown as PointerEvent;
+
+describe("拖动画布", () => {
+  it("轻微抖动仍是点击，拖回原点、多指、取消和边界拖拽都不点击", () => {
+    const view = new DuoCamera();
+    view.resize(390, 250, false);
+    const start = touch(100, 100);
+    view.down(start);
+    expect(view.up(touch(106, 103), rect)).toBeDefined();
+    view.down(start);
+    view.drag(touch(108, 100), rect);
+    expect(view.up(start, rect)).toBeUndefined();
+    view.down(start);
+    view.down(touch(200, 100, false));
+    expect(view.up(start, rect)).toBeUndefined();
+    view.down(start);
+    view.cancel();
+    expect(view.up(start, rect)).toBeUndefined();
+    view.down(start);
+    expect(view.up(touch(100, 65), rect)).toBeUndefined();
+    expect(view.top + view.height).toBe(360);
+  });
+  it.each([[390, 250], [320, 140], [930, 580]])("%ix%i 从床边能拖到两翼，旋转后回中", (w,h) => {
+    const view = new DuoCamera();
+    view.resize(w,h,false);
+    expect(view.top + view.height).toBe(360);
+    expect(view.left + view.width / 2).toBe(320);
+    view.down(touch(100,100));
+    view.drag(touch(2000,2000), rect);
+    expect([view.left,view.top]).toEqual([0,0]);
+    view.drag(touch(-2000,-2000), rect);
+    expect([view.left + view.width,view.top + view.height]).toEqual([640,360]);
+    view.resize(h,w,false);
+    expect(view.up(touch(100,100),rect)).toBeUndefined();
+    expect(view.left + view.width / 2).toBe(320);
+  });
+  it("走廊投影命中装备和门，地板缓存随房间宽度切换", () => {
+    const s = createMatch("AB12","duo");
+    s.players = ["a","b"].map(id => ({ id, name:id, alive:true, ready:true, connected:true }));
+    applyAction(s,"a",{ type:"start", night:true });
+    const pub = { ...s, countdown:0, matched:false } as PublicMatchState;
+    expect(hallHit(pub,224,166)).toEqual({x:29,y:10});
+    expect(hallHit(pub,384,80)).toEqual({x:34,y:8});
+    const n = s.duo!.night!;
+    n.room = "loft";
+    for (const width of [4,5,4]) {
+      n.widths!.loft = width;
+      const pads = padsFor(s.duo);
+      expect(pads).toHaveLength(8*width-4);
+      expect(pads.at(-1)!.x).toBe(322 + width * 42);
+    }
+  });
+});

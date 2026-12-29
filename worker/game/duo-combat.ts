@@ -1,7 +1,7 @@
 import {
   buildingStats, doorDefenseMult, ghostKillBounty, GHOST_HEAL_RATE, GHOST_RETREAT_RATIO,
 } from "../../src/game/catalog";
-import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, hasBoon } from "../../src/game/duo";
+import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
 import { awardDuo } from "./duo-economy";
 import { nextRand, pushLog } from "./shared";
@@ -161,6 +161,33 @@ function assist(s: MatchState, d: DormState) {
   night.helper = { at: s.elapsed, amount, target: target.id };
 }
 
+// 邻居两人同床，共用一扇小门。固定时间建两座小炮，不升级、不维修、不占真人格。
+function buildNextDoor(s: MatchState) {
+  if (s.wave > 3) return;
+  s.duo!.night?.neighbors?.forEach((room, i) => {
+    const plan = NEIGHBORS[i];
+    if (!room.hp || room.towers >= 2 || s.elapsed < (room.towers + 1) * plan.interval) return;
+    room.towers++;
+    pushLog(s, plan.pair + "在" + plan.name + "建了第 " + room.towers + " 座小炮。");
+  });
+}
+
+// 仅前三波，偶数秒到门的小鬼会先攻击一间邻居房，每间每秒最多拦一次。
+// 支援伤害单列，击杀仍走 removeSlain 一次性发放赏金。
+function divertImp(s: MatchState, g: GhostState) {
+  if (g.summonKind !== "imp" || s.wave > 3 || s.elapsed % 2) return false;
+  const room = s.duo!.night?.neighbors?.find(r => r.hp > 0 && r.lastHit !== s.elapsed);
+  if (!room) return false;
+  const hit = Math.min(room.hp, g.attack);
+  room.hp -= hit;
+  room.blocked += hit;
+  room.lastHit = s.elapsed;
+  const damage = Math.min(g.hp, 3 * room.towers);
+  room.damage += damage;
+  g.hp -= damage;
+  return true;
+}
+
 function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   if (s.duo!.team.guardUntil > 0 && s.duo!.team.guardUntil >= s.elapsed) return;
   const amount = damage * doorDefenseMult(d.doorLevel);
@@ -268,6 +295,7 @@ export function comboStrike(s: MatchState) {
 /** 一秒的战斗。主猛鬼保留在列表中，外层根据它的模式和血量推进波次、结算胜负。 */
 export function fightDuo(s: MatchState): void {
   const d = s.dorms[0];
+  buildNextDoor(s);
   const chill = fire(s);
   assist(s, d);
   removeSlain(s);
@@ -299,6 +327,7 @@ export function fightDuo(s: MatchState): void {
     if (g.y < target) {
       g.y = Math.min(target, g.y + g.speed * (1 - (chill.get(g) ?? 0)));
     } else if (d.doorHp > 0) {
+      if (divertImp(s, g)) continue;
       hitDoor(s, d, g, g.attack * (wasCorroded ? 1.5 : 1));
     } else {
       if (team.bedShieldUntil > 0 && team.bedShieldUntil >= s.elapsed) continue;
@@ -319,6 +348,6 @@ export function fightDuo(s: MatchState): void {
       atBed = true;
     }
   }
-  if (hasBoon(s.duo, "thorns")) removeSlain(s);
+  if (hasBoon(s.duo, "thorns") || s.duo!.night?.neighbors && s.wave <= 3) removeSlain(s);
   if (wasCorroded && d.corrosion) d.corrosion--;
 }

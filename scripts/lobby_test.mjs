@@ -103,16 +103,60 @@ async function tab(context) {
   return c;
 }
 
-async function verifyGame(a, b, matched) {
-  await Promise.all([a.canvas.waitFor(), b.canvas.waitFor()]);
+async function hallClick(c, x, y) {
+  const position = await c.canvas.evaluate((canvas, [dx, dy]) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: r.width * (.5 + dx / canvas.width), y: r.height * (.5 + dy / canvas.height) };
+  }, [x - 320, y - 180]);
+  await c.canvas.click({ position });
+}
+
+async function verifyGame(a, b, matched, restart = false) {
+  const both = [a, b];
+  const previous = step;
+  step = "双端看到同一走廊，两套实物和保底大房";
+  await Promise.all(both.map(c => c.canvas.waitFor()));
+  await until(() => both.every(c => c.snapshot.duo?.night?.widths && c.snapshot.pickLeft));
+  await sleep(500);
+  const n = a.snapshot.duo.night;
+  check(n.widths.loft >= 4 && n.widths.loft === b.snapshot.duo.night.widths.loft);
+  check(a.snapshot.groundLoot.length === 8 && a.snapshot.groundLoot.every(l => l.equipment));
   await capture(b.page, "hall");
-  for (const [i, c] of [a, b].entries()) {
-    for (const amount of [70, 50]) await c.page.locator('.hall-item[data-amount="' + amount + '"]:enabled').first().click();
-    await c.page.locator(".check-in.loft-" + (1 - i)).click();
-    await until(() => c.snapshot.duo.night?.seats[c.seat].side === 1 - i);
+  const kinds = restart ? [] : checkNight ? [null, "turret"] : checkLoot ? ["mine", "ice"] : ["ice", "turret"];
+  step = "窄屏拖动不拾取，回中后轻点走向物品，到达才领取";
+  const r = await b.canvas.boundingBox();
+  await b.page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+  await b.page.mouse.down();
+  await b.page.mouse.move(r.x + r.width * .78, r.y + r.height * .6, { steps: 8 });
+  await b.page.mouse.up();
+  await b.page.locator(".center-room").click();
+  check(b.humans.every(p => !p.moveTarget && !p.inBed));
+  for (const [i, kind] of kinds.entries()) {
+    if (!kind) continue;
+    const c = both[i];
+    const item = c.snapshot.groundLoot.find(l => l.equipment === kind);
+    await hallClick(c, 320 + (item.x - 32) * 32, 96 + (item.y - 8) * 35);
+    const player = () => c.humans.find(p => p.id === c.selfId);
+    await until(() => player().moveTarget && player().y < 14.5 && !c.snapshot.duo.night.seats[c.seat].pickups, 3500);
   }
-  await until(() => [a,b].every(c => c.inDorm && c.snapshot.pickLeft === 0));
-  check([a,b].every(c => c.snapshot.duo.night.room === "loft" && c.snapshot.duo.night.seats.every(t => t.pickups === 2)));
+  await until(() => both.every(c => kinds.every((kind, i) =>
+    !kind || c.snapshot.duo.night.seats[both[i].seat].carrying === kind)), 4500);
+  check(both.every(c => c.humans.every(p => p.coins === 160 && !p.inBed)));
+  await sleep(220);
+  await capture(b.page, "carrying");
+  step = "一人选房，两人过门同住，装备自动放置";
+  if (matched) await hallClick(b, 384, 74);
+  else await a.page.locator(".enter-loft").click();
+  await until(() => both.every(c => c.snapshot.duo.night.room === "loft" && c.humans.some(p => !!p.moveTarget)));
+  await until(() => both.every(c => c.inDorm && c.snapshot.pickLeft === 0));
+  check(both.every(c => c.snapshot.duo.night.seats.every((t,i) => t.side === i && !t.carrying) &&
+    c.snapshot.duo.night.neighbors.length === 2 && c.snapshot.dorms[0].buildings.length === (restart ? 0 : 1)));
+  if (!restart) {
+    const tower = a.snapshot.dorms[0].buildings[0];
+    check(tower.kind === (checkLoot ? "mine" : "turret") && tower.builtBy === (checkLoot ? a.seat : b.seat));
+    check(a.snapshot.duo.night.gear.ice === (checkNight ? 0 : 10));
+  }
+  step = previous;
   check(a.room && a.room === b.room && a.selfId && b.selfId && a.selfId !== b.selfId);
   for (const c of [a, b]) {
     check(c.status === "playing" && c.inDorm && c.matched === matched && c.humans.length === 2);
@@ -197,12 +241,12 @@ async function lootGame(host, guest) {
   step = "窄屏地板新格建游戏机，双端同步共享闪电";
   await tile(guest.page, 20);
   await capture(guest.page, "shop");
-  await guest.page.locator(".build-option-console").click();
+  await guest.page.locator(".build-option-console:enabled").click();
   await until(() => both.every(c => buildings(c).some(b => b.kind === "console" && b.x === 35 && b.y === 19)));
   await tile(guest.page, 20);
   await guest.page.locator(".relocate").click();
   await guest.page.locator('[data-cell="19"]').click();
-  await until(() => both.every(c => buildings(c)[0].x === 29 && c.snapshot.dorms[0].lightning > 0));
+  await until(() => both.every(c => buildings(c).some(t => t.kind === "console" && t.x === 29) && c.snapshot.dorms[0].lightning > 0));
   pass();
 
   step = "房主按序开前三盒，双方看到同一奖励和照妖镜";
@@ -228,11 +272,11 @@ async function lootGame(host, guest) {
   step = "另建炮台、搬到门前，第四盒改造共享火力";
   await tile(guest.page, 12);
   await guest.page.locator(".build-option-turret:enabled").click();
-  await until(() => both.every(c => buildings(c).length === 2));
+  await until(() => both.every(c => buildings(c).length === 3));
   await tile(guest.page, 12);
   await guest.page.locator(".relocate").click();
   await guest.page.locator('[data-cell="1"]').click();
-  await until(() => both.every(c => buildings(c)[1].x === 31 && buildings(c)[1].y === 16));
+  await until(() => both.every(c => buildings(c).some(t => t.kind === "turret" && t.x === 31 && t.y === 16)));
   await open(4);
   check(night(host).mods.length === 1 && night(host).mods[0] === night(guest).mods[0]);
   await capture(guest.page, "mod");
@@ -247,7 +291,7 @@ async function lootGame(host, guest) {
   await guest.canvas.waitFor();
   await until(() => guest.welcomes > welcome && guest.inDorm);
   check(night(guest).mirror === night(host).mirror && night(guest).seats[host.seat].boxes === 4 &&
-    night(guest).helperDamage > 0 && buildings(guest).length === 2 && both.every(c => !c.errors));
+    night(guest).helperDamage > 0 && buildings(guest).length === 3 && both.every(c => !c.errors));
   await guest.page.locator(".journal-toggle").click();
   await guest.page.locator(".night-record").waitFor();
   await capture(guest.page, "equipment");
@@ -303,7 +347,7 @@ async function rescueAndFinish(host, guest) {
   await guest.button("再来一局").click();
   await until(() => both.every(c => c.status === "lobby"));
   await host.button("一起守夜").click();
-  await verifyGame(host, guest, false);
+  await verifyGame(host, guest, false, true);
   check(both.every(c => c.bedLevel === 1 && c.team.revives === 2 && !c.team.picks.length &&
     !c.snapshot.dorms[0].buildings.length && c.snapshot.wave === 1));
   await capture(guest.page, "restart");
@@ -359,13 +403,22 @@ async function classic(host, guest) {
 // advances the same clocks as a regular pair of browsers.
 async function defend(host, guest) {
   const both = [host, guest];
-  const tower = (slot, kind, price) => [1, 1, 2, 3, 4].map((n, i) => ({
+  step = "将带入的炮塔搬到门左侧";
+  const carried = host.snapshot.dorms[0].buildings[0];
+  if (carried.x !== 31) {
+    await guest.page.locator(".night-layout").click();
+    await guest.page.locator('[data-cell="2"]').click();
+    await guest.page.locator(".relocate").click();
+    await guest.page.locator('[data-cell="1"]').click();
+    await until(() => both.every(c => c.snapshot.dorms[0].buildings[0].x === 31));
+  }
+  const tower = (slot, kind, price) => [1, 1, 2, 4, 7].map((n, i) => ({
     slot, kind, cost: price * n, level: i + 1,
   }));
   const turret = tower(1, "turret", 80);
   const queues = [
     [...[80,180,400,900].map(cost => ({cost})), ...tower(2,"frost",110), ...tower(3,"repair",100)],
-    [turret[0], tower(8,"generator",120)[0], ...turret.slice(1), ...tower(6,"repair",100)],
+    [tower(8,"generator",120)[0], ...turret.slice(1), ...tower(6,"repair",100)],
   ];
   const dorm = c => c.snapshot.dorms[0];
   let wave = 0;
@@ -432,7 +485,7 @@ async function defend(host, guest) {
       const d = dorm(c);
       const coins = c.humans.find(p => p.id === c.selfId).coins;
       const order = queues[i][0];
-      if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6 && coins >= d.doorLevel * 150) {
+      if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6 && coins >= d.doorLevel * 150 + 30 * Math.max(0, d.doorLevel - 3) ** 2) {
         step = "升级门，第 " + wave + " 波";
         await c.page.locator(".upgrade-door").click();
         await until(() => both.every(p => dorm(p).doorLevel === d.doorLevel + 1));
@@ -516,11 +569,12 @@ async function run(browser, origin) {
 
   if (checkNight) return defend(host, guest);
 
-  step = "双人拾取选床，房主升级后窄屏搭档看到秒收入从 2 跳至 4";
+  step = "走路拾取、一人选房自动同住，窄屏同步床铺升级收入";
   await host.page.locator(".upgrade-bed").click();
   await until(() => host.bedLevel === 2 && guest.bedLevel === 2);
-  await guest.page.locator(".duo-bed-up").filter({ hasText: /2.*4/ }).waitFor();
-  check(guest.team.bedUp?.seat === host.seat && guest.team.bedUp.from === 2 && guest.team.bedUp.to === 4);
+  const from = checkLoot ? 6 : 2;
+  await guest.page.locator(".duo-bed-up").filter({ hasText: checkLoot ? /6.*8/ : /2.*4/ }).waitFor();
+  check(guest.team.bedUp?.seat === host.seat && guest.team.bedUp.from === from && guest.team.bedUp.to === from + 2);
   pass();
 
   if (checkLoot) return lootGame(host, guest);

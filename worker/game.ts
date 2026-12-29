@@ -82,7 +82,7 @@ import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/
 import { DUO_LAYOUT, DUO_MAP, DUO_WAVES } from "../src/game/duo";
 import { newTeam } from "./game/duo-team";
 import { actDuo, continueEndless, tickDuo, vacateDuo } from "./game/duo";
-import { beginNight } from "./game/duo-night";
+import { advanceHall, beginNight } from "./game/duo-night";
 import { seatDuo } from "./game/duo-economy";
 import { MAX_LOG, nextRand, pushLog } from "./game/shared";
 export { nextRand, pushLog };
@@ -714,6 +714,10 @@ function advanceAiPrep(s: MatchState, ai: PlayerState, dt: number): void {
  */
 export function syncMovement(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
+  if (s.duo) {
+    if (s.duo.night?.widths && s.pickLeft) advanceHall(s, now);
+    return;
+  }
   for (const p of s.players) {
     if (!p.alive || p.inBed) continue;
     if (p.dormId) {
@@ -2118,7 +2122,7 @@ function aiAct(s: MatchState, dorm: DormState): void {
 export function tick(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
   if (!(s.duo?.night && s.pickLeft > 0)) s.elapsed++;
-  if (s.duo) return tickDuo(s);
+  if (s.duo) return tickDuo(s, now);
 
   // 0) 玩家移动积分：按真实经过时间推进（上床/阵亡/失守/无方向不移动）
   syncMovement(s, now);

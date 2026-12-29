@@ -246,12 +246,25 @@ describe("Durable Object 房间生命周期", () => {
     for (const packet of modern.sent) expect(packet).not.toMatch(/rngState|lastSeen|token/);
   });
 
+  it("仅一端支持行走时不向旧版发送实物，回到 P5", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    for (const walk of ["", "&walk=1"]) await room.fetch(new Request("https://room.internal/ws?night=1" + walk, {
+      headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+    }));
+    await start(room);
+    const s = lastState(state.sockets[0]);
+    expect(s.duo?.night).toBeUndefined();
+    expect(s.players.every(p => p.inBed && p.coins === 80)).toBe(true);
+  });
+
   it("新版全量与增量端协商选房，休眠后拾取和床位保持一致", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
     await init(room);
     for (const delta of [0, 1]) {
-      await room.fetch(new Request("https://room.internal/ws?night=1&delta=" + delta, {
+      await room.fetch(new Request("https://room.internal/ws?night=1&walk=1&delta=" + delta, {
         headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
       }));
     }
@@ -265,14 +278,20 @@ describe("Durable Object 房间生命周期", () => {
     const [one, two] = lastState(a).groundLoot;
     await send(room, a, { type: "pickup-loot", lootId: one.id });
     sync();
-    await send(room, a, { type: "check-in", room: "nook", side: 1 });
-    sync();
+    expect(state.storage.alarm).toBe(Date.now() + MOVE_SYNC_MS);
+    expect(lastState(a).groundLoot[0].claimedBy).toBeFalsy();
     const restored = new GameRoom(state as unknown as DurableObjectState);
     await send(restored, b, { type: "pickup-loot", lootId: two.id });
     sync();
     await send(restored, b, { type: "check-in", room: "nook", side: 0 });
     sync();
-    expect(lastState(a).players.map(p => p.x)).toEqual([33.5, 32.5]);
+    for (let i = 0; i < 24 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(MOVE_SYNC_MS);
+      await restored.alarm();
+      sync();
+    }
+    expect(lastState(a).players.map(p => p.x)).toEqual([32.5, 33.5]);
+    expect(state.storage.alarm).toBe(Date.now() + LOGIC_TICK_MS);
     expect(lastState(a).duo!.night!.seats.map(p => p.pickups)).toEqual([1, 1]);
     await send(restored, b, { type: "night-box", expected: 0 });
     sync();

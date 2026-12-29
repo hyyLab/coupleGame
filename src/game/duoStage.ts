@@ -1,9 +1,11 @@
 import Phaser from "phaser";
 import { buildingStats } from "./catalog";
-import { DUO_LAYOUT, DUO_ROUTES } from "./duo";
+import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS } from "./duo";
 import type { SceneSelection } from "./GameScene";
 import type { Building, GhostState, PublicMatchState } from "./types";
 import { paintHelper, paintPlum } from "./nightArt";
+import { DuoCamera } from "./duoCamera";
+import { HallActors, hallHit, paintHall } from "./hallArt";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
 import { paintGhost } from "./ghostArt";
@@ -71,7 +73,11 @@ export class DuoStage {
   private halfWidth = 320;
   private needsResize = true;
 
-  constructor(private scene: Phaser.Scene) {
+  private view = new DuoCamera();
+  private hall?: HallActors;
+  private gestures = new AbortController();
+
+  constructor(private scene: Phaser.Scene, click: (x: number, y: number) => void) {
     this.sound = new SceneSound(scene.sound);
     this.feedback = new Feedback(this.sound);
     this.mount = scene.game.canvas.closest<HTMLElement>(".canvas") ?? scene.game.canvas.parentElement!;
@@ -87,7 +93,25 @@ export class DuoStage {
     this.image = scene.add.image(320, 180, overlay);
     scene.game.canvas.style.imageRendering = "pixelated";
     this.resize();
+    const canvas = scene.game.canvas;
+    const options = { signal: this.gestures.signal };
+    canvas.addEventListener("pointerdown", e => {
+      if (this.state?.duo?.night?.widths) this.view.down(e);
+    }, options);
+    canvas.addEventListener("pointermove", e => {
+      if (e.buttons) this.view.drag(e, canvas.getBoundingClientRect());
+    }, options);
+    canvas.addEventListener("pointerup", e => {
+      const at = this.view.up(e, canvas.getBoundingClientRect());
+      const cell = at && this.pointer(at.x, at.y);
+      if (cell) click(cell.x, cell.y);
+    }, options);
+    for (const event of ["pointercancel", "lostpointercapture"]) {
+      canvas.addEventListener(event, () => this.view.cancel(), options);
+    }
   }
+
+  home(gate: boolean) { this.view.home(!!this.hall, gate); }
 
   private resize() {
     this.needsResize = false;
@@ -97,24 +121,32 @@ export class DuoStage {
     if (this.legacyAspect) this.mount.style.aspectRatio = w < 560 ? "8 / 9" : this.aspect;
     const h = this.mount.clientHeight || w * 9 / 16;
     const scale = Math.min(w / 320, h / 360);
-    const width = 2 * Math.round(w / scale / 2);
-    const height = 2 * Math.round(h / scale / 2);
+    const pan = !!this.state?.duo?.night?.widths;
+    if (pan) this.view.resize(w, h, !!this.hall);
+    const width = pan ? this.view.width : 2 * Math.round(w / scale / 2);
+    const height = pan ? this.view.height : 2 * Math.round(h / scale / 2);
     const { scene } = this;
     // FIT 会缓存宿主尺寸；横竖屏切换时先刷新，防止首帧继续沿用旧尺寸。
     scene.scale.getParentBounds();
     scene.scale.setGameSize(width, height);
     scene.cameras.main.removeBounds().setZoom(1).setBackgroundColor("#151025").centerOn(320, 180);
     this.halfWidth = Math.min(320, width / 2);
+    if (!pan) {
+      this.view.width = this.halfWidth * 2;
+      this.view.height = 360;
+      this.view.home(false);
+    }
     this.feedback.mobile = w < 620 || matchMedia("(pointer: coarse)").matches;
     this.feedback.low = this.feedback.mobile && (this.constrained || (navigator.hardwareConcurrency || 8) <= 4);
     this.resolution = this.feedback.low ? 0.75 : 1;
-    this.canvas.setSize(Math.round(this.halfWidth * 2 * this.resolution), 360 * this.resolution);
+    this.canvas.setSize(Math.round(this.halfWidth * 2 * this.resolution), Math.round(this.view.height * this.resolution));
     // Phaser 只更新尺寸，不会替缩窄后的帧重算 displayOrigin。
-    this.image.setSizeToFrame().setOrigin(0.5).setDisplaySize(this.halfWidth * 2, 360);
+    this.image.setSizeToFrame().setOrigin(0.5).setDisplaySize(this.halfWidth * 2, this.view.height);
     this.lastTime = -Infinity;
   }
 
   destroy() {
+    this.gestures.abort();
     this.observer.disconnect();
     this.sound.destroy();
     if (this.legacyAspect) this.mount.style.aspectRatio = this.aspect;
@@ -141,14 +173,21 @@ export class DuoStage {
 
   setState(s: PublicMatchState, selection?: SceneSelection | null, selfId?: string) {
     if (s !== this.state) {
-      const room = s.duo?.night?.room;
-      if (room && room !== this.state?.duo?.night?.room) {
+      const n = s.duo?.night;
+      const inHall = !!n?.widths && s.pickLeft > 0;
+      const switched = inHall !== !!this.hall;
+      if (switched || (!inHall && n?.room && n.room !== this.state?.duo?.night?.room)) {
         const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
-        paintRoom(bg.context, room);
+        if (inHall) paintHall(bg.context);
+        else paintRoom(bg.context, n?.room, n?.room && n.widths?.[n.room]);
         bg.refresh();
+        this.hall = inHall ? new HallActors() : undefined;
+        this.view.cancel();
+        this.needsResize = true;
       }
+      this.hall?.sync(s, this.scene.time.now);
       this.feedback.sync(this.state, s, this.scene.time.now);
-      if (s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
+      if (switched || s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
         this.buildings = padsFor(s.duo).map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
       }
       for (const id of this.occupants.keys()) if (!s.players.some(p => p.id === id)) this.occupants.delete(id);
@@ -166,12 +205,15 @@ export class DuoStage {
 
   /** 与相机共用同一投影。触控热区铺满相邻格的中点，靠走道一侧扩展到过道边缘。 */
   pointer(fx: number, fy: number) {
-    const x = 320 + (fx - 0.5) * this.scene.scale.width;
-    const y = 180 + (fy - 0.5) * this.scene.scale.height;
-    if (y >= 0 && y <= 46) {
-      const key = x < 320 - this.halfWidth + 46 ? "sound"
-        : x > 320 + this.halfWidth - 46 ? "motion"
-        : typeof navigator.vibrate === "function" && x > 320 + this.halfWidth - 92 ? "vibration" : null;
+    const vx = 320 + (fx - 0.5) * this.scene.scale.width;
+    const vy = this.view.height / 2 + (fy - 0.5) * this.scene.scale.height;
+    const x = vx - 320 + this.view.left + this.halfWidth;
+    const y = vy + this.view.top;
+    if (this.hall) return hallHit(this.state!, x, y);
+    if (vy >= 0 && vy <= 46) {
+      const key = vx < 320 - this.halfWidth + 46 ? "sound"
+        : vx > 320 + this.halfWidth - 46 ? "motion"
+        : typeof navigator.vibrate === "function" && vx > 320 + this.halfWidth - 92 ? "vibration" : null;
       if (key) {
         if (key !== "sound" && this.sound.reducedBySystem) {
           this.notice = "系统已减少动态效果";
@@ -211,15 +253,25 @@ export class DuoStage {
     this.lastFrame = now;
     if (this.needsResize) this.resize();
     const reduced = this.sound.reduced;
-    const fps = reduced ? 12 : this.feedback.low || !s.ghosts.length ? 30 : 60;
+    const fps = reduced ? 12 : this.feedback.low || (!s.ghosts.length && !this.hall) ? 30 : 60;
     if (now - this.lastTime < 1000 / fps - 1) return;
     this.lastTime = now;
+    const { left, top, width, height } = this.view;
+    const centerX = left + this.halfWidth;
+    this.scene.cameras.main.centerOn(centerX, top + height / 2);
+    this.image.setPosition(centerX, top + height / 2);
     const c = this.canvas.context;
     c.save();
-    c.clearRect(0, 0, this.canvas.width, 360);
+    c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     c.imageSmoothingEnabled = false;
-    c.scale(this.canvas.width / (2 * this.halfWidth), this.resolution);
-    c.translate(this.halfWidth - 320, 0);
+    c.scale(this.canvas.width / width, this.canvas.height / height);
+    c.translate(-left, -top);
+    if (this.hall) {
+      this.hall.draw(c, s, now, reduced, this.selfId, this.frame.bind(this));
+      c.restore();
+      this.canvas.refresh();
+      return;
+    }
     const time = reduced ? 0 : now;
     if (!reduced) {
       // 仅局部灯管偶尔变暗，不改变全屏亮度。
@@ -234,6 +286,26 @@ export class DuoStage {
     }
     const n = s.duo?.night;
     if (n && !s.pickLeft) {
+      n.neighbors?.forEach((room, i) => {
+        const x = i ? 513 : 127;
+        if (Math.abs(x - centerX) > this.halfWidth + 48 || top > 115) return;
+        const defending = room.hp > 0 && s.wave <= 3;
+        panel(c, x - 46, 46, 92, 69, ink, 4);
+        panel(c, x - 44, 48, 88, 65, defending ? "#654473" : "#413657", 3);
+        label(c, x, 56, NEIGHBORS[i].name + " · AI", cream, 10);
+        const pose = room.hp ? "rest" : "down";
+        const bed = this.frame("guest" + pose, 112, 76, pen => paintBed(pen, 1, pose, pose));
+        c.drawImage(bed, x - 26, 62, 52, 35);
+        for (let j = 0; j < room.towers; j++) {
+          c.drawImage(this.frame("mini", 44, 44, pen => {
+            paintTower(pen, "turret", 1);
+            paintBarrel(pen, false, 1);
+          }), x + (j ? 21 : -44), 71, 23, 23);
+        }
+        if (defending) bar(c, x, 101, 70, room.hp / NEIGHBORS[i].hp);
+        else label(c, x, 104, room.hp ? "休息" : "失守", cream, 10);
+        if (room.lastHit === s.elapsed) focus(c, x, 80, 44, 32, red);
+      });
       const help = n.helper?.at === s.elapsed ? n.helper : undefined;
       const pose = !help ? "rest" : help.target ? "shot" : "patch";
       const y = 90 + Math.round(Math.sin(time / 340) * 2);
@@ -257,7 +329,8 @@ export class DuoStage {
     this.drawPads(c, s, time);
     this.drawBed(c, s, time);
     for (const ghost of s.ghosts) if (ghost.hp > 0) this.drawEnemy(c, ghost, time, reduced);
-    this.feedback.draw(c, now, this.halfWidth);
+    this.feedback.draw(c, now, this.halfWidth, centerX);
+    c.translate(centerX - 320, top);
     this.drawControls(c, now);
     c.restore();
     this.canvas.refresh();
@@ -408,7 +481,7 @@ export class DuoStage {
       : g.chargeLeft ? -4 * (4 - g.chargeLeft) : 2 * Math.sin(time / 260 + x);
     // 主鬼顶部保留血条和预警，尤其是诡影在走廊远端提前蓄力时。
     const y = Math.max(kind ? 24 : 51, Math.round(a.y + (reduced ? 0 : lift)));
-    if (Math.abs(x - 320) > this.halfWidth + 40 || y > 405) return;
+    if (Math.abs(x - this.view.left - this.halfWidth) > this.halfWidth + 40 || y > 405) return;
     const rank = Math.min(7, g.evolution);
     const art = this.frame(g.path + kind + rank + pose, 48, 48, p => paintGhost(p, g.path, rank, kind, pose));
     panel(c, x - size / 2, y + size / 2 - 5, size, 7, "#1d102c85", 3);

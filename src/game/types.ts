@@ -121,6 +121,7 @@ export interface GhostState {
 }
 
 export interface GroundLoot {
+  equipment?: HallItem;
   id: string;
   kind: GroundLootKind;
   quality: LootQuality;
@@ -258,14 +259,26 @@ export type PublicMatchState = Omit<MatchState, "rngState" | "players"> & {
 
 export type NightRoom = "nook" | "loft";
 export type Mod = "power" | "speed" | "side" | "chase";
+export type HallItem = "turret" | "console" | "mine" | "ice";
 export interface NightSeat {
+  carrying?: HallItem;
   side?: DuoSeat;
   pickups: number;
   boxes: number;
   nextBoxAt?: number;
   prize?: string;
 }
+export interface NeighborRoom {
+  hp: number;
+  towers: number;
+  blocked: number;
+  damage: number;
+  lastHit?: number;
+}
 export interface DuoNight {
+  neighbors?: NeighborRoom[];
+  /** 仅 P7 新局有此字段。旧存档保留 P6 地板、拾取和结算规则。 */
+  widths?: Record<NightRoom, number>;
   room?: NightRoom;
   seats: [NightSeat, NightSeat];
   gear: { console: number; ice: number; ore: number };
@@ -280,7 +293,7 @@ export interface DuoNight {
 }
 
 export type ClientAction =
-  | { type: "check-in"; room: NightRoom; side: DuoSeat }
+  | { type: "check-in"; room: NightRoom; side?: DuoSeat }
   | { type: "night-box"; expected: number }
   | { type: "mirror" | "evolve-mirror" }
   | { type: "relocate"; id: string; x: number; y: number; fromX: number; fromY: number }

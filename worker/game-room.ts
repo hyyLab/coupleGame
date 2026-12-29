@@ -155,13 +155,17 @@ export class GameRoom {
     }
     if (this.meta.emptySince !== null && this.game.status === "playing" && this.game.duo) {
       this.lastLogicAt = now;
+      if (this.game.duo.night?.widths) for (const p of this.game.players) if (p.moveTarget) p.moveAt = now;
     }
     player.connected = true;
     player.lastSeen = now;
     this.meta.emptySince = null;
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
-    server.serializeAttachment({ id: player.id, night: url.searchParams.get("night") === "1", delta: url.searchParams.get("delta") === "1" });
+    server.serializeAttachment({
+      id: player.id, night: url.searchParams.get("night") === "1",
+      walk: url.searchParams.get("walk") === "1", delta: url.searchParams.get("delta") === "1",
+    });
     server.send(JSON.stringify({ type: "welcome", selfId: player.id }));
     if (!this.meta.waitForContinue) this.beginCountdown(now);
     await this.persist();
@@ -247,7 +251,7 @@ export class GameRoom {
     if (this.game.status === "lobby") player.ready = false;
     player.moveDx = 0;
     player.moveDy = 0;
-    player.moveTarget = null;
+    if (!this.game.duo?.night?.widths) player.moveTarget = null;
     this.meta.startAt = 0;
     if (!this.humans().some(p => p.connected)) this.meta.emptySince = now;
     pushLog(this.game, `${player.name} 掉线了（${GRACE_MS / 1000} 秒内可重连）`);
@@ -307,8 +311,11 @@ export class GameRoom {
         if (humans.length === 2 && humans.every(p => p.connected)) {
           for (const p of humans) p.ready = true;
           const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
-          const night = humans.every(p => sockets.some(ws => socketId(ws) === p.id &&
-            (ws.deserializeAttachment() as { night?: boolean }).night));
+          // 已休眠的 P6 连接可能带 night 却没有 walk，新局需两端都声明行走能力。
+          const night = humans.every(p => sockets.some(ws => {
+            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean } | null;
+            return socketId(ws) === p.id && cap?.night && cap.walk;
+          }));
           applyAction(this.game, humans[0].id, { type: "start", night });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
@@ -323,10 +330,11 @@ export class GameRoom {
         if (this.game.status !== "playing") this.meta.waitForContinue = true;
       } else if (this.moving()) {
         syncMovement(this.game, now);
+        if (this.game.duo && !this.game.pickLeft) this.lastLogicAt = now;
       } else if (!changed) {
         return this.schedule(true);
       }
-      if (shouldTick || changed || now - this.lastMovePersist >= LOGIC_TICK_MS) {
+      if (shouldTick || changed || (this.game.duo && !this.moving()) || now - this.lastMovePersist >= LOGIC_TICK_MS) {
         await this.persist();
         this.lastMovePersist = now;
       }
@@ -339,7 +347,9 @@ export class GameRoom {
   }
 
   private moving() {
-    return !this.game.duo && this.game.players.some(p => p.alive && !p.inBed &&
+    if (this.game.duo) return !!this.game.duo.night?.widths && this.game.pickLeft > 0 &&
+      this.game.players.some(p => p.moveTarget);
+    return this.game.players.some(p => p.alive && !p.inBed &&
       (p.isAI || p.moveDx || p.moveDy || p.moveTarget));
   }
 

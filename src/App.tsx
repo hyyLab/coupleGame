@@ -3,7 +3,7 @@ import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameScene } from "./game/GameScene";
-import { DUO_MAP, duoFloor } from "./game/duo";
+import { DUO_MAP, duoFloor, DUO_LAYOUT, HALL_GATES } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
 import { checkRoom, createRoom, newSeat, restoredSession, type Session } from "./game/session";
@@ -508,7 +508,19 @@ export default function App() {
   /* ---------------- 地图点击：上床前=点击移动/点击奖励拾取；上床后=选中房门·床·地板格 / 拆失守宿舍建筑 / 阵亡切换观战 ---------------- */
   function handleCellClick(x: number, y: number) {
     if (!s || s.status !== "playing") return;
-    const layout = view.dormAt(x, y);
+    const n = s.duo?.night;
+    if (n?.widths && inPickPhase && me && alive) {
+      if (n.room) return;
+      for (const room of ["nook", "loft"] as const) {
+        const gate = HALL_GATES[room];
+        if (x === gate.x && y === gate.y) return act({ type: "check-in", room });
+      }
+      const loot = s.groundLoot.find(l => !l.claimedBy && l.x === x && l.y === y);
+      if (loot && !n.seats[me.duoSeat!].carrying) return act({ type: "pickup-loot", lootId: loot.id });
+      return act({ type: "move-to", x, y });
+    }
+    // 随机大房的最外列可以超出原固定宿舍的包围盒。
+    const layout = n?.widths ? DUO_LAYOUT : view.dormAt(x, y);
     if (!alive) {
       // 阵亡后点击任意宿舍切换观战视角
       if (layout && !s.duo) switchSpectate(layout.id);
@@ -655,7 +667,7 @@ export default function App() {
         <DuoMatch
           state={s} selfId={selfId} connected={conn === "connected"} canBuild={canBuild && conn === "connected"}
           mountRef={mountRef} onLeave={leave} selection={selection} setPreview={setPreviewKind}
-          selectCell={selectCell} clear={clearSelection} act={act}
+          centerRoom={gate => sceneRef.current?.centerRoom(gate)} selectCell={selectCell} clear={clearSelection} act={act}
         />
       ) : (
         <>

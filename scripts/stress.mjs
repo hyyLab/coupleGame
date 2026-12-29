@@ -24,8 +24,25 @@ export async function probe(page) {
   });
 }
 
-async function stress({page, state, mobile}, rush) {
-  const result = await page.evaluate(async ({base, rush}) => {
+// 在手机模拟端用真实触摸序列往返拖动，统计窗口中同时推进渲染回放。
+async function swipe(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const r = await page.locator(".game-stage canvas").boundingBox();
+  const point = t => [{ x: r.x + r.width * (.5 + .39 * Math.sin(t)), y: r.y + r.height * (.5 + .38 * Math.cos(t)) }];
+  const send = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", {type, touchPoints});
+  await sleep(850);
+  await send("touchStart", [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }]);
+  const start = performance.now();
+  while (performance.now() - start < 6800) {
+    await send("touchMove", point((performance.now() - start) / 440));
+    await sleep(12);
+  }
+  await send("touchEnd", []);
+  await cdp.detach();
+}
+
+async function stress({page, state, mobile}, rush, pan) {
+  const measurement = page.evaluate(async ({base, rush, pan}) => {
     const scene = window.boards.at(-1).deref();
     const stage = scene.duoStage;
     const ws = window.roomSocket;
@@ -48,6 +65,13 @@ async function stress({page, state, mobile}, rush) {
         d.buildings.push({ ...d.buildings[0], x, y, id: "tower" + d.buildings.length });
       }
     }
+    if (pan && rush) {
+      // 保持实际生成的大房宽度，摆满该房建筑上限。
+      const width = s.duo.night.widths.loft;
+      for (let j = 4; j <= width; j++) for (const x of [32-j,32+j]) for (const y of [16,17]) {
+        d.buildings.push({ ...d.buildings[0], x, y, id: "tower" + d.buildings.length });
+      }
+    }
     s.ghosts = Array.from({length: 12}, (_, i) => ({
       ...s.ghosts[0], id: "enemy" + i, path: "shade", level: 8, evolution: 6,
       x: 32, y: 14 - i % 3, hp: 5000, maxHp: 5000, mode: "attack",
@@ -60,6 +84,7 @@ async function stress({page, state, mobile}, rush) {
       ...current.feedback.actors.values(), ...current.feedback.guns.values()];
     let previous = identities(stage);
     let rebuilds = 0, peak = 0, ticks = 0, lastDraw = stage.lastTime;
+    let minX = stage.view.left, maxX = minX, minY = stage.view.top, maxY = minY;
     const frames = [], draws = [];
     const start = await new Promise(requestAnimationFrame);
     let last = start;
@@ -78,6 +103,10 @@ async function stress({page, state, mobile}, rush) {
       }
       const current = scene.duoStage;
       const f = current.feedback;
+      minX = Math.min(minX, current.view.left);
+      maxX = Math.max(maxX, current.view.left);
+      minY = Math.min(minY, current.view.top);
+      maxY = Math.max(maxY, current.view.top);
       if (current.lastTime !== lastDraw) {
         draws.push(t);
         lastDraw = current.lastTime;
@@ -97,20 +126,27 @@ async function stress({page, state, mobile}, rush) {
         scene.duoStage.state.players[0].coins !== s.players[0].coins) throw Error("stale replay");
     const p95 = a => +a.sort((x,y) => x-y)[Math.ceil(a.length * .95)-1].toFixed(2);
     const elapsed = last - start;
-    return { ticks, peak, rebuilds, actors: stage.feedback.actors.size, guns: stage.feedback.guns.size,
+    return { ticks, peak, rebuilds, travel: [maxX-minX,maxY-minY], low: stage.feedback.low, actors: stage.feedback.actors.size, guns: stage.feedback.guns.size,
       overlay: [stage.canvas.width,stage.canvas.height], objects: scene.children.length,
       rafPerSecond: +(frames.length * 1000 / elapsed).toFixed(1), p95FrameMs: p95(frames),
       framesOver50Ms: frames.filter(x => x > 50).length, drawsPerSecond: +(draws.length * 1000 / elapsed).toFixed(1),
       drawP95Ms: p95(draws.slice(1).map((t,i) => t - draws[i])), visible: !document.hidden };
-  }, { base: state, rush });
-  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== (rush ? 12 : 8) || result.rebuilds || !result.peak || result.peak > (mobile ? 32 : 64)) {
+  }, { base: state, rush, pan });
+  const [result] = await Promise.all([measurement, mobile && pan && swipe(page)]);
+  if (mobile && pan && result.travel.some(n => n < 50)) {
+    console.error("touch travel below 50", result.travel);
+    throw Error("touch drag failed");
+  }
+  const guns = pan && rush ? 4 * state.duo.night.widths.loft : rush ? 12 : 8;
+  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== guns || result.rebuilds || !result.peak || result.peak > (result.low ? 16 : mobile ? 32 : 64)) {
+    console.error("invalid sample", result);
     throw Error("invalid stress sample");
   }
   return { device: mobile ? "mobile" : "desktop", ...result };
 }
 
-export async function runStress(clients, enter, screenshots, rush) {
-  const samples = await Promise.all(clients.map(c => stress(c, rush)));
+export async function runStress(clients, enter, screenshots, rush, pan) {
+  const samples = await Promise.all(clients.map(c => stress(c, rush, pan)));
   console.log(JSON.stringify({ stress: samples }));
   if (screenshots) for (const c of clients) await c.page.screenshot({
     path: ".wrangler/screenshots/stress-" + (c.mobile ? "mobile" : "desktop") + ".png",

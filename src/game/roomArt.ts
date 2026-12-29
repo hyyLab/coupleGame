@@ -1,7 +1,7 @@
 import type { NightRoom } from "./types";
 
 /** 640 × 360 静态底图，仅创建场景或锁定房型时绘制。 */
-export function paintRoom(ctx: CanvasRenderingContext2D, room?: NightRoom): void {
+export function paintRoom(ctx: CanvasRenderingContext2D, room?: NightRoom, width = 0): void {
   ctx.save();
   const ink = "#25172e";
   // 只给地板木纹和旧砖用固定种子，同一地点每次进入保持一致。
@@ -356,7 +356,24 @@ export function paintRoom(ctx: CanvasRenderingContext2D, room?: NightRoom): void
   }
   if (room) {
     // 新房的床边和后排用于生产。暖灯阁两侧是书柜，星空厅延伸到外墙。
-    if (room === "loft") {
+    // 完整铺到最外排格子下方，中央走道和床始终保持原尺寸。
+    if (width > 3) flip(() => {
+      const edge = 320 - width * 42 - 32;
+      box(edge - 5, 122, 183 - edge, 232, ink);
+      box(edge, 126, 178 - edge, 224, "#763c44");
+      for (let y = 157; y < 346; y += 13) {
+        box(edge + 3, y, 175 - edge, 12, ["#ce764a", "#de804d", "#d57c4f"][rand(3)]);
+        box(edge + 3, y, 175 - edge, 1, "#f6ac69");
+        box(edge + 5 + rand(142 - edge), y, 1, 12, "#984139");
+      }
+      for (let x = edge + 4; x < 167; x += 12) {
+        box(x, 129, 9, 22, "#bc5a48");
+        star(x + 4, 140, "#ffcb81", 2);
+      }
+      box(edge, 153, 178 - edge, 2, "#ffb775");
+      box(edge, 347, 178 - edge, 2, "#ffb775");
+    });
+    if (room === "loft" || width === 3) {
       for (const x of [194, 446]) {
         light(x, 215, 94, "#cc93ff55");
         for (let i = 0; i < 6; i++) star(x - 17 + rand(35), 168 + rand(166), "#ffe1be", 2);

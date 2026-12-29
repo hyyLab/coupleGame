@@ -1,11 +1,11 @@
 import { memo, useState, useEffect, type RefObject } from "react";
 import {
-  DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL, buildingStats, buildingUpgradeCost,
-  doorBuffText, doorUpgradeCost,
+  DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL, buildingStats,
+  doorBuffText,
 } from "../game/catalog";
 import {
   DUO_BEDS, DUO_BOONS, DUO_WAVES, DUO_BUILDINGS, DUO_DAWN, DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES,
-  duoFloor, PICK_LIMIT, ROOMS, duoBedIncome, duoFactoryIncome, duoIncome, type DuoKind,
+  duoFloor, PICK_LIMIT, HALL_ITEMS, ROOMS, roomPlan, duoUpgradeCost, duoDoorCost, duoBedIncome, duoFactoryIncome, duoIncome, type DuoKind,
 } from "../game/duo";
 import type { SceneSelection } from "../game/GameScene";
 import type { Building, BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
@@ -25,6 +25,7 @@ interface Props {
   setPreview: (kind: BuildingKind | null) => void;
   selectCell: (x: number, y: number) => void;
   clear: () => void;
+  centerRoom: (gate?: boolean) => void;
   act: (action: ClientAction) => void;
 }
 
@@ -51,7 +52,7 @@ type DockProps = Props & { open: (b?: Building) => void };
 function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, act, open }: DockProps) {
   const night = state.duo?.night;
   const floor = duoFloor(state.duo);
-  const fullRoom = night?.room && state.dorms[0].buildings.length >= ROOMS[night.room].limit;
+  const fullRoom = night?.room && state.dorms[0].buildings.length >= roomPlan(night).limit;
   const slot = floor.findIndex(c => c.x === selection?.x && c.y === selection.y);
   if (slot < 0) return null;
   const { x, y } = floor[slot];
@@ -62,7 +63,7 @@ function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, 
     const { level } = building;
     const kind = building.kind as DuoKind;
     const full = level >= MAX_BUILDING_LEVEL;
-    const cost = buildingUpgradeCost(kind, level);
+    const cost = duoUpgradeCost(kind, level, state.duo);
     const perks = kind === "repair" ? [] : buildingStats(kind, level).perks;
     return (
       <section className="duo-build duo-inspect" aria-label="选中目标操作">
@@ -124,7 +125,7 @@ function RoomPanel(props: DockProps) {
   const { bedLevel, doorLevel } = dorm;
   const bed = DUO_BEDS[bedLevel - 1];
   const nextBed = DUO_BEDS[bedLevel];
-  const doorCost = doorUpgradeCost(doorLevel);
+  const doorCost = duoDoorCost(doorLevel, s.duo);
   return (
     <section className="duo-build" aria-label="宿舍升级与建造">
       <div className="duo-upgrades">
@@ -246,7 +247,11 @@ export function DuoMatch(props: Props) {
   const guide = useFirstNight("duo", !ended && s.elapsed < DUO_WAVES[1]);
   const building = selection?.kind === "slot" && dorm.buildings.find(b => b.x === selection.x && b.y === selection.y);
   const seat = night && me && night.seats[me.duoSeat!];
-  const situationHint = picking ? seat?.side !== undefined ? "已上床，等待搭档挑选空床" :
+  const walking = !!night?.widths && picking;
+  const other = partner && night?.seats[partner.duoSeat!].carrying;
+  const situationHint = walking ? night.room ? "一起走进" + ROOMS[night.room].name + "，过门后自动安放"
+    : seat?.carrying ? "选一间房，搭档会跟你一起入住" : "轻点走路捡装备，每人一件 · 拖动看四周"
+    : picking ? seat?.side !== undefined ? "已上床，等待搭档挑选空床" :
     !seat?.pickups ? "先点地上资源，再点房间里的床" : seat.pickups >= PICK_LIMIT ? "口袋满了，选一张床吧" : "还可捡一件，也可直接选床，先入住者定房"
     : night && night.seats.some(t => t.boxes) ? null : !guide ? null
     : building ? "对比下一级属性，金币够了就能升级"
@@ -256,7 +261,7 @@ export function DuoMatch(props: Props) {
     : !team.lastCast ? "发「一起放技能」，和搭档在 3 秒内接力" : null;
   const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : partner.connected ? "在线" : "掉线";
   const latest = team.picks.at(-1);
-  const phase = picking ? "选房 · " + s.pickLeft + "s" : ended ? (won ? "守夜成功" : "宿舍失守")
+  const phase = walking && night.room ? "一起入住" : picking ? "选房 · " + s.pickLeft + "s" : ended ? (won ? "守夜成功" : "宿舍失守")
     : endless ? `无尽 · 第 ${s.wave} 波` : `第 ${s.wave} / ${DUO_FINAL_WAVE} 波`;
 
   // 选中地图上的建筑时，暂收强化面板，倒计时和重开入口留在顶栏。
@@ -298,11 +303,14 @@ export function DuoMatch(props: Props) {
         <Partner name={partner?.name} status={partnerStatus} connected={partner?.connected} coins={partner?.coins} />
       </section>
 
-      <section className="game-stage" aria-label="双人宿舍">
-        {picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && <Threat state={s} />}
+      <section className={night?.widths ? "game-stage walk-stage" : "game-stage"} aria-label="双人宿舍">
+        {walking ? <div className="duo-threat">
+          <b>{seat?.carrying ? "抱着 · " + HALL_ITEMS[seat.carrying] : me?.moveTarget ? "正在走过去…" : "点装备抱起来"}</b>
+          <span>{other ? "搭档 · " + HALL_ITEMS[other] : "一人选房 · 自动同住"}</span>
+        </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && <Threat state={s} />}
         <div className="duo-frame">
-          <div className="canvas" ref={mountRef} />
-          {picking && <Hall {...props} />}
+          <div className="canvas" ref={mountRef} aria-label={walking ? "轻点装备走去拾取，轻点房门一起入住" : "拖动查看宿舍，轻点地板建造"} />
+          {picking && !walking && <Hall {...props} />}
           {grid && !ended && !picking && <FloorGrid state={s} moving={grid.moving} close={() => setGrid(undefined)}
             choose={(x, y) => {
               const b = grid.moving;
@@ -321,6 +329,12 @@ export function DuoMatch(props: Props) {
         </div>
         {!ended && (
           <div className="duo-message">
+            {night?.widths && <>
+              {!walking && <button className="secondary center-room" onClick={() => props.centerRoom(true)}>看门</button>}
+              <button className="secondary center-room" onClick={() => props.centerRoom()}>
+                {walking ? "回中" : "看床"}
+              </button>
+            </>}
             {dorm.doorHp <= 0 ? <DuoCrisis {...props} /> :
               <>
                 {latest && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}

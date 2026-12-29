@@ -1,8 +1,8 @@
 import {
-  buildingMaxHp, buildingStats, buildingUpgradeCost, DOOR_UPGRADE_HP, doorUpgradeCost, MAX_BUILDING_LEVEL,
+  buildingMaxHp, buildingStats, DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL,
 } from "../../src/game/catalog";
 import {
-  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, ROOMS, type DuoKind,
+  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, duoDoorCost, duoUpgradeCost, type DuoKind,
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
 import { payNight, positionResident } from "./duo-night";
@@ -93,7 +93,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
         return;
       }
       if (!isDuoKind(a.kind) || (!room && (a.kind === "mine" || a.kind === "console"))) throw new Error("此建筑不可用");
-      if (room && d.buildings.length >= ROOMS[room].limit) throw new Error("房内建筑已满");
+      if (room && d.buildings.length >= roomPlan(s.duo!.night!).limit) throw new Error("房内建筑已满");
       const info = DUO_BUILDINGS[a.kind];
       const hp = buildingMaxHp(a.kind, 1);
       payNight(s, p, info.cost, info.bolt ?? 0);
@@ -107,7 +107,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       if (a.expectedId !== undefined && b.id !== a.expectedId) throw new Error("建筑已搬迁，请重新选择");
       checkLevel(a.expectedLevel, b.level);
       if (b.level >= MAX_BUILDING_LEVEL) throw new Error("建筑已满级");
-      pay(p, buildingUpgradeCost(b.kind, b.level));
+      pay(p, duoUpgradeCost(b.kind, b.level, s.duo));
       b.level++;
       b.hp = b.maxHp = buildingMaxHp(b.kind, b.level);
       pushLog(s, `${p.name} 把${DUO_BUILDINGS[b.kind].name}升到了 Lv${b.level}`);
@@ -126,7 +126,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
     case "upgrade-door": {
       checkLevel(a.expectedLevel, d.doorLevel);
       if (d.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
-      pay(p, doorUpgradeCost(d.doorLevel));
+      pay(p, duoDoorCost(d.doorLevel, s.duo));
       s.duo!.team.stats[p.duoSeat!].repair += d.doorMaxHp - d.doorHp;
       d.doorLevel++;
       d.doorMaxHp += DOOR_UPGRADE_HP;

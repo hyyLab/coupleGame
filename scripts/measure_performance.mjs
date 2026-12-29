@@ -1,5 +1,5 @@
 /**
- * node scripts/measure_performance.mjs [http://127.0.0.1:8787] [--quick] [--stress [--low] [--screenshots]]
+ * node scripts/measure_performance.mjs [http://127.0.0.1:8787] [--quick] [--stress [--rush] [--pan] [--low] [--screenshots]]
  * CG_BROWSER_CHANNEL=chrome (default msedge), or CG_BROWSER_PATH for Chromium.
  * Two independent headless contexts. rAF timing measures browser frame callbacks,
  * not presented GPU frames. The mobile client is a viewport/touch simulation.
@@ -18,7 +18,7 @@ const sampleMs = { preparation: quick ? 1500 : 4000, battle: 7200 };
 let step = "validate local URL";
 
 function localOrigin() {
-  const positionals = args.filter((arg) => !["--quick", "--stress", "--screenshots", "--low", "--rush"].includes(arg));
+  const positionals = args.filter((arg) => !["--quick", "--stress", "--screenshots", "--low", "--rush", "--pan"].includes(arg));
   const url = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   if (positionals.length > 1 || !["http:", "https:"].includes(url.protocol)
     || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
@@ -99,23 +99,46 @@ async function enterMatch([host, guest]) {
   await guest.page.getByLabel("房间号", { exact: true }).fill(host.room);
   await guest.page.getByRole("button", { name: "一起守夜" }).click();
   await until(() => guest.selfId && guest.selfId !== host.selfId && guest.room === host.room);
-  for (const [i, c] of [host, guest].entries()) {
-    await c.page.locator('.hall-item[data-amount="50"]:enabled').first().click();
-    await c.page.locator(".check-in.loft-" + i).click();
-  }
+  // 空手入房，保持与 P5 同一床、塔样本。
+  await host.page.locator(".enter-loft").click();
+  await until(() => host.inBed && guest.inBed);
 }
 
-async function chooseCell(c, x, y) {
-  // 取门边建筑位内侧，兼容横屏与窄屏的居中裁切。
-  const canvas = c.page.locator(".game-stage canvas");
+async function touchRoom(guest) {
+  const { page } = guest;
+  const canvas = page.locator(".game-stage canvas");
   const rect = await canvas.boundingBox();
   const size = await canvas.evaluate(c => ({ width: c.width, height: c.height }));
-  const position = {
-    x: rect.width * (0.5 + ((x - 32) * 42 + Math.sign(x - 32) * 2) / size.width),
-    y: rect.height * (0.5 + (7 + (y - 16) * 44) / size.height),
-  };
-  if (c.mobile) await canvas.tap({ position });
-  else await canvas.click({ position });
+  const tap = (x, y) => canvas.tap({ position: {
+    x: rect.width * x / size.width,
+    y: rect.height * (1 + (y - 360) / size.height),
+  } });
+  step = "drag to west wall, no accidental selection";
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, at) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{
+    x: rect.x + rect.width * at, y: rect.y + rect.height * .6,
+  }] : [] });
+  await send("touchStart", .2);
+  for (let i = 1; i <= 8; i++) await send("touchMove", .2 + .09 * i);
+  await send("touchEnd");
+  await cdp.detach();
+  await sleep(100);
+  if (await page.locator(".back-to-room").count()) throw Error("drag selected a pad");
+  const width = guest.state.duo.night.widths.loft;
+  step = "tap outer west pad after drag";
+  await tap(318 - width * 42, 319);
+  await page.getByText((width * 8 - 5) + " 号位 · 选择建筑", { exact: true }).waitFor();
+  await page.locator(".back-to-room").click();
+  step = "return to bed and tap visible pillow";
+  await page.getByRole("button", { name: "看门" }).click();
+  await sleep(100);
+  await canvas.tap({ position: { x: rect.width * .5, y: rect.height * 138 / size.height } });
+  await page.locator('.upgrade-door[data-selected="true"]').waitFor();
+  await page.getByRole("button", { name: "看床" }).click();
+  await sleep(100);
+  await tap(size.width / 2, 304);
+  await page.locator('.upgrade-bed[data-selected="true"]').waitFor();
+  await tap(size.width / 2 - 44, 187);
 }
 
 async function setupScene(clients) {
@@ -126,7 +149,7 @@ async function setupScene(clients) {
   step = "upgrade shared bed and build one turret";
   const [host, guest] = clients;
   await host.page.locator(".upgrade-bed").click();
-  await chooseCell(guest, 31, 16);
+  await touchRoom(guest);
   step = "tap first tower on selected tile";
   await guest.page.locator(".build-option-turret").tap();
   step = "verify turret coordinates on both clients";
@@ -176,7 +199,7 @@ async function benchmark(browser, origin) {
   if (stress) {
     step = "stress and scene teardown";
     await until(() => clients.every(c => c.ghosts > 0), 15000);
-    return runStress(clients, enterMatch, args.includes("--screenshots"), args.includes("--rush"));
+    return runStress(clients, enterMatch, args.includes("--screenshots"), args.includes("--rush"), args.includes("--pan"));
   }
   const result = { browserVersion: browser.version(), scenario: "duo-bed-lv2-one-turret", quick, sampleMs,
     startup: clients.map(c => ({ device: c.mobile ? "mobile-emulation" : "desktop", ...c.startup })),

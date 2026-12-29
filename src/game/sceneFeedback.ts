@@ -1,6 +1,6 @@
 import { combatEvents, receivedEvents } from "./wire";
 import { buildingStats } from "./catalog";
-import { duoFloor, DUO_LAYOUT } from "./duo";
+import { duoFloor, DUO_LAYOUT, roomPlan } from "./duo";
 import type { DuoState, Building, GhostState, PublicMatchState } from "./types";
 import { box, coin, cream, gold, ink, panel, star } from "./defenseArt";
 import { paintChest } from "./nightArt";
@@ -26,12 +26,13 @@ const projections = new Map<string, typeof pads>();
 export function padsFor(duo?: DuoState) {
   const room = duo?.night?.room;
   if (!room) return pads;
-  let result = projections.get(room);
+  const key = String(roomPlan(duo!.night!).width);
+  let result = projections.get(key);
   if (!result) {
     result = duoFloor(duo).map(cell => ({
       cell, x: 320 + (cell.x - 32) * 42 + Math.sign(cell.x - 32) * 2, y: 187 + (cell.y - 16) * 44,
     }));
-    projections.set(room, result);
+    projections.set(key, result);
   }
   return result;
 }
@@ -281,7 +282,7 @@ export class Feedback {
     }
   }
 
-  draw(c: Pen, now: number, halfWidth: number) {
+  draw(c: Pen, now: number, halfWidth: number, centerX = 320) {
     while (this.effects.length > this.limit) this.spare.push(this.effects.shift()!);
     const reduced = this.sound.reduced;
     for (let i = this.effects.length - 1; i >= 0; i--) {
@@ -297,7 +298,7 @@ export class Feedback {
       // Beams can cross the crop even if both ends are off screen.
       const radius = kind === "combo" ? 112 : 80;
       const tx = target?.x ?? x, ty = target?.y ?? y;
-      if (Math.max(x, tx) < 320 - halfWidth - radius || Math.min(x, tx) > 320 + halfWidth + radius ||
+      if (Math.max(x, tx) < centerX - halfWidth - radius || Math.min(x, tx) > centerX + halfWidth + radius ||
           Math.max(y, ty) < -radius || Math.min(y, ty) > 360 + radius) continue;
       if (reduced) {
         if (kind === "combo" || kind === "love") label(c, x, y - 22, e.text ?? "双人合击", color);

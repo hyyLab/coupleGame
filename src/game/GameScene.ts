@@ -175,12 +175,15 @@ export class GameScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.releaseStage, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.releaseStage, this);
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
+      if (this.snapshot?.duo?.night?.widths) return; // P7 在 pointerup 区分轻点和拖动
       const cell = this.cellFromPointer(pointer);
       if (cell) this.cellClick?.(cell.x, cell.y);
     });
     if (this.snapshot?.duo) this.syncDuo(this.snapshot);
     else if (this.snapshot) this.createLegacyLayers();
   }
+
+  centerRoom(gate = false) { this.duoStage?.home(gate); }
 
   private releaseStage() {
     this.initialized = false;
@@ -191,7 +194,7 @@ export class GameScene extends Phaser.Scene {
 
   private syncDuo(s: PublicMatchState) {
     if (!this.initialized || !s.dorms.length) return;
-    this.duoStage ??= new DuoStage(this);
+    this.duoStage ??= new DuoStage(this, (x, y) => this.cellClick?.(x, y));
     this.duoStage.setState(s, this.selection, this.selfId);
   }
 

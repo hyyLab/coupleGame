@@ -71,6 +71,8 @@ describe("标签页和重连", () => {
     c.connect();
     const ws = latest();
     expect(ws.url.searchParams.get("delta")).toBe("1");
+    expect(ws.url.searchParams.get("night")).toBe("1");
+    expect(ws.url.searchParams.get("walk")).toBe("1");
     ws.receive({ type: "welcome", selfId: "b" });
     ws.receive({ ...snapshot, seq: 1 });
     const delta = { type: "delta", base: 2, seq: 3, changes: [[["elapsed"], 9]], events: [] };

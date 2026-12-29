@@ -1,6 +1,6 @@
 # 双人躺平 · 2026-12 改造进度
 
-本文记录 [已确认方案](rework-plan-2026-12.md) 的 P0 至 P5，以及后续 [P6 拾取、选房与盲盒](P6_GAMEPLAY.md)。起点为 `feat/ui-visual-polish` 的 `1311eee`，本地验证使用 Node 24.14.0、npm 11.9.0 和无头 Edge 159.0.4402.72。P0 至 P2 保留各阶段的规则和结果。双人协作见 [P3](#p3)，性能基线见 [P5](P5_PERF.md)。当前玩法、实测和复现命令见 [P6](P6_GAMEPLAY.md)。
+本文记录 [已确认方案](rework-plan-2026-12.md) 的 P0 至 P5，以及后续 [P6 拾取、选房与盲盒](P6_GAMEPLAY.md)。起点为 `feat/ui-visual-polish` 的 `1311eee`，本地验证使用 Node 24.14.0、npm 11.9.0 和无头 Edge 159.0.4402.72。P0 至 P2 保留各阶段的规则和结果。双人协作见 [P3](#p3)，性能基线见 [P5](P5_PERF.md)。当前玩法、实测和复现命令见 [P7 行走、装备与自动同住](P7_GAMEPLAY.md)。
 
 ## P0 · 基线与复现
 
