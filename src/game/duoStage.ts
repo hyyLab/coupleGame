@@ -1,0 +1,388 @@
+import Phaser from "phaser";
+import { buildingStats } from "./catalog";
+import { DUO_LAYOUT, DUO_ROUTES } from "./duo";
+import type { SceneSelection } from "./GameScene";
+import type { Building, GhostState, PublicMatchState } from "./types";
+import { paintRoom } from "./roomArt";
+import { paintBed, type SleepPose } from "./bedArt";
+import { paintGhost } from "./ghostArt";
+import { box, cream, gold, ink, paintBarrel, paintDoor, paintTower, panel, star } from "./defenseArt";
+import { Feedback, label, laneY, pads, route } from "./sceneFeedback";
+import { SceneSound } from "./sceneSound";
+
+type Pen = CanvasRenderingContext2D;
+const mint = "#77f9c9";
+const red = "#ff6c77";
+const backdrop = "duo-room";
+const overlay = "duo-actors";
+
+function bar(c: Pen, x: number, y: number, w: number, ratio: number, color?: string) {
+  const n = Math.round(Math.min(1, Math.max(0, ratio)) * (w - 4));
+  panel(c, x - w / 2, y, w, 7, ink, 1);
+  box(c, x + 2 - w / 2, y + 2, w - 4, 3, "#572c4b");
+  box(c, x + 2 - w / 2, y + 2, n, 3, color ?? (ratio > 0.5 ? mint : ratio > 0.25 ? gold : red));
+  box(c, x + 2 - w / 2, y + 2, n, 1, "#ffffff75");
+}
+
+function focus(c: Pen, x: number, y: number, w: number, h: number, color: string) {
+  for (const i of [-1, 1]) for (const j of [-1, 1]) {
+    box(c, x + i * w, y + j * h, -i * 10, -j * 3, color);
+    box(c, x + i * w, y + j * h, -i * 3, -j * 10, color);
+  }
+}
+
+function padArt(c: Pen, number: number) {
+  panel(c, 2, 3, 40, 40, "#69303493", 5);
+  panel(c, 2, 1, 40, 39, "#733a36", 5);
+  panel(c, 4, 3, 36, 35, "#ffc376", 4);
+  panel(c, 5, 5, 34, 32, "#9b543d", 4);
+  panel(c, 7, 7, 30, 28, "#834537", 3);
+  focus(c, 22, 21, 17, 16, "#ffdc8e");
+  box(c, 11, 19, 9, 3, gold);
+  box(c, 14, 16, 3, 9, gold);
+  label(c, 27, 21, String(number), cream, 16);
+}
+
+/** 仅双人房间。背景和动态层各一张 Phaser 纹理，帧缓存有上限，网络包不重建场景。 */
+export class DuoStage {
+  private sound: SceneSound;
+  private feedback: Feedback;
+  private frames = new Map<string, HTMLCanvasElement>();
+  private state?: PublicMatchState;
+  private selection?: SceneSelection | null;
+  private selfId?: string;
+  private canvas: Phaser.Textures.CanvasTexture;
+  private image: Phaser.GameObjects.Image;
+  private room: Phaser.GameObjects.Image;
+  private observer: ResizeObserver;
+  private mount: HTMLElement;
+  private aspect: string;
+  private legacyAspect: boolean;
+  private lastTime = -Infinity;
+  private notice = "";
+  private noticeUntil = 0;
+  private halfWidth = 320;
+  private needsResize = true;
+
+  constructor(private scene: Phaser.Scene) {
+    this.sound = new SceneSound(scene.sound);
+    this.feedback = new Feedback(this.sound);
+    this.mount = scene.game.canvas.parentElement!;
+    this.aspect = this.mount.style.aspectRatio;
+    this.legacyAspect = getComputedStyle(this.mount).aspectRatio.replaceAll(" ", "") === "36/22";
+    this.observer = new ResizeObserver(() => { this.needsResize = true; });
+    this.observer.observe(this.mount);
+    const bg = scene.textures.createCanvas(backdrop, 640, 360)!;
+    paintRoom(bg.context);
+    bg.refresh();
+    this.room = scene.add.image(320, 180, backdrop);
+    this.canvas = scene.textures.createCanvas(overlay, 640, 360)!;
+    this.image = scene.add.image(320, 180, overlay);
+    scene.game.canvas.style.imageRendering = "pixelated";
+    this.resize();
+  }
+
+  private resize() {
+    this.needsResize = false;
+    const w = this.mount.clientWidth;
+    if (!w) return;
+    // P3 容器只有固定横屏比例。P4-B 指定比例或高度时直接跟随容器。
+    if (this.legacyAspect) this.mount.style.aspectRatio = w < 560 ? "8 / 9" : this.aspect;
+    const h = this.mount.clientHeight || w * 9 / 16;
+    const scale = Math.min(w / 320, h / 360);
+    const width = 2 * Math.round(w / scale / 2);
+    const height = 2 * Math.round(h / scale / 2);
+    const { scene } = this;
+    // FIT 会缓存宿主尺寸；横竖屏切换时先刷新，防止首帧继续沿用旧尺寸。
+    scene.scale.getParentBounds();
+    scene.scale.setGameSize(width, height);
+    scene.cameras.main.removeBounds().setZoom(1).setBackgroundColor("#151025").centerOn(320, 180);
+    this.halfWidth = Math.min(320, width / 2);
+    this.canvas.setSize(this.halfWidth * 2, 360);
+    // Phaser 只更新尺寸，不会替缩窄后的帧重算 displayOrigin。
+    this.image.setSizeToFrame().setOrigin(0.5);
+    this.feedback.mobile = w < 620 || matchMedia("(pointer: coarse)").matches;
+    this.lastTime = -Infinity;
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    this.sound.destroy();
+    if (this.legacyAspect) this.mount.style.aspectRatio = this.aspect;
+    this.scene.game.canvas.style.imageRendering = "";
+    this.frames.clear();
+    this.room.destroy();
+    this.image.destroy();
+    this.scene.textures.remove(backdrop);
+    this.scene.textures.remove(overlay);
+  }
+
+  private frame(key: string, w: number, h: number, paint: (c: Pen) => void) {
+    let canvas = this.frames.get(key);
+    if (!canvas) {
+      if (this.frames.size >= 96) this.frames.delete(this.frames.keys().next().value!);
+      canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      paint(canvas.getContext("2d")!);
+      this.frames.set(key, canvas);
+    }
+    return canvas;
+  }
+
+  setState(s: PublicMatchState, selection?: SceneSelection | null, selfId?: string) {
+    if (s !== this.state) this.feedback.sync(this.state, s, this.scene.time.now);
+    this.state = s;
+    this.selection = selection;
+    this.selfId = selfId;
+  }
+
+  /** 与相机共用同一投影。触控热区铺满相邻格的中点，靠走道一侧扩展到过道边缘。 */
+  pointer(fx: number, fy: number) {
+    const x = 320 + (fx - 0.5) * this.scene.scale.width;
+    const y = 180 + (fy - 0.5) * this.scene.scale.height;
+    if (y >= 0 && y <= 46) {
+      const key = x < 320 - this.halfWidth + 46 ? "sound"
+        : x > 320 + this.halfWidth - 46 ? "motion"
+        : typeof navigator.vibrate === "function" && x > 320 + this.halfWidth - 92 ? "vibration" : null;
+      if (key) {
+        if (key !== "sound" && this.sound.reducedBySystem) {
+          this.notice = "系统已减少动态效果";
+          this.noticeUntil = this.scene.time.now + 1250;
+          return null;
+        }
+        this.sound.toggle(key);
+        const name = { sound: "音效", motion: "动态效果", vibration: "震动" }[key];
+        this.notice = name + (this.sound.active(key) ? "已开" : "已关");
+        this.noticeUntil = this.scene.time.now + 1250;
+        return null;
+      }
+    }
+    if (Math.abs(x - 320) <= 38 && y > 111 && y < 166) return DUO_LAYOUT.door;
+    if (Math.abs(x - 320) <= 58 && y >= 264 && y <= 354) return DUO_LAYOUT.bed[Number(x >= 320)];
+    if (Math.abs(x - 320) > 6 && Math.abs(x - 320) <= 126 && y >= 166 && y < 262) {
+      return pads.find(p => (p.x < 320) === (x < 320) && (p.y < 214) === (y < 214) &&
+        (Math.abs(p.x - 320) < 78) === (Math.abs(x - 320) < 78))?.cell ?? null;
+    }
+    return DUO_LAYOUT.inside;
+  }
+
+  update(now: number) {
+    const s = this.state;
+    if (!s) return;
+    if (this.needsResize) this.resize();
+    const reduced = this.sound.reduced;
+    const fps = reduced ? 12 : this.feedback.mobile || !s.ghosts.length ? 30 : 60;
+    if (now - this.lastTime < 1000 / fps - 1) return;
+    this.lastTime = now;
+    const c = this.canvas.context;
+    c.save();
+    c.clearRect(0, 0, this.canvas.width, 360);
+    c.imageSmoothingEnabled = false;
+    c.translate(this.halfWidth - 320, 0);
+    const time = reduced ? 0 : now;
+    if (!reduced) {
+      // 仅局部灯管偶尔变暗，不改变全屏亮度。
+      if (time % 7200 < 140) box(c, 194, 16, 34, 4, "#51427bc0");
+      if (time % 9500 < 120) box(c, 412, 16, 34, 4, "#51427bc0");
+      for (let i = 0; i < 8; i++) {
+        const side = i % 2 ? 1 : -1;
+        const x = 320 + side * (194 + (i * 41) % 100);
+        const y = 161 + (i * 53) % 86;
+        if (Math.sin(time / 420 + i * 2) > 0.58) star(c, x, y, 2, "#c8dafa");
+      }
+    }
+    this.drawDoor(c, s, time);
+    this.drawPads(c, s, time);
+    this.drawBed(c, s, time);
+    for (const ghost of s.ghosts) if (ghost.hp > 0) this.drawEnemy(c, ghost, time, reduced);
+    this.feedback.draw(c, now);
+    this.drawControls(c, now);
+    c.restore();
+    this.canvas.refresh();
+  }
+
+  private drawDoor(c: Pen, s: PublicMatchState, time: number) {
+    const d = s.dorms[0];
+    const hp = d.doorHp / d.doorMaxHp;
+    const guard = s.duo!.team.guardUntil > s.elapsed && hp > 0;
+    const age = time - this.feedback.doorHit;
+    const offset = age >= 0 && age < 300 ? Math.round(4 * (1 - age / 300) * Math.sin(age / 22)) : 0;
+    const damage = hp <= 0 ? 4 : hp < 0.25 ? 3 : hp < 0.5 ? 2 : hp < 0.8 ? 1 : 0;
+    const lv = Math.min(7, d.doorLevel);
+    c.drawImage(this.frame("door" + lv + damage, 56, 42, p => paintDoor(p, lv, damage)), 292 + offset, 116);
+    if (guard) {
+      panel(c, 290, 116, 60, 42, "#4ceaff44");
+      focus(c, 320, 137, 31, 22, mint);
+      label(c, 320, 131, "盾", mint, 11);
+    } else if (d.corrosion && hp > 0) {
+      for (let i = 0; i < 6; i++) box(c, 299 + i * 8, 122, 4, 5 + Math.round(4 * Math.sin(i + time / 320)), "#b4ff56");
+    }
+    if (this.selection?.kind === "door") focus(c, 320, 140, 35, 27, cream);
+    if (hp > 0) {
+      bar(c, 320, 158, 70, hp);
+      label(c, 276, 143, "Lv." + d.doorLevel, cream, 10);
+      label(c, 366, 143, Math.ceil(hp * 100) + "%", hp > 0.25 ? cream : red, 10);
+    } else {
+      const left = s.duo!.team.crisisUntil - s.elapsed;
+      label(c, 320, 159, left > 0 ? "危机 " + left + "s" : "破门", red, 12);
+    }
+  }
+
+  private drawBed(c: Pen, s: PublicMatchState, time: number) {
+    const d = s.dorms[0];
+    const team = s.duo!.team;
+    const shield = team.bedShieldUntil > s.elapsed && d.bedHp > 0;
+    const pose = (seat: 0 | 1): SleepPose => {
+      const player = s.players.find(p => p.duoSeat === seat);
+      if (!player) return "empty";
+      if (!player.alive || !d.bedHp) return "down";
+      if (!time || s.status === "ended") return "rest";
+      if (time < this.feedback.scaredUntil) return "scared";
+      const cycle = (time + seat * 3650) % 8100;
+      if (cycle > 6850) return "turn";
+      if (cycle > 5450) return "snore";
+      return cycle % 2250 < 1050 ? "breathe" : "rest";
+    };
+    const left = pose(0), right = pose(1);
+    if (shield) panel(c, 261, 264, 118, 80, "#43f3ff77", 8);
+    const bed = this.frame("bed" + d.bedLevel + left + right, 112, 76, p => paintBed(p, d.bedLevel, left, right));
+    c.drawImage(bed, 264, 266);
+    for (const [i, action] of [left, right].entries()) {
+      const x = i ? 367 : 273;
+      if (action === "snore") label(c, x, 276 - Math.sin(time / 300) * 3, "Zz", cream);
+      if (action === "scared") label(c, x, 275, "!", gold, 16);
+      if (action === "down" && d.bedHp > 0) label(c, x, 275, "+", red, 16);
+    }
+    const me = s.players.find(p => p.id === this.selfId)?.duoSeat;
+    if (me !== undefined) for (let i = 0; i < 4; i++) box(c, 295 + me * 42 + i, 260 + i * 2, 9 - i * 2, 2, cream);
+    if (shield || this.selection?.kind === "bed") focus(c, 320, 304, 60, 40, shield ? mint : cream);
+    bar(c, 320, 342, 90, d.bedHp / d.bedMaxHp);
+    label(c, 260, 345, "Lv." + d.bedLevel, cream, 10);
+    if (shield) label(c, 381, 345, "盾", mint);
+  }
+
+  private drawPads(c: Pen, s: PublicMatchState, time: number) {
+    const d = s.dorms[0];
+    const sel = this.selection;
+    for (const [i, { x, y, cell }] of pads.entries()) {
+      const b = d.buildings.find(b => b.x === cell.x && b.y === cell.y);
+      if (b) this.drawTower(c, b, x, y, time, s.duo!.team.rapidUntil > s.elapsed);
+      else c.drawImage(this.frame("pad" + i, 44, 44, p => padArt(p, i + 1)), x - 22, y - 22);
+      if (sel?.kind !== "slot" || sel.x !== cell.x || sel.y !== cell.y) continue;
+      focus(c, x, y, 23, 23, "#fff997");
+      const kind = b?.kind ?? sel.preview;
+      if (!kind) continue;
+      const lv = b?.level ?? 1;
+      const reach = buildingStats(kind, lv).range;
+      if (!reach) continue;
+      // 投影后射程圆不再是圆，直接标出进攻路径中实际能打到的那段。
+      const span = (r: number, next: boolean) => {
+        const distance = Math.sqrt(r ** 2 - (cell.x - DUO_LAYOUT.entry.x) ** 2);
+        if (!Number.isFinite(distance)) return;
+        const top = laneY(Math.max(5, cell.y - distance));
+        const bottom = laneY(Math.min(DUO_LAYOUT.bed[0].y, cell.y + distance));
+        const color = next ? "#fff6af" : "#80ffef";
+        box(c, 311, top, 18, Math.ceil(bottom - top), next ? "#ffdb6330" : "#58ffdd63");
+        box(c, 307, top, 26, 2, color);
+        box(c, 307, bottom, 26, 2, color);
+      };
+      const next = lv < 5 && b ? buildingStats(kind, lv + 1).range : undefined;
+      if (next) span(next, true);
+      span(reach, false);
+      label(c, x, y + 16, reach.toFixed(1) + (next ? "→" + next.toFixed(1) : "格"), mint, 10);
+    }
+  }
+
+  private drawTower(c: Pen, b: Building, x: number, y: number, time: number, rapid: boolean) {
+    const gun = this.feedback.guns.get(b.id)!;
+    const kind = b.kind;
+    const lv = b.level;
+    c.drawImage(this.frame(kind + lv, 44, 44, p => paintTower(p, kind, lv)), x - 22, y - 22);
+    if (kind === "turret" || kind === "laser") {
+      const age = time - gun.fired;
+      const elapsed = gun.repeat && age > 180 ? age - 180 : age;
+      const kick = elapsed >= 0 && elapsed < 145 ? 4 * (1 - elapsed / 145) : 0;
+      c.save();
+      c.translate(x, y);
+      c.rotate(gun.angle);
+      c.drawImage(this.frame("tube" + kind + lv, 48, 48, p => paintBarrel(p, kind === "laser", lv)), -24, -24 + Math.round(kick));
+      c.restore();
+      if (rapid) focus(c, x, y, 19, 19, "#ffb142");
+    }
+    if (b.frozen) {
+      panel(c, x - 19, y - 18, 38, 35, "#8bf2ff99", 5);
+      for (const sx of [-13, -6, 9]) box(c, x + sx, y + 10, 3, 9 - sx % 5, "#d5fbff");
+      label(c, x, y, b.frozen + "s", cream);
+    }
+  }
+
+  private drawEnemy(c: Pen, g: GhostState, time: number, reduced: boolean) {
+    const a = this.feedback.actors.get(g.id)!;
+    const color = route[g.path];
+    const retreat = g.mode !== "attack";
+    const attack = time >= a.strike && time - a.strike < 320;
+    const kind = g.summonKind ?? null;
+    const size = kind === "imp" ? 28 : kind === "clone" ? 36 : 48;
+    const t = reduced ? 1 : Phaser.Math.Clamp((time - a.moved) / a.duration, 0, 1);
+    a.y = a.fromY + (a.toY - a.fromY) * t;
+    const pose = retreat ? "retreat" : g.chargeLeft ? "charge" : attack ? "strike"
+      : !reduced && time % 760 > 380 ? "float" : "idle";
+    const x = a.x;
+    const lift = attack ? 10 * Math.sin((time - a.strike) / 102)
+      : g.chargeLeft ? -4 * (4 - g.chargeLeft) : 2 * Math.sin(time / 260 + x);
+    // 主鬼顶部保留血条和预警，尤其是诡影在走廊远端提前蓄力时。
+    const y = Math.max(kind ? 24 : 51, Math.round(a.y + (reduced ? 0 : lift)));
+    const rank = Math.min(7, g.evolution);
+    const art = this.frame(g.path + kind + rank + pose, 48, 48, p => paintGhost(p, g.path, rank, kind, pose));
+    panel(c, x - size / 2, y + size / 2 - 5, size, 7, "#1d102c85", 3);
+    if (g.chargeLeft) {
+      panel(c, x - 26, y - 25, 52, 51, color + "49", 9);
+      if (!reduced) for (let i = 0; i < 9; i++) {
+        const r = (time / 350 + i * 0.7);
+        star(c, x + Math.cos(r) * 28, y + Math.sin(r) * 23, 2, color);
+      }
+    }
+    if (g.mode === "retreat" && t < 1) {
+      c.globalAlpha = 0.24;
+      c.drawImage(art, x - 24, y - 15);
+      c.globalAlpha = 1;
+    }
+    c.drawImage(art, x - size / 2, y - size / 2, size, size);
+    if (time >= a.hit && time < a.hit + 130) focus(c, x, y, size / 2, size / 2, cream);
+    bar(c, x, y - size / 2 - 7, size, g.hp / g.maxHp, color);
+    if (kind === "clone") label(c, x, y - 32, "分身", color, 10);
+    if (!kind) {
+      const title = g.chargeLeft ? "蓄力 " + g.chargeLeft + "s" : g.mode === "heal" ? "回血" :
+        retreat ? "撤退" : DUO_ROUTES[g.path] + " " + g.evolution;
+      label(c, x, y - 40, title, g.chargeLeft ? gold : color);
+    }
+  }
+
+  private drawControls(c: Pen, now: number) {
+    const left = 343 - this.halfWidth;
+    const right = 297 + this.halfWidth;
+    const badge = (x: number, active: boolean, draw: () => void) => {
+      panel(c, x - 15, 8, 30, 30, "#130f2be0", 4);
+      panel(c, x - 13, 10, 26, 26, "#403460", 3);
+      draw();
+      if (!active) for (let i = -8; i <= 8; i++) box(c, x + i, 22 - i, 2, 3, red);
+    };
+    badge(left, this.sound.active("sound"), () => {
+      box(c, left - 8, 20, 5, 7, cream);
+      for (let j = 0; j < 4; j++) box(c, left - 4 + j, 19 - j, 2, 9 + j * 2, cream);
+      box(c, left + 4, 20, 2, 7, gold);
+      box(c, left + 8, 18, 2, 11, gold);
+    });
+    badge(right, this.sound.active("motion"), () => {
+      star(c, right + 2, 22, 7, gold);
+      for (let j = 0; j < 3; j++) box(c, right - 10, 17 + 5 * j, 5 - j, 2, cream);
+    });
+    if (typeof navigator.vibrate === "function") badge(right - 46, this.sound.active("vibration"), () => {
+      box(c, right - 51, 15, 10, 16, cream);
+      box(c, right - 49, 17, 6, 10, ink);
+      for (const dx of [-9, 7]) box(c, right - 46 + dx, 19, 2, 8, gold);
+    });
+    if (now < this.noticeUntil) label(c, 320, 19, this.notice);
+  }
+}

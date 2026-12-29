@@ -1,0 +1,310 @@
+import { buildingStats } from "./catalog";
+import { DUO_LAYOUT } from "./duo";
+import type { Building, GhostState, PublicMatchState } from "./types";
+import { box, coin, cream, gold, ink, panel, star } from "./defenseArt";
+import type { SceneSound } from "./sceneSound";
+
+type Pen = CanvasRenderingContext2D;
+type Point = { x: number; y: number };
+type Effect = Point & {
+  start: number;
+  duration: number;
+  kind: "coin" | "shot" | "laser" | "frost" | "burst" | "chips" | "love" | "combo" | "text" | "cast";
+  color: string;
+  target?: Point;
+  text?: string;
+};
+
+export const route = { brute: "#ff7955", frost: "#83ecff", shade: "#e895ff", corrosive: "#bdf956" };
+export const pads = DUO_LAYOUT.slots.map(cell => ({
+  cell, x: 320 + (cell.x - 32) * 48 + Math.sign(cell.x - 32) * 6, y: 190 + (cell.y - 16) * 48,
+}));
+
+// 展示用的纵向投影。门外压缩九格，门内为角色和八个安装位留足空间。
+const gate = DUO_LAYOUT.entry.y;
+export function laneY(y: number) {
+  return y <= gate ? 51 + (y - 5) * 42 / (gate - 5) : 93 + (y - gate) * 23;
+}
+
+export function label(c: Pen, x: number, y: number, text: string, color = cream, size = 12) {
+  c.font = 'bold ' + size + 'px "Microsoft YaHei", sans-serif';
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.lineWidth = 3;
+  c.lineJoin = "round";
+  c.strokeStyle = ink;
+  c.fillStyle = color;
+  c.strokeText(text, Math.round(x), Math.round(y));
+  c.fillText(text, Math.round(x), Math.round(y));
+}
+
+function line(c: Pen, from: Point, to: Point, color: string, width: number) {
+  c.beginPath();
+  c.moveTo(from.x, from.y);
+  c.lineTo(to.x, to.y);
+  c.lineWidth = width;
+  c.strokeStyle = color;
+  c.stroke();
+}
+
+export function targetInRange(b: Building, ghosts: GhostState[]) {
+  const r = buildingStats(b.kind, b.level).range;
+  if (!r || (b.frozen && !(b.kind === "laser" && b.level >= 3))) return [];
+  const distance = (g: GhostState) => Math.hypot(g.x - b.x, g.y - b.y);
+  const near = ghosts.filter(g => g.hp > 0 && g.mode === "attack" && distance(g) <= r);
+  return b.kind === "laser" ? near.sort((a, b) => distance(a) - distance(b)).slice(0, 1) : near;
+}
+
+export type Actor = Point & {
+  fromY: number; toY: number; moved: number; strike: number; hit: number; duration: number;
+};
+export type Gun = { angle: number; fired: number; repeat: boolean };
+
+export class Feedback {
+  readonly actors = new Map<string, Actor>();
+  readonly guns = new Map<string, Gun>();
+  private effects: Effect[] = [];
+  private spare: Effect[] = [];
+  doorHit = -Infinity;
+  scaredUntil = 0;
+  mobile = false;
+
+  constructor(readonly sound: SceneSound) {}
+
+  private add(kind: Effect["kind"], x: number, y: number, start: number, duration: number,
+    color: string, target?: Point, text?: string) {
+    if (this.sound.reduced && !["love", "combo", "cast"].includes(kind)) return;
+    if (this.effects.length >= (this.mobile ? 32 : 64)) {
+      if (kind === "shot" || kind === "burst") return;
+      this.spare.push(this.effects.shift()!);
+    }
+    const item = this.spare.pop() ?? {} as Effect;
+    item.kind = kind;
+    item.x = x;
+    item.y = y;
+    item.start = start;
+    item.duration = duration;
+    item.color = color;
+    item.target = target;
+    item.text = text;
+    this.effects.push(item);
+  }
+
+  private volley(prev: PublicMatchState, now: number) {
+    // 服务器在移动前齐射。用上一拍的位置和冻结计数，避免漏掉这一拍被击退的鬼。
+    for (const b of prev.dorms[0].buildings) {
+      const gun = this.guns.get(b.id);
+      const pad = pads.find(p => p.cell.x === b.x && p.cell.y === b.y);
+      if (!pad || !gun) continue;
+      const targets = targetInRange(b, prev.ghosts);
+      if (!targets.length) continue;
+      const frost = b.kind === "frost";
+      const laser = b.kind === "laser";
+      const kind = frost ? "frost" : laser ? "laser" : "shot";
+      const color = frost ? "#7feaff" : laser ? "#ff5688" : "#ffb135";
+      gun.fired = now;
+      gun.repeat = !frost && prev.duo!.team.rapidUntil > prev.elapsed;
+      if (kind !== "frost") this.sound.play(kind, b.level);
+      for (const [i, target] of targets.entries()) {
+        const a = this.actors.get(target.id);
+        if (!a) continue;
+        const angle = Math.atan2(a.y - pad.y, a.x - pad.x);
+        if (!i) gun.angle = angle + Math.PI / 2;
+        const x = pad.x + 18 * Math.cos(angle);
+        const y = pad.y + 18 * Math.sin(angle);
+        for (let n = 0; n <= Number(gun.repeat); n++) {
+          this.add(kind, x, y, now + n * 180, laser ? 230 : 320, color, a);
+        }
+      }
+    }
+  }
+
+  sync(prev: PublicMatchState | undefined, s: PublicMatchState, now: number) {
+    const d = s.dorms[0];
+    const team = s.duo!.team;
+    // 首帧、换局、回到前台后的大跨步均直接对齐权威状态，不补播过期演出。
+    if (!prev || s.roomId !== prev.roomId || s.elapsed < prev.elapsed ||
+      s.elapsed > prev.elapsed + 1 || prev.status === "ended" || document.hidden) {
+      prev = undefined;
+      this.effects.length = 0;
+      this.actors.clear();
+      this.guns.clear();
+      this.doorHit = -Infinity;
+      this.scaredUntil = 0;
+    }
+    const tick = prev && prev.elapsed < s.elapsed && s.wave === prev.wave;
+    if (tick && prev) this.volley(prev, now);
+    if (prev) {
+      const before = prev.dorms[0];
+      const prior = prev.duo!.team;
+      if (team.comboAt !== undefined && team.comboAt !== prior.comboAt) {
+        this.add("combo", 320, 95, now, 1000, "#fff4a9");
+        this.sound.play("combo");
+      }
+      if (team.revives < prior.revives) {
+        this.add("love", 320, 274, now, 1200, "#8fffd7", undefined, "救援成功");
+        this.sound.play("revive");
+      }
+      if (before.bedLevel < d.bedLevel) {
+        this.add("love", 320, 273, now, 1250, "#ffacc0", undefined, "好梦 Lv." + d.bedLevel);
+        this.sound.play("build", d.bedLevel);
+      }
+      if (before.doorLevel < d.doorLevel) {
+        this.add("burst", 320, 135, now, 550, gold);
+        this.sound.play("build", d.doorLevel);
+      }
+      if (d.doorHp < before.doorHp || d.bedHp < before.bedHp) {
+        const door = d.doorHp < before.doorHp;
+        if (door) this.doorHit = now;
+        this.scaredUntil = now + (d.doorHp ? 380 : 740);
+        this.add("chips", 320, door ? 137 : 274, now, 510, door ? "#ffba62" : "#ff947f");
+        this.sound.play("door");
+      }
+      for (const seat of [0, 1] as const) {
+        const earned = team.stats[seat].income - prior.stats[seat].income;
+        if (earned > 0) {
+          this.add("coin", seat ? 390 : 250, 279, now, 750, gold, undefined, "+" + earned);
+          this.sound.play("coin");
+        }
+      }
+    }
+    for (const id of this.guns.keys()) if (!d.buildings.some(b => b.id === id)) this.guns.delete(id);
+    for (const b of d.buildings) {
+      const pad = pads.find(p => p.cell.x === b.x && p.cell.y === b.y);
+      if (!pad) continue;
+      const gun = this.guns.get(b.id) ?? { angle: 0, fired: -Infinity, repeat: false };
+      this.guns.set(b.id, gun);
+      if (prev && (prev.dorms[0].buildings.find(old => old.id === b.id)?.level ?? 0) < b.level) {
+        this.add("burst", pad.x, pad.y, now, 490, cream);
+        this.sound.play("build", b.level);
+      }
+      const aim = targetInRange(b, s.ghosts)[0];
+      if (now - gun.fired > 400) gun.angle = Math.atan2(320 - pad.x, pad.y - laneY(aim?.y ?? gate));
+    }
+    for (const [id, a] of this.actors) {
+      if (s.ghosts.some(g => g.id === id && g.hp > 0)) continue;
+      if (prev && s.wave === prev.wave) this.add("burst", a.x, a.y, now + 100, 490, "#fecbff");
+      this.actors.delete(id);
+    }
+    let side = 0;
+    const boss = s.ghosts.some(g => !g.summonKind);
+    for (const g of s.ghosts) {
+      if (g.hp <= 0) continue;
+      const old = prev?.ghosts.find(p => p.id === g.id && p.level === g.level);
+      const y = laneY(g.y);
+      const a = (old && this.actors.get(g.id)) || {
+        x: 320, y, fromY: y, toY: y, moved: now, strike: -Infinity, hit: -Infinity, duration: 1,
+      };
+      // 同格召唤物只在画面上分列，进门后挤向中间过道，避免完全盖住前排塔。
+      const column = g.summonKind && boss ? side++ : -1;
+      const spread = Math.min(1, Math.max(0, (g.y - gate) / 2));
+      const gap = 42 + Math.floor(column / 2) % 3 * 29;
+      a.x = column === -1 ? 320 : 320 + (column % 2 ? 1 : -1) * Math.round(gap * (1 - spread * 0.44));
+      this.actors.set(g.id, a);
+      if (!old) {
+        if (prev) {
+          this.add("burst", a.x, y, now, 430, route[g.path]);
+          this.sound.play("ghost");
+        }
+        continue;
+      }
+      const cast = old.chargeLeft === 1 && !g.chargeLeft && g.mode === "attack" && g.rage === 0;
+      if (y !== a.toY) {
+        a.fromY = a.y;
+        a.toY = y;
+        a.moved = now;
+        a.duration = cast ? 180 : g.mode === "retreat" ? 560 : 850;
+      }
+      if (g.hp < old.hp) {
+        a.hit = now + (tick ? 105 : 0);
+        this.add("text", a.x + 17, a.y - 4, a.hit, 630, cream, undefined, "-" + Math.round(old.hp - g.hp));
+      }
+      if (g.chargeLeft && !old.chargeLeft) this.sound.play("charge");
+      if (cast) {
+        this.add("cast", a.x, a.y, now, 640, route[g.path], { x: 320, y: 137 });
+        this.sound.play("cast");
+      }
+      if (cast || (tick && !g.chargeLeft && g.mode === "attack" && old.y === g.y &&
+        (g.y === gate || g.y === DUO_LAYOUT.bed[0].y))) a.strike = now;
+      if (g.mode === "retreat" && g.mode !== old.mode) this.sound.play("ghost");
+    }
+  }
+
+  draw(c: Pen, now: number) {
+    const reduced = this.sound.reduced;
+    for (let i = this.effects.length - 1; i >= 0; i--) {
+      const e = this.effects[i];
+      const t = (now - e.start) / e.duration;
+      if (t >= 1) {
+        this.spare.push(e);
+        this.effects.splice(i, 1);
+        continue;
+      }
+      if (t < 0) continue;
+      const { x, y, color, target, kind } = e;
+      if (reduced) {
+        if (kind === "combo" || kind === "love") label(c, x, y - 22, e.text ?? "双人合击", color);
+        if (kind === "cast") label(c, x, y - 28, "强攻", color);
+        continue;
+      }
+      c.save();
+      c.globalAlpha = Math.min(1, (1 - t) * 3);
+      if (kind === "coin") {
+        const top = y - Math.sin(t * Math.PI * 0.81) * 21;
+        coin(c, x - 8, top);
+        label(c, x + 11, top, e.text!, gold, 11);
+      } else if (kind === "text") {
+        label(c, x + 16 * t, Math.max(9, y - 18 * t), e.text!, color);
+      } else if (kind === "combo") {
+        const u = Math.min(1, t * 3);
+        for (const side of [-1, 1]) {
+          const beam = side > 0 ? "#66ffdf" : "#ff799f";
+          const end = { x: x + side * (1 - u) * 42, y: 286 - u * 226 };
+          line(c, { x: x + 18 * side, y: 292 }, end, beam + "66", 11);
+          line(c, { x: x + 18 * side, y: 292 }, end, beam, 4);
+          star(c, end.x, end.y, 7, cream);
+        }
+        if (u === 1) {
+          for (let j = 0; j < 16; j++) {
+            const rad = (t - 0.33) * 155;
+            star(c, x + Math.cos(j * Math.PI / 8) * rad, 68 + Math.sin(j * Math.PI / 8) * rad * 0.6, 4, j % 2 ? cream : gold);
+          }
+          label(c, x, 42, "双人合击", color, 18);
+        }
+      } else if (kind === "love") {
+        for (let j = 0; j < 8; j++) {
+          const cx = x + (j - 3.5) * 15;
+          const cy = y + 44 - t * 74 + 7 * (j % 3);
+          box(c, cx - 4, cy, 3, 4, color);
+          box(c, cx + 1, cy, 3, 4, color);
+          box(c, cx - 2, cy + 2, 4, 4, color);
+          star(c, cx + 6, cy + 6, 2, cream);
+        }
+        label(c, x, y - 2 - t * 13, e.text!, color);
+      } else if (target) {
+        if (kind === "laser" || kind === "cast") {
+          line(c, e, target, color + "77", kind === "cast" ? 16 : 9);
+          line(c, e, target, color, 5);
+          line(c, e, target, cream, 2);
+        } else {
+          const at = (v: number) => ({ x: x + v * (target.x - x), y: y + v * (target.y - y) });
+          const p = Math.min(1, t * 1.8);
+          line(c, at(Math.max(0, p - 0.26)), at(p), color, 4);
+          star(c, at(p).x, at(p).y, 3, cream);
+        }
+        if (t < 0.5) star(c, x, y, 5, color);
+        else for (let k = 0; k < 5; k++) {
+          star(c, target.x + t * 16 * Math.sin(k * 1.26), target.y + t * 16 * Math.cos(k * 1.26), 2, k % 2 ? color : cream);
+        }
+      } else {
+        for (let j = 0; j < 10; j++) {
+          const px = x + Math.cos(j * 0.63) * (6 + t * 33);
+          const py = y + Math.sin(j * 0.63) * t * 28;
+          if (kind === "chips") panel(c, px, py + 44 * t * t, 5, 4, j % 2 ? color : "#894027", 1);
+          else star(c, px, py, j % 2 ? 2 : 4, color);
+        }
+      }
+      c.restore();
+    }
+  }
+}

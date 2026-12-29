@@ -26,7 +26,7 @@ import {
   type DormLayout,
   type MapView,
 } from "./catalog";
-import { DUO_MAP, DUO_LAYOUT } from "./duo";
+import { DuoStage } from "./duoStage";
 import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, PublicMatchState, PlayerState } from "./types";
 
 /** 地图选中目标（React 注入）：preview 为建造按钮悬停时的射程预览 */
@@ -120,6 +120,8 @@ interface PlayerVisual {
 
 export class GameScene extends Phaser.Scene {
   private snapshot?: PublicMatchState;
+  private duoStage?: DuoStage;
+  private initialized = false;
   private viewDormId?: string;
   /** 静态地图层：背景、走廊、围墙、房间地板与标签，只绘制一次 */
   private bgLayer?: Phaser.GameObjects.Container;
@@ -160,6 +162,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload(): void {
+    if (this.snapshot?.duo) return;
     this.load.spritesheet("ghost-atlas", "/assets/ghosts/ghost-atlas.webp", {
       frameWidth: 64,
       frameHeight: 64,
@@ -167,6 +170,30 @@ export class GameScene extends Phaser.Scene {
   }
 
   create(): void {
+    this.initialized = true;
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.releaseStage, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.releaseStage, this);
+    this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
+      const cell = this.cellFromPointer(pointer);
+      if (cell) this.cellClick?.(cell.x, cell.y);
+    });
+    if (this.snapshot?.duo) this.syncDuo(this.snapshot);
+    else if (this.snapshot) this.createLegacyLayers();
+  }
+
+  private releaseStage() {
+    this.initialized = false;
+    this.duoStage?.destroy();
+    this.duoStage = undefined;
+  }
+
+  private syncDuo(s: PublicMatchState) {
+    if (!this.initialized || !s.dorms.length) return;
+    this.duoStage ??= new DuoStage(this);
+    this.duoStage.setState(s, this.selection, this.selfId);
+  }
+
+  private createLegacyLayers() {
     this.bgLayer = this.add.container(0, 0);
     this.layer = this.add.container(0, 0);
     this.fxLayer = this.add.container(0, 0);
@@ -178,10 +205,6 @@ export class GameScene extends Phaser.Scene {
     cam.centerOn(MAP_WIDTH / 2, MAP_HEIGHT / 2);
     this.paintStatic();
     this.paint();
-    this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-      const cell = this.cellFromPointer(pointer);
-      if (cell) this.cellClick?.(cell.x, cell.y);
-    });
   }
 
   /**
@@ -204,6 +227,11 @@ export class GameScene extends Phaser.Scene {
         clientX = src.clientX;
         clientY = src.clientY;
       }
+    }
+    if (this.duoStage) {
+      const x = clientX === undefined ? pointer.x / this.scale.width : (clientX - rect.left) / rect.width;
+      const y = clientY === undefined ? pointer.y / this.scale.height : (clientY - rect.top) / rect.height;
+      return this.duoStage.pointer(x, y);
     }
     let gx: number;
     let gy: number;
@@ -240,6 +268,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   setState(s: PublicMatchState, viewDormId: string, selection?: SceneSelection | null): void {
+    if (s.duo) {
+      this.snapshot = s;
+      this.selection = selection ?? null;
+      this.syncDuo(s);
+      return;
+    }
     // 检测猛鬼掉血用于受击闪白
     for (const g of s.ghosts) {
       const prev = this.ghostPrevHp.get(g.id);
@@ -250,10 +284,11 @@ export class GameScene extends Phaser.Scene {
     this.snapshot = s;
     this.viewDormId = viewDormId;
     this.selection = selection ?? null;
-    const view = s.duo ? DUO_MAP : mapView(s.extraRooms);
+    const view = mapView(s.extraRooms);
     const mapChanged = view.key !== this.map.key;
     this.map = view;
-    if (!this.sys.isActive()) return;
+    if (!this.initialized) return;
+    if (!this.layer) return this.createLegacyLayers();
     if (mapChanged) {
       this.paintStatic();
       this.staticSig = "";
@@ -330,6 +365,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number): void {
+    if (this.duoStage) return this.duoStage.update(time);
+    if (!this.layer) return;
     // 服务端每秒广播权威坐标；客户端在相邻快照间按真实时间插值，快照仍是唯一权威来源。
     for (const visual of this.ghostVisuals.values()) {
       let x = visual.toX;
@@ -418,12 +455,6 @@ export class GameScene extends Phaser.Scene {
   /** 镜头跟随：存活时跟随自己角色；阵亡观战时跟随所观战宿舍的中心；边界处自动停在地图边缘 */
   private updateCamera(): void {
     const cam = this.cameras.main;
-    if (this.map === DUO_MAP) {
-      // 两端固定在同一扇房门，含进攻走廊、八个建筑位和双人床。
-      cam.setZoom(this.renderScale * 1.5);
-      cam.centerOn((DUO_LAYOUT.door.x + 0.5) * CELL, (DUO_LAYOUT.inside.y + 0.5) * CELL);
-      return;
-    }
     let tx = MAP_WIDTH / 2;
     let ty = MAP_HEIGHT / 2;
     const selfVisual = this.selfId ? this.playerVisuals.get(this.selfId) : undefined;
@@ -491,10 +522,6 @@ export class GameScene extends Phaser.Scene {
         g.lineStyle(1, 0x2e4663, 0.42);
         g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
       }
-    }
-    if (this.map === DUO_MAP) {
-      this.paintDormStatic(g, DUO_LAYOUT);
-      return;
     }
     // 走廊中轴引导线
     const vMid = ((CORRIDOR_MIN_X + CORRIDOR_MAX_X + 1) / 2) * CELL;
@@ -579,19 +606,6 @@ export class GameScene extends Phaser.Scene {
     const dpy = layout.door.y * CELL;
     g.fillStyle(0x182a3f, 1);
     g.fillRect(dpx, dpy, CELL, CELL);
-    if (layout === DUO_LAYOUT) {
-      for (const [index, slot] of layout.slots.entries()) {
-        const { px, py } = this.cellCenter(slot.x, slot.y);
-        g.fillStyle(0x15263a, 1);
-        g.fillRoundedRect(px - 14, py - 14, 28, 28, 4);
-        g.lineStyle(1.5, 0xffd36a, 0.85);
-        g.strokeRoundedRect(px - 14, py - 14, 28, 28, 4);
-        this.bgLayer?.add(this.label(px, py, `+${index + 1}`, {
-          fontSize: "12px", fontStyle: "bold", color: "#ffdd91",
-        }).setOrigin(0.5));
-      }
-      return;
-    }
     // 宿舍名 + 面积（格数）：放在第一块内部地板格左上角
     // 标签放在不压床的位置：找第一个「本格和右侧两格都不是床位」的地板格（小房间里床常在左上角）
     const isBed = (x: number, y: number) => layout.bed.some((b) => b.x === x && b.y === y);
@@ -664,16 +678,12 @@ export class GameScene extends Phaser.Scene {
         if (!dorm) continue;
         for (const b of dorm.buildings) {
           const c = this.cellCenter(b.x, b.y);
-          const live = s.ghosts.filter((ghost) => ghost.hp > 0 && (!s.duo || ghost.mode === "attack"));
+          const live = s.ghosts.filter((ghost) => ghost.hp > 0);
           const aim = live.sort(
             (a, b2) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
           )[0];
           this.paintBuilding(g, b, c.px, c.py, aim ? this.cellCenter(aim.x, aim.y) : undefined);
-          const frozen = s.duo ? b.frozen ?? 0 : dorm.frozen;
-          if (s.duo && frozen > 0) {
-            g.fillStyle(0x8cecff, 0.55);
-            g.fillCircle(c.px, c.py, 15);
-          }
+          const frozen = dorm.frozen;
           if ((b.kind === "turret" || b.kind === "laser") && aim && dorm.status === "active" && s.status === "playing") {
             const range = buildingStats(b.kind, b.level).range ?? 0;
             const firing = Math.hypot(aim.x - b.x, aim.y - b.y) <= range && (frozen <= 0 || (b.kind === "laser" && b.level >= 3));
@@ -1323,7 +1333,6 @@ export class GameScene extends Phaser.Scene {
           const c = this.cellCenter(prev.x, prev.y);
           this.spawnFx("defeat", c.px, c.py, prev.color);
           // 击退赏金飘字（与服务端同一个公式）
-          if (s.duo) continue; // 双人守夜的奖励以权威到账日志为准，撤退和消散不等于击杀。
           const coins = ghostKillBounty(prev.level, prev.summonKind).coins;
           this.spawnFloatText(c.px, c.py - 18, `击退 +${coins}金`, prev.summonKind ? "#ffe2a8" : "#ffd36a");
         }
