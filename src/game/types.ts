@@ -16,6 +16,7 @@ export type LootQuality = "common" | "rare" | "epic" | "legendary";
 export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item" | "lightning";
 
 export interface Building {
+  builtBy?: DuoSeat;
   id: string;
   /** 双人模式下本设施剩余冻结秒数。 */
   frozen?: number;
@@ -40,6 +41,7 @@ export interface Loot {
 }
 
 export interface PlayerState {
+  duoSeat?: DuoSeat;
   /** 双人模式专属个人钱包，旧存档仍使用宿舍资源。 */
   coins?: number;
   id: string;
@@ -160,14 +162,50 @@ export interface DormState {
   inventory: Loot[];
 }
 
+export type DuoSeat = 0 | 1;
+export type DuoSkill = "guard" | "rapid";
+export type DuoSignal = "bed" | "door" | "combo";
+export type DuoBoon = "sleep" | "thorns" | "double" | "ice" | "lastStand" | "sync" | "supply" | "shelter" | "rally";
+export interface DuoStats {
+  income: number;
+  damage: number;
+  repair: number;
+  revives: number;
+}
+
+/** 按床位保留技能、贡献与救援，不随玩家数组顺序或重连改变。时间均为对局秒，联动额外核对服务端毫秒。 */
+export interface DuoTeam {
+  skills: [DuoSkill, DuoSkill];
+  readyAt: Record<DuoSkill, number>;
+  guardUntil: number;
+  rapidUntil: number;
+  comboReadyAt: number;
+  lastCast?: { seat: DuoSeat; at: number; ms: number; skill: DuoSkill };
+  comboAt?: number;
+  swap?: { seat: DuoSeat; until: number };
+  swapped: boolean;
+  revives: number;
+  crisisUntil: number;
+  bedShieldUntil: number;
+  offer?: { wave: number; seat: DuoSeat; choices: DuoBoon[]; until: number };
+  picks: { seat: DuoSeat; boon: DuoBoon; wave: number; auto: boolean; name: string }[];
+  lastStandUsed?: boolean;
+  signal?: { seat: DuoSeat; kind: DuoSignal; until: number };
+  incomeTenths: [number, number];
+  signalReadyAt: [number, number];
+  bedUp?: { seat: DuoSeat; from: number; to: number; until: number };
+  stats: [DuoStats, DuoStats];
+}
+
 /** 仅双人守夜存档携带。没有此字段的六宿舍和早期单间存档仍走原迁移逻辑。 */
 export interface DuoState {
+  team: DuoTeam;
   endless: boolean;
   waveStartedAt: number;
   /** 主猛鬼第一次进化时确定，本局保留。 */
   path?: GhostPath;
   /** 私房中途补人延用空席的进度，离开再加入不能重复领钱或复活。 */
-  vacancies: { coins: number; alive: boolean }[];
+  vacancies: { coins: number; alive: boolean; seat?: DuoSeat }[];
 }
 
 /** 整局对局状态（服务端权威）。 */
@@ -217,6 +255,11 @@ export type PublicMatchState = Omit<MatchState, "rngState" | "players"> & {
 };
 
 export type ClientAction =
+  | { type: "skill"; skill: DuoSkill }
+  | { type: "swap-skill" }
+  | { type: "pick-boon"; wave: number; boon: DuoBoon }
+  | { type: "revive" }
+  | { type: "signal"; kind: DuoSignal }
   | { type: "ready" }
   | { type: "start" }
   | { type: "spectate"; dormId: string | null }

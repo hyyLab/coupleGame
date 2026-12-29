@@ -880,6 +880,8 @@ describe("P2 双人守夜 · 固定种子", () => {
     await send(room, a, tower);
     await send(room, b, bed);
     await advance(room, 10);
+    await send(room, a, { type: "skill", skill: "guard" });
+    expect(lastState(b).duo!.team).toMatchObject({ guardUntil: 15, readyAt: { guard: 34 } });
     const before = lastState(b);
     expect(before.dorms).toHaveLength(1);
     expect(before.ghosts.length).toBeGreaterThan(0);

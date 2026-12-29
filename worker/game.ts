@@ -80,8 +80,9 @@ import type {
 import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/game/types";
 
 import { DUO_LAYOUT, DUO_MAP, DUO_WAVES } from "../src/game/duo";
-import { continueEndless, tickDuo, vacateDuo } from "./game/duo";
-import { seatDuo, spendDuo } from "./game/duo-economy";
+import { newTeam } from "./game/duo-team";
+import { actDuo, continueEndless, tickDuo, vacateDuo } from "./game/duo";
+import { seatDuo } from "./game/duo-economy";
 import { MAX_LOG, nextRand, pushLog } from "./game/shared";
 export { nextRand, pushLog };
 
@@ -130,7 +131,7 @@ export function createDorm(layout: DormLayout): DormState {
 export function createMatch(roomId: string, rules: "classic" | "duo" = "classic"): MatchState {
   const duo = rules === "duo";
   return {
-    ...(duo ? { duo: { endless: false, waveStartedAt: 0, vacancies: [] } } : {}),
+    ...(duo ? { duo: { team: newTeam(), endless: false, waveStartedAt: 0, vacancies: [] } } : {}),
     roomId,
     status: "lobby",
     endReason: null,
@@ -779,6 +780,8 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
     return {
       ...fresh, ...saved, roomId,
       duo: { ...fresh.duo!, ...saved.duo },
+      players: (saved.players ?? []).map((p, i) => saved.status === "lobby" || p.duoSeat !== undefined
+        ? p : { ...p, duoSeat: i === 0 ? 0 : 1 }),
       dorms: [{ ...fresh.dorms[0], ...saved.dorms?.[0], id: DUO_LAYOUT.id }],
     };
   }
@@ -2617,7 +2620,10 @@ function resetMatch(s: MatchState): void {
     }));
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
   const fresh = createMatch(s.roomId, s.duo ? "duo" : "classic");
-  if (s.duo) for (const h of humans) delete h.coins;
+  if (s.duo) for (const h of humans) {
+    delete h.coins;
+    delete h.duoSeat;
+  }
   Object.assign(s, fresh, keep, { players: humans });
   s.log.unshift(s.duo ? "宿舍已重置，点击继续即可开始守夜" : "宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
 }
@@ -2631,7 +2637,7 @@ function requirePlayer(s: MatchState, id: string): PlayerState {
   return p;
 }
 
-export function applyAction(s: MatchState, id: string, a: ClientAction): void {
+export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.elapsed * 1000): void {
   const p = requirePlayer(s, id);
   if (p.isAI) throw new Error("AI 不能执行玩家操作");
 
@@ -2664,7 +2670,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
     if (!s.duo) throw new Error("旧版不支持此指令");
     return continueEndless(s);
   }
-  if (s.duo) return spendDuo(s, p, a);
+  if (s.duo) return actDuo(s, p, a, now);
   if (a.type === "spectate") {
     if (a.dormId !== null && !s.dorms.some((d) => d.id === a.dormId)) throw new Error("宿舍不存在");
     if (p.alive && s.status === "playing") throw new Error("尚未阵亡，无法观战");

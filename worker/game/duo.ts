@@ -1,29 +1,37 @@
 import { ghostKillBounty } from "../../src/game/catalog";
 import { DUO_DAWN, DUO_FINAL_WAVE, DUO_WAVES } from "../../src/game/duo";
-import type { GhostPath, MatchState, PlayerState } from "../../src/game/types";
-import { fightDuo, spawnDuoWave } from "./duo-combat";
-import { awardDuo, produceDuo } from "./duo-economy";
+import type { ClientAction, GhostPath, GhostState, MatchState, PlayerState } from "../../src/game/types";
+import { expireBoons, offerBoons, pickBoon } from "./duo-boons";
+import { castSkill, revive, sendSignal, swapSkill } from "./duo-team";
+import { comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
+import { awardDuo, produceDuo, spendDuo } from "./duo-economy";
 import { nextRand, pushLog } from "./shared";
 
 const ROUTES: GhostPath[] = ["brute", "frost", "corrosive", "shade"];
+// 诡影还会掉落分身赏金，狂暴的瞬时撞门压力最高。
+const ROUTE_REWARD: Record<GhostPath, number> = { brute: 1.2, frost: 1, corrosive: 1.1, shade: 0.9 };
 const ENDLESS_BREAK = 6;
 
-/** 床铺和存活判定优先于同一秒的天亮结算。 */
+/** 两人都倒下仍可支援，只有床毁判负，优先于同一秒的天亮结算。 */
 function lost(s: MatchState): boolean {
   const d = s.dorms[0];
-  if (d.bedHp > 0 && s.players.some(p => p.alive)) return false;
+  if (d.bedHp > 0) return false;
   d.status = "failed";
   for (const p of s.players) p.alive = p.inBed = false;
   s.status = "ended";
-  s.endReason = d.bedHp <= 0 ? "bed-destroyed" : "all-humans-dead";
+  s.endReason = "bed-destroyed";
   s.interLeft = 0;
-  pushLog(s, `${d.bedHp <= 0 ? "双人床被摧毁" : "守夜人全部倒下"}，第 ${s.wave} 波失守。`);
+  pushLog(s, `双人床被摧毁，第 ${s.wave} 波失守。`);
   return true;
 }
 
 export function vacateDuo(s: MatchState, removed: PlayerState[]): void {
   if (s.status === "lobby") return;
-  for (const p of removed) s.duo!.vacancies.push({ alive: p.alive, coins: p.coins ?? 0 });
+  for (const p of removed) s.duo!.vacancies.push({ seat: p.duoSeat, alive: p.alive, coins: p.coins ?? 0 });
+  delete s.duo!.team.signal;
+  delete s.duo!.team.bedUp;
+  delete s.duo!.team.swap;
+  delete s.duo!.team.lastCast;
   if (s.status === "playing") lost(s);
 }
 
@@ -36,6 +44,7 @@ function beginWave(s: MatchState, wave: number): void {
   if (wave > 1) duo.path ??= ROUTES[Math.floor(nextRand(s) * ROUTES.length)];
   pushLog(s, `第 ${wave} 波来袭！`);
   spawnDuoWave(s, duo.path ?? "brute");
+  offerBoons(s);
 }
 
 function breakBeforeEndlessWave(s: MatchState): void {
@@ -59,6 +68,7 @@ export function continueEndless(s: MatchState): void {
 export function tickDuo(s: MatchState): void {
   if (lost(s)) return;
   const duo = s.duo!;
+  expireBoons(s);
   produceDuo(s);
   if (duo.endless && s.interLeft > 0) {
     if (--s.interLeft === 0) beginWave(s, s.wave + 1);
@@ -82,9 +92,34 @@ export function tickDuo(s: MatchState): void {
   fightDuo(s);
   if (lost(s)) return;
 
+  settleCombat(s, boss, attacking);
+}
+
+export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
+  if (s.status !== "playing" || p.duoSeat === undefined || p.connected === false) throw new Error("请先进入对局");
+  switch (a.type) {
+    case "signal": return sendSignal(s, p, a.kind);
+    case "revive": return revive(s, p);
+    case "pick-boon": return pickBoon(s, p, a.wave, a.boon);
+    case "swap-skill": return swapSkill(s, p);
+    case "skill": {
+      if (!castSkill(s, p, a.skill, now)) return;
+      const boss = s.ghosts.find(g => !g.summonKind);
+      const attacking = boss?.mode === "attack";
+      comboStrike(s);
+      if (s.duo!.waveStartedAt) settleCombat(s, boss, attacking);
+      return;
+    }
+    default: return spendDuo(s, p, a);
+  }
+}
+
+function settleCombat(s: MatchState, boss: GhostState | undefined, attacking: boolean) {
+  const next = DUO_WAVES[s.wave];
+  const duo = s.duo!;
   const defeated = boss && boss.hp <= 0 && s.wave >= DUO_FINAL_WAVE;
   if (defeated || (attacking && boss?.mode === "retreat")) {
-    const bonus = ghostKillBounty(s.wave).coins;
+    const bonus = Math.round(ghostKillBounty(s.wave).coins * ROUTE_REWARD[boss!.path]);
     awardDuo(s, bonus);
     pushLog(s, `击退猛鬼，每人获得 ${bonus} 金币！`);
   }

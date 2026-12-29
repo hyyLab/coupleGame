@@ -644,7 +644,7 @@ export default function App() {
   const bedUpgradeBlocked = !myDorm || myDorm.coins < bedUpgradeCost(myDorm.bedLevel);
 
   return (
-    <main className="shell match-shell">
+    <main className={`shell match-shell${s.duo && s.status !== "lobby" ? " duo-match" : ""}`}>
       <Header conn={conn} detail={connDetail} onLeave={leave} room={s.roomId} />
 
       {s.status === "lobby" ? (
@@ -654,7 +654,7 @@ export default function App() {
             <div className="how-to-play">
               <b>两个人，一间宿舍，守到天亮</b>
               <p>金币各自花，床、门和建筑一起用。开局试试一人升床，一人点门边的空位建连发炮塔。</p>
-              <small>击退奖励自动到账，波次之间保留所有升级。床被摧毁或两人都倒下就会失守。</small>
+              <small>两人在 3 秒内先后释放技能可触发合击。倒下后仍能支援搭档，守住双人床就有机会翻盘。</small>
             </div>
           ) : (
           <div className="how-to-play">
@@ -675,7 +675,7 @@ export default function App() {
         </section>
       ) : s.duo ? (
         <DuoMatch
-          state={s} selfId={selfId} canBuild={canBuild && conn === "connected"}
+          state={s} selfId={selfId} connected={conn === "connected"} canBuild={canBuild && conn === "connected"}
           mountRef={mountRef} selection={selection} setPreview={setPreviewKind}
           selectCell={handleCellClick} clear={() => setSelection(null)} act={act}
         />

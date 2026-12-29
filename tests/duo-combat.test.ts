@@ -216,7 +216,10 @@ describe("双人宿舍的进化与战斗", () => {
     expect(imp.y).toBe(DUO_LAYOUT.bed[0].y);
     expect(d.bedHp).toBeLessThan(d.bedMaxHp);
     expect(s.players.filter(p => p.alive)).toHaveLength(1);
-    step(s, 8);
+    const afterDown = d.bedHp;
+    step(s, 4);
+    expect(d.bedHp).toBe(afterDown); // 倒下后的四秒救援窗口
+    step(s, 6);
     expect(s.players.every(p => !p.alive)).toBe(true);
     expect(d.bedHp).toBeGreaterThan(0);
   });

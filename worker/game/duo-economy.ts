@@ -9,8 +9,8 @@ import { pushLog } from "./shared";
 
 export function seatDuo(s: MatchState, p: PlayerState): void {
   const seat = s.duo!.vacancies.shift();
-  const bed = DUO_LAYOUT.bed.find(cell => !s.players.some(other =>
-    other !== p && other.dormId === DUO_LAYOUT.id && other.x === cell.x + 0.5))!;
+  p.duoSeat = seat?.seat ?? (s.players.some(other => other !== p && other.duoSeat === 0) ? 1 : 0);
+  const bed = DUO_LAYOUT.bed[p.duoSeat];
   Object.assign(p, {
     coins: seat?.coins ?? DUO_START_COINS, alive: seat?.alive ?? true, inBed: seat?.alive ?? true,
     dormId: DUO_LAYOUT.id, x: bed.x + 0.5, y: bed.y + 0.5, moveDx: 0, moveDy: 0, moveTarget: null,
@@ -20,19 +20,37 @@ export function seatDuo(s: MatchState, p: PlayerState): void {
 /** 金币只进个人钱包，搭档的操作不接触本人的余额。 */
 export function awardDuo(s: MatchState, amount: number): void {
   for (const p of s.players) {
-    if (p.alive && p.inBed && p.dormId === DUO_LAYOUT.id) p.coins = (p.coins ?? 0) + amount;
+    if (p.alive && p.inBed && p.dormId === DUO_LAYOUT.id) {
+      p.coins = (p.coins ?? 0) + amount;
+      s.duo!.team.stats[p.duoSeat!].income += amount;
+    }
   }
 }
 
 export function produceDuo(s: MatchState): void {
   const d = s.dorms[0];
-  awardDuo(s, duoIncome(d));
+  // 用十分之一金币累计床铺加成，钱包始终为整数，小数余量随席位保存。
+  const tenths = s.duo!.team.incomeTenths;
+  const rate = Math.round(duoIncome(d, s.duo) * 10);
+  for (const p of s.players) {
+    if (!p.alive || !p.inBed) continue;
+    const seat = p.duoSeat!;
+    const total = tenths[seat] + rate;
+    tenths[seat] = total % 10;
+    const earned = Math.floor(total / 10);
+    p.coins = (p.coins ?? 0) + earned;
+    s.duo!.team.stats[seat].income += earned;
+  }
   if (d.doorHp <= 0) return;
   const critical = d.doorHp < d.doorMaxHp * 0.3;
   for (const b of d.buildings) {
     if (b.kind !== "repair") continue;
     const hp = buildingStats(b.kind, b.level).repair!;
-    d.doorHp = Math.min(d.doorMaxHp, d.doorHp + hp * (b.level >= 5 && critical ? 2 : 1));
+    const repaired = Math.min(d.doorMaxHp - d.doorHp, hp * (b.level >= 5 && critical ? 2 : 1));
+    d.doorHp += repaired;
+    const first = b.builtBy === undefined ? Math.ceil(repaired / 2) : b.builtBy === 0 ? repaired : 0;
+    s.duo!.team.stats[0].repair += first;
+    s.duo!.team.stats[1].repair += repaired - first;
   }
 }
 
@@ -62,7 +80,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       const info = DUO_BUILDINGS[a.kind];
       const hp = buildingMaxHp(a.kind, 1);
       pay(p, info.cost);
-      d.buildings.push({ id: `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
+      d.buildings.push({ builtBy: p.duoSeat, id: `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
       pushLog(s, `${p.name} 建造了${info.name}`);
       return;
     }
@@ -81,14 +99,17 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       checkLevel(a.expectedLevel, d.bedLevel);
       if (d.bedLevel >= DUO_BEDS.length) throw new Error("床铺已满级");
       pay(p, DUO_BEDS[d.bedLevel - 1].cost);
+      const from = duoIncome(d, s.duo);
       d.bedLevel++;
-      pushLog(s, `${p.name} 升级到${DUO_BEDS[d.bedLevel - 1].name}，每人 +${duoIncome(d)} 金币/秒`);
+      s.duo!.team.bedUp = { seat: p.duoSeat!, from, to: duoIncome(d, s.duo), until: s.elapsed + 5 };
+      pushLog(s, `${p.name} 升级到${DUO_BEDS[d.bedLevel - 1].name}，每人 +${duoIncome(d, s.duo)} 金币/秒`);
       return;
     }
     case "upgrade-door": {
       checkLevel(a.expectedLevel, d.doorLevel);
       if (d.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
       pay(p, doorUpgradeCost(d.doorLevel));
+      s.duo!.team.stats[p.duoSeat!].repair += d.doorMaxHp - d.doorHp;
       d.doorLevel++;
       d.doorMaxHp += DOOR_UPGRADE_HP;
       d.doorHp = d.doorMaxHp;

@@ -212,7 +212,7 @@ export class GameRoom {
       return this.whisper(ws, "请等待双方在线后自动倒计时开局");
     } else {
       try {
-        applyAction(this.game, player.id, action);
+        applyAction(this.game, player.id, action, now);
         if (action.type === "endless") this.lastLogicAt = now;
         // 道具击退最后一只鬼也会直接回大厅。
         if (this.game.status === "lobby") this.meta.waitForContinue = true;

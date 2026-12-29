@@ -5,14 +5,16 @@ import {
 } from "../game/catalog";
 import {
   DUO_BEDS, DUO_BUILDINGS, DUO_DAWN, DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES,
-  duoIncome, type DuoKind,
+  duoBedIncome, duoFactoryIncome, duoIncome, type DuoKind,
 } from "../game/duo";
 import type { SceneSelection } from "../game/GameScene";
 import type { BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
+import { DuoPicks, DuoTeam, DuoResults } from "./DuoTeam";
 
 interface Props {
   state: PublicMatchState;
   selfId: string;
+  connected: boolean;
   canBuild: boolean;
   mountRef: RefObject<HTMLDivElement | null>;
   selection: SceneSelection | null;
@@ -32,9 +34,9 @@ function clock(seconds: number) {
 }
 
 function effect(kind: DuoKind, level: number) {
-  const { damage, slow, range, repair, coins } = buildingStats(kind, level);
+  if (kind === "generator") return `每人 +${duoFactoryIncome(level)} 金币/秒`;
+  const { damage, slow, range, repair } = buildingStats(kind, level);
   if (repair) return `修门 +${repair}/秒${level === 5 ? "，危急时翻倍" : ""}`;
-  if (coins) return `每人 +${coins} 金币/秒`;
   const base = slow ? `减速 ${Math.round(slow * 100)}%` : `伤害 ${damage}/秒`;
   return `${base} · ${range?.toFixed(1)} 格`;
 }
@@ -121,7 +123,7 @@ export function DuoMatch(props: Props) {
       <section className="hud resource-hud">
         <div><small>当前宿舍</small><b>{dorm.name}</b></div>
         <div><small>我的金币</small><b>◈ {coins}</b></div>
-        <div><small>每秒收入</small><b>+{!ended && me?.alive && me.inBed ? duoIncome(dorm) : 0}</b></div>
+        <div><small>每秒收入</small><b>+{!ended && me?.alive && me.inBed ? duoIncome(dorm, s.duo) : 0}</b></div>
         <div><small>搭档金币</small><b>{partner ? `◈ ${partner.coins}` : "空席"}</b></div>
         <div><small>房门 Lv{doorLevel}</small><b>{Math.ceil(dorm.doorHp)}/{dorm.doorMaxHp}</b></div>
         <div><small>{bed.name} Lv{bedLevel}</small><b>{Math.ceil(dorm.bedHp)}/{dorm.bedMaxHp}</b></div>
@@ -135,7 +137,7 @@ export function DuoMatch(props: Props) {
         <div className="game-title">
           <div>
             <h2>{wave} · {minions} 只小鬼</h2>
-            <span>点击门口的编号建造，点已有建筑升级。金币各自花，防线一起用。</span>
+            <span>点编号建造，点建筑升级。两人在 3 秒内先后释放技能可触发合击。</span>
           </div>
           <span className={`tag ${ended ? won ? "won" : "lost" : "playing"}`}>{phase}</span>
         </div>
@@ -159,46 +161,48 @@ export function DuoMatch(props: Props) {
             </span>
           ))}
         </div>
+        <DuoPicks state={s} />
       </section>
 
       <aside className="side-column">
         <section className="columns action-columns">
           {ended ? (
-            <div className="panel result-banner">
+            <div className="panel result-banner duo-results">
               <h2>{won ? "守夜成功" : "宿舍失守"}</h2>
               <p>{s.endReason === "dawn" ? "天亮了" : s.endReason === "boss-defeated" ? "击退最终猛鬼"
                 : s.endReason === "bed-destroyed" ? "双人床被摧毁" : "守夜人全部倒下"} · 第 {s.wave} 波 · {clock(s.elapsed)}</p>
+              <DuoResults state={s} selfId={selfId} />
               <div className="actions">
-                {won && <button disabled={!partner?.connected} onClick={() => act({ type: "endless" })}>继续无尽</button>}
-                <button className="secondary" disabled={!partner} onClick={() => act({ type: "restart" })}>再来一局</button>
+                {won && <button disabled={!props.connected || !partner?.connected} onClick={() => act({ type: "endless" })}>继续无尽</button>}
+                <button className="secondary" disabled={!props.connected || !partner} onClick={() => act({ type: "restart" })}>再来一局</button>
               </div>
               {!partner?.connected && <small>等待搭档回来，或退出房间重新组队。</small>}
             </div>
-          ) : !me?.alive ? (
-            <div className="panel"><h2>你已倒下</h2><p>搭档仍在守夜，正在观战。</p></div>
-          ) : (
+          ) : <DuoTeam state={s} selfId={selfId} connected={props.connected} act={act} />}
+          {!ended && me?.alive && (
             <>
-              {selection?.kind === "slot" && <BuildingPanel {...props} />}
-              <div className="panel context-actions">
-                <div className="context-head">
-                  <div>
-                    <b>{bed.name} · 每人 +{bed.income}/秒</b>
-                    <small>{nextBed ? `下一级 · ${nextBed.name} · 每人 +${nextBed.income}/秒` : "已达到最高等级"}</small>
+              {selection?.kind === "slot" ? <BuildingPanel {...props} /> : (
+                <div className="panel context-actions duo-upgrades">
+                  <div className="context-head">
+                    <div>
+                      <b>{bed.name} · 每人 +{duoBedIncome(bedLevel, s.duo)}/秒</b>
+                      <small>{nextBed ? `下一级 · ${nextBed.name} · 每人 +${duoBedIncome(bedLevel + 1, s.duo)}/秒` : "已达到最高等级"}</small>
+                    </div>
                   </div>
+                  <div className="actions">
+                    <button className="upgrade-bed" disabled={!canBuild || !nextBed || coins < bed.cost}
+                      onClick={() => act({ type: "upgrade-bed", expectedLevel: bedLevel })}>
+                      {nextBed ? `升级床铺 · ${bed.cost} 金币` : "床铺已满级"}
+                    </button>
+                    <button className="upgrade-door secondary" disabled={!canBuild || dorm.doorHp <= 0 || coins < doorCost}
+                      onClick={() => act({ type: "upgrade-door", expectedLevel: doorLevel })}>
+                      {dorm.doorHp > 0 ? `升级房门 · ${doorCost} 金币` : "房门已破"}
+                    </button>
+                  </div>
+                  <p className="map-hint">{dorm.doorHp > 0 ? `房门升级后耐久上限 +${DOOR_UPGRADE_HP} 并回满。${doorBuffText(doorLevel)}` : "房门已破，紧急加固可临时保护双人床。"}</p>
                 </div>
-                <div className="actions">
-                  <button className="upgrade-bed" disabled={!canBuild || !nextBed || coins < bed.cost}
-                    onClick={() => act({ type: "upgrade-bed", expectedLevel: bedLevel })}>
-                    {nextBed ? `升级床铺 · ${bed.cost} 金币` : "床铺已满级"}
-                  </button>
-                  <button className="upgrade-door secondary" disabled={!canBuild || dorm.doorHp <= 0 || coins < doorCost}
-                    onClick={() => act({ type: "upgrade-door", expectedLevel: doorLevel })}>
-                    {dorm.doorHp > 0 ? `升级房门 · ${doorCost} 金币` : "房门已破"}
-                  </button>
-                </div>
-                <p className="map-hint">房门升级后耐久上限 +{DOOR_UPGRADE_HP} 并回满。{doorBuffText(doorLevel)}</p>
-              </div>
-              <div className="panel economy-panel">
+              )}
+              <div className="panel economy-panel duo-slots">
                 <h2>建筑位</h2>
                 <div className="loot-legend">
                   {DUO_LAYOUT.slots.map(({ x, y }, i) => {

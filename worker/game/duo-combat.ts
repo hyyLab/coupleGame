@@ -1,15 +1,17 @@
 import {
   buildingStats, doorDefenseMult, ghostKillBounty, GHOST_HEAL_RATE, GHOST_RETREAT_RATIO,
 } from "../../src/game/catalog";
-import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES } from "../../src/game/duo";
+import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
 import { awardDuo } from "./duo-economy";
-import { pushLog } from "./shared";
+import { nextRand, pushLog } from "./shared";
 
 // 每波的压力与双方可用的发育时间对应。第一波只有小鬼，最后一波后进入无尽成长。
 const BOSS_HP = [0, 2200, 5200, 9800, 16000, 24000, 34000, 52000];
 const BOSS_ATTACK = [0, 24, 36, 54, 72, 96, 128, 164];
 const IMP_HP = [180, 240, 450, 750, 1000, 1350, 1700, 2200];
+// 狂暴有重击、诡影有分身，略降普攻。寒霜控制期间仍可修门，补强后期压力。
+const ROUTE_POWER: Record<GhostPath, number> = { brute: 0.94, frost: 1.18, corrosive: 1.08, shade: 0.95 };
 const WARNING: Record<GhostPath, string> = {
   brute: "重击房门", frost: "冻结半数炮塔", corrosive: "腐蚀房门", shade: "突进并召唤分身",
 };
@@ -20,7 +22,7 @@ function enemy(s: MatchState, path: GhostPath, kind?: GhostSummonKind, index = 0
   const n = Math.min(s.wave, DUO_FINAL_WAVE) - 1;
   const endless = Math.max(0, s.wave - DUO_FINAL_WAVE);
   const hp = Math.round((kind === "imp" ? IMP_HP[n] : BOSS_HP[n] * (kind ? 0.1 : 1)) * 1.2 ** endless);
-  const atk = kind === "imp" ? 10 + n * 2 : BOSS_ATTACK[n] * (kind ? 0.45 : 1);
+  const atk = kind === "imp" ? 10 + n * 2 : BOSS_ATTACK[n] * ROUTE_POWER[path] * (kind ? 0.45 : 1);
   return {
     id: kind ? `${kind}-${s.wave}-${s.elapsed}-${index}` : "boss",
     hp, maxHp: hp, attack: Math.round(atk * 1.15 ** endless),
@@ -54,13 +56,31 @@ function distance(b: Building, g: GhostState) {
   return Math.hypot(b.x - g.x, b.y - g.y);
 }
 
+/** 只计实际损失。齐射按各席位伤害占比分摊，反伤、合击及旧存档建筑平分。 */
+function damageGhost(s: MatchState, g: GhostState, amount: number, share = 0.5) {
+  const floor = !g.summonKind && s.wave < DUO_FINAL_WAVE ? 1 : 0;
+  const hit = Math.min(Math.max(0, g.hp - floor), Math.round(amount));
+  g.hp -= hit;
+  const first = Math.round(hit * share);
+  const stats = s.duo!.team.stats;
+  stats[0].damage += first;
+  stats[1].damage += hit - first;
+  return hit;
+}
+
 // 先结算全部装置，再让存活的鬼行动。激光只选一个目标，连发炮塔覆盖范围内所有目标。
 function fire(s: MatchState) {
   const buildings = s.dorms[0].buildings;
   const targets = s.ghosts.filter(g => g.mode === "attack" && g.hp > 0);
   const chill = new Map<GhostState, number>();
   const brittle = new Set<GhostState>();
-  const hits = new Map<GhostState, number>();
+  const hits = new Map<GhostState, { damage: number; first: number }>();
+  function aim(b: Building, g: GhostState, damage: number) {
+    const hit = hits.get(g) ?? { damage: 0, first: 0 };
+    hit.damage += damage;
+    hit.first += b.builtBy === undefined ? damage / 2 : b.builtBy === 0 ? damage : 0;
+    hits.set(g, hit);
+  }
   for (const b of buildings) {
     if (b.kind !== "frost" && b.kind !== "turret" && b.kind !== "laser") continue;
     const stats = buildingStats(b.kind, b.level);
@@ -79,37 +99,60 @@ function fire(s: MatchState) {
       if (b.kind !== "laser" || b.level < 3) continue;
       damage *= 0.5;
     }
+    let shots = s.duo!.team.rapidUntil > 0 && s.duo!.team.rapidUntil >= s.elapsed ? 2 : 1;
+    if (near.length && hasBoon(s.duo, "double")) {
+      const base = shots;
+      for (let i = 0; i < base; i++) if (nextRand(s) < 0.3) shots++;
+    }
+    damage *= shots;
     if (b.kind === "laser") {
       const g = near.sort((a, c) => distance(b, a) - distance(b, c))[0];
       if (!g) continue;
       if (b.level >= 5 && !g.summonKind) damage *= 1.3;
-      hits.set(g, (hits.get(g) ?? 0) + damage);
+      aim(b, g, damage);
     } else {
       for (const g of near) {
         let hit = damage;
         if (b.level >= 3 && g.summonKind) hit *= 2;
         if (b.level >= 5 && g.hp < g.maxHp * 0.3) hit *= 1.5;
-        hits.set(g, (hits.get(g) ?? 0) + hit);
+        aim(b, g, hit);
       }
     }
   }
-  for (const [g, damage] of hits) {
-    g.hp = Math.max(0, g.hp - Math.round(damage * (brittle.has(g) ? 1.15 : 1)));
+  for (const [g, { damage, first }] of hits) {
+    const ice = chill.has(g) && hasBoon(s.duo, "ice") ? 1.35 : 1;
+    damageGhost(s, g, damage * ice * (brittle.has(g) ? 1.15 : 1), first / damage);
   }
   return chill;
 }
 
-function hitDoor(s: MatchState, d: DormState, damage: number) {
+function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
+  if (s.duo!.team.guardUntil > 0 && s.duo!.team.guardUntil >= s.elapsed) return;
   const amount = damage * doorDefenseMult(d.doorLevel);
-  d.doorHp = Math.max(0, d.doorHp - Math.round(amount));
-  if (!d.doorHp) pushLog(s, "房门被撞破，猛鬼闯入宿舍！");
+  const t = s.duo!.team;
+  const before = d.doorHp;
+  d.doorHp = Math.max(0, before - Math.round(amount));
+  if (!t.lastStandUsed && d.doorHp <= d.doorMaxHp / 4 && hasBoon(s.duo, "lastStand")) {
+    t.lastStandUsed = true;
+    d.doorHp = Math.max(1, d.doorHp);
+    t.guardUntil = s.elapsed + 8;
+    pushLog(s, "绝处逢生！房门免伤 8 秒");
+  }
+  if (hasBoon(s.duo, "thorns")) {
+    damageGhost(s, g, (before - d.doorHp) * 0.6);
+    if (!g.summonKind) withdrawing(s, g);
+  }
+  if (!d.doorHp) {
+    t.crisisUntil = s.elapsed + 8;
+    pushLog(s, "房门被撞破！8 秒危机期内床铺减伤 75%");
+  }
 }
 
 function cast(s: MatchState, g: GhostState, d: DormState) {
   pushLog(s, `${DUO_ROUTES[g.path]}猛鬼发动${WARNING[g.path]}`);
   switch (g.path) {
     case "brute":
-      hitDoor(s, d, g.attack * 6);
+      hitDoor(s, d, g, g.attack * 6);
       break;
     case "frost": {
       const towers = d.buildings.filter(b => b.kind === "turret" || b.kind === "laser");
@@ -167,19 +210,39 @@ function withdrawing(s: MatchState, g: GhostState): boolean {
   return true;
 }
 
-/** 一秒的战斗。主猛鬼保留在列表中，外层根据它的模式和血量推进波次、结算胜负。 */
-export function fightDuo(s: MatchState): void {
-  const d = s.dorms[0];
-  const chill = fire(s);
+function removeSlain(s: MatchState) {
   s.ghosts = s.ghosts.filter(g => {
     if (!g.summonKind || g.hp > 0) return true;
     awardDuo(s, ghostKillBounty(g.level, g.summonKind).coins);
     return false;
   });
+}
+
+/** 仅命中门外正在进攻的目标。立即结算，避免指令与下一波刷怪同秒时丢失击退。 */
+export function comboStrike(s: MatchState) {
+  let damage = 0;
+  for (const g of s.ghosts) {
+    if (g.mode !== "attack" || g.y > ENTRY || g.hp <= 0) continue;
+    damage += damageGhost(s, g, 120 + 60 * s.wave);
+    if (!g.summonKind) withdrawing(s, g);
+  }
+  removeSlain(s);
+  pushLog(s, "双人合击！门外共造成 " + damage + " 伤害");
+}
+
+/** 一秒的战斗。主猛鬼保留在列表中，外层根据它的模式和血量推进波次、结算胜负。 */
+export function fightDuo(s: MatchState): void {
+  const d = s.dorms[0];
+  const chill = fire(s);
+  removeSlain(s);
   const boss = s.ghosts.find(g => !g.summonKind);
   if (boss && !boss.hp && s.wave >= DUO_FINAL_WAVE) return;
 
+  const team = s.duo!.team;
+  // 避免高波多只鬼同秒毁满血床，先留出第一次击倒与搭档响应的时间。
+  let damageLeft = Math.ceil(d.bedMaxHp / 5);
   let atBed = false;
+
   // 同一秒的所有普通攻击使用施法前的腐蚀状态。狂暴重击与腐蚀属于互斥进化路线。
   const wasCorroded = Boolean(d.corrosion);
   for (const g of [...s.ghosts]) {
@@ -200,21 +263,26 @@ export function fightDuo(s: MatchState): void {
     if (g.y < target) {
       g.y = Math.min(target, g.y + g.speed * (1 - (chill.get(g) ?? 0)));
     } else if (d.doorHp > 0) {
-      hitDoor(s, d, g.attack * (wasCorroded ? 1.5 : 1));
+      hitDoor(s, d, g, g.attack * (wasCorroded ? 1.5 : 1));
     } else {
-      d.bedHp = Math.max(0, d.bedHp - g.attack);
+      if (team.bedShieldUntil > 0 && team.bedShieldUntil >= s.elapsed) continue;
+      const hit = Math.min(g.attack, damageLeft);
+      damageLeft -= hit;
+      const crisis = team.crisisUntil > 0 && team.crisisUntil >= s.elapsed;
+      d.bedHp = Math.max(0, d.bedHp - (crisis ? Math.ceil(hit / 4) : hit));
       if (d.bedHp <= 0) break;
       // 多只鬼会叠加啃床伤害，每秒只推进一只鬼的击倒计时。
-      if (!atBed && --g.killCd <= 0) {
-        const victim = s.players.find(p => p.alive);
-        if (!victim) break;
+      if (!atBed && s.players.some(p => p.alive) && --g.killCd <= 0) {
+        const victim = s.players.find(p => p.alive)!;
         victim.alive = false;
         victim.inBed = false;
         g.killCd = 6;
+        if (team.revives > 0 && s.players.some(p => p.alive)) team.bedShieldUntil = s.elapsed + 4;
         pushLog(s, `${victim.name} 被击倒了`);
       }
       atBed = true;
     }
   }
+  if (hasBoon(s.duo, "thorns")) removeSlain(s);
   if (wasCorroded && d.corrosion) d.corrosion--;
 }

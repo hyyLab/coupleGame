@@ -1,12 +1,15 @@
 /**
  * Node 22+。只对本地 Worker 执行，真实创建临时房间和 WebSocket 连接。
- * P2：两人入住、争用同一建筑位、独立钱包、自动守夜、跨波与双断续局。
+ * P3：入住、建造竞争、独立钱包、技能合击、跨波、双断续局、强化和补位。
+ * --rescue：补位后不再扩建，等待真实破门，验证救援和床毁结算。
  * 私有席位协议 cg-v2，服务器在第二位真人加入时自动开始倒计时。
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const connections = new Set();
+const args = process.argv.slice(2);
+const checkRescue = args.includes("--rescue");
 let passed = 0;
 let step = "校验本地地址";
 let base, room;
@@ -96,8 +99,53 @@ async function race(a, b, action, reason, title, accepted) {
   return lost(a) ? [b, a] : [a, b];
 }
 
+async function rescueAndFinish(replacement, b) {
+  const clients = [replacement, b];
+  const both = predicate => clients.every(c => !c.failed && predicate(c.state));
+  // 补位后玩家顺序与床位顺序不同，贡献、技能和钱包均按床位核对。
+  const initial = replacement.state;
+  const stats = (s, p) => s.duo.team.stats[p.duoSeat];
+  const offset = p => p.coins - stats(initial, p).income;
+  const revive = { type: "revive" };
+  await rejected(b, revive, /当前无法救援/, "无倒下搭档时不能消耗救援");
+  await verify("猛鬼真实撞门，累计损失至少 20% 门耐久", () => both(s =>
+    dorm(s).doorHp > 0 && dorm(s).doorHp <= dorm(s).doorMaxHp * 0.8), 65000);
+  replacement.send({ type: "skill", skill: "guard" });
+  await verify("补位方加固，维修贡献增加 20% 门耐久", () => both(s =>
+    s.duo.team.guardUntil > s.elapsed &&
+    s.duo.team.stats[0].repair === initial.duo.team.stats[0].repair + Math.ceil(dorm(s).doorMaxHp * 0.2)));
+
+  await verify("破门触发 8 秒危机，床铺尚在，仍在对局", () => both(s =>
+    dorm(s).doorHp === 0 && s.duo.team.crisisUntil === s.elapsed + 8 &&
+    dorm(s).bedHp > 0 && s.status === "playing"), 140000);
+  await verify("入侵者伤床，一人倒下离床，仍有两次救援", () => both(s =>
+    s.status === "playing" && dorm(s).bedHp > 0 && dorm(s).bedHp < dorm(s).bedMaxHp &&
+    s.players.filter(p => !p.alive && !p.inBed).length === 1 && s.duo.team.revives === 2), 60000);
+  const helper = clients.find(c => c.me.alive);
+  const fallen = clients.find(c => !c.me.alive);
+  const seat = helper.me.duoSeat;
+  await rejected(fallen, revive, /当前无法救援/, "倒下方不能自救");
+  helper.send(revive);
+  await verify("搭档救援消耗一次，双方回床，护床 5 秒且仅救援者记功", () => both(s =>
+    s.duo.team.revives === 1 && s.players.every(p => p.alive && p.inBed) &&
+    s.duo.team.bedShieldUntil === s.elapsed + 5 && s.duo.team.stats[seat].revives === 1 &&
+    s.duo.team.stats[1 - seat].revives === 0));
+  await rejected(helper, revive, /当前无法救援/, "重复救援被拒绝");
+  await verify("床毁失守，双端同步结束", () => both(s => s.status === "ended" &&
+    s.endReason === "bed-destroyed" && dorm(s).bedHp === 0 && dorm(s).status === "failed"), 115000);
+  await verify("结算贡献一致，收入与钱包增量吻合，保留伤害、维修和救援", () => both(s => {
+    const team = s.duo.team;
+    return JSON.stringify(team.stats) === JSON.stringify(b.state.duo.team.stats) &&
+      s.players.every(p => p.coins - stats(s, p).income === offset(initial.players.find(x => x.id === p.id))) &&
+      team.stats.some(x => x.damage >= 180) && team.stats[0].repair > 0 &&
+      team.revives === 1 && team.stats[seat].revives === 1 && team.stats[1 - seat].revives === 0;
+  }));
+}
+
 async function run() {
-  base = new URL(process.argv[2] || "http://127.0.0.1:8787");
+  const positionals = args.filter(arg => arg !== "--rescue");
+  check(positionals.length <= 1);
+  base = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(["127.0.0.1", "[::1]", "localhost"].includes(base.hostname));
   check(["http:", "https:"].includes(base.protocol) && !base.username && !base.password);
   step = "创建房间";
@@ -182,6 +230,17 @@ async function run() {
     s.interLeft > 0 && s.status === "playing" && s.players.every(p =>
       p.coins > earned(s) - (p.id === payer.selfId ? 80 : 0))), 18000);
 
+  await verify("确认建造者伤害与双方经济贡献", () => both(s =>
+    s.duo.team.stats[builder.me.duoSeat].damage === 180 && s.duo.team.stats.every(x => x.income > 0)));
+  await rejected(a, { type: "skill", skill: "rapid" }, /技能已变化/, "不能越权释放搭档技能");
+  a.send({ type: "signal", kind: "combo" });
+  await verify("一键信号到达对方", () => both(s => s.duo.team.signal?.kind === "combo"));
+  a.send({ type: "skill", skill: "guard" });
+  b.send({ type: "skill", skill: "rapid" });
+  await verify("双人合击与冷却同步", () => equal() && a.state.duo.team.comboAt > 0);
+  const comboAt = a.state.duo.team.comboAt;
+  await rejected(b, { type: "skill", skill: "rapid" }, /冷却中/, "服务端拒绝冷却期间重复施法");
+
   a.ws.close();
   await verify("B 感知 A 掉线", () => b.state.players.find(p => p.id === idA)?.connected === false);
   a = join("A", seatA, true);
@@ -215,18 +274,32 @@ async function run() {
   await verify("两人恢复后身份、金币、床和炮塔均保留", () => equal() && a.selfId === idA &&
     a.state.players.every(p => p.connected && p.inBed) && balances(a.state).join() === balances(before).join() &&
     dorm(a.state).bedLevel === 2 && tower(a.state)?.level === 2);
+  await verify("双断重连仍有技能与合击冷却", () => both(s => s.duo.team.comboAt === comboAt &&
+    s.duo.team.readyAt.guard > s.elapsed && s.duo.team.comboReadyAt > s.elapsed));
   const resumed = b.state.elapsed;
   await verify("重连后 alarm 恢复推进", () => both(s => s.elapsed > resumed));
   await verify("连续第二波主猛鬼登场，床、塔和钱包未重置", () => both(s =>
     s.wave === 2 && s.status === "playing" && s.ghosts.some(g => g.id === "boss") &&
     tower(s)?.id === towerId && tower(s).level === 2 && dorm(s).bedLevel === 2 &&
     balances(s).join() === balances(before).join()), 40000);
+  const offer = a.state.duo.team.offer;
+  // 避开随机额外射击及锁血，减少等待自然破门的时间波动。
+  const boon = checkRescue ? offer.choices.find(x => x !== "double" && x !== "lastStand") : offer.choices[0];
+  const pick = { type: "pick-boon", wave: offer.wave, boon };
+  await rejected(b, pick, /搭档/, "三选一拒绝未轮到的搭档");
+  a.send(pick);
+  await verify("双方收到同一个免费强化", () => both(s => !s.duo.team.offer &&
+    s.duo.team.picks[0]?.boon === pick.boon && s.duo.team.picks[0].seat === 0));
+  await rejected(a, pick, /已结束/, "重复点选不能叠加强化");
   a.send({ type: "leave" });
   await verify("主动退出立即释放席位", () => humans(b.state).length === 1);
   const replacement = join("C", randomUUID());
   await verify("原房间补入新搭档，自动同床并共享防线", () => replacement.me?.connected &&
     replacement.selfId !== idA && humans(b.state).length === 2 && replacement.me.inBed &&
     replacement.me.dormId === "duo" && tower(replacement.state)?.id === towerId);
+  await verify("补位继承原床位、合击记录及队伍强化", () => replacement.me.duoSeat === 0 &&
+    replacement.state.duo.team.comboAt === comboAt && replacement.state.duo.team.picks[0]?.boon === pick.boon);
+  if (checkRescue) await rescueAndFinish(replacement, b);
   replacement.send({ type: "leave" });
   b.send({ type: "leave" });
 }

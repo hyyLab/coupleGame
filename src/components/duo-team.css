@@ -1,0 +1,144 @@
+/* 双人模式沿用大厅色板。协作与强化在战场外，不截获画布点按。 */
+.duo-match .duo-team, .duo-match .duo-boons {
+  display: grid;
+  gap: 8px;
+  color: #b5cbe0;
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.duo-team-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.duo-team-head strong { font-size: 14px; color: var(--night-blue); }
+.duo-team-head .is-linked, .duo-boons strong, .duo-boon-choice b { color: var(--night-gold); }
+.duo-team button, .duo-boons button, .duo-results button, .duo-slots .loot-legend button {
+  min-height: 44px;
+  min-width: 0;
+  padding: 6px 5px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.duo-skill-row, .duo-signals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.duo-signals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.duo-skill-row button {
+  position: relative;
+  overflow: hidden;
+  min-height: 56px;
+  font-size: 14px;
+}
+.duo-skill-row small { display: block; font-size: 11px; font-weight: 600; }
+.duo-team .duo-skill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-color: #7bd9c6;
+  background: linear-gradient(135deg, #167068, #154359);
+}
+.duo-team .is-rapid {
+  border-color: #e6af6b;
+  background: linear-gradient(135deg, #985733, #70383a);
+}
+.duo-skill-row button.is-linked {
+  border-color: var(--night-gold);
+  color: #fff1bf;
+  background: linear-gradient(135deg, #7e5222, #533518);
+  box-shadow: inset 0 0 0 1px #ffcf74, 0 0 14px #efa93744;
+}
+.duo-skill-row button:disabled, .duo-boons button:disabled { opacity: .83; }
+.duo-skill i { position: absolute; bottom: 0; left: 0; height: 3px; background: #cdeaff; }
+.duo-skill-note, .duo-news, .duo-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: 11.5px;
+}
+.duo-skill-note b, .duo-bed-up { color: var(--night-green); }
+.duo-news { min-height: 17px; color: var(--night-gold); }
+.duo-news:empty::before { content: "发送信号，提醒搭档配合"; color: var(--night-muted); }
+.duo-crisis {
+  display: grid;
+  gap: 6px;
+  padding: 9px;
+  border-radius: 9px;
+  color: #ffd5d7;
+  background: #652f395c;
+  border: 1px solid #f8778670;
+}
+.duo-crisis .duo-revive { border-color: #81d7b2; background: #195c4f; }
+.duo-match .duo-boons { border-color: #dba75688; }
+.duo-boons .duo-boon-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  text-align: left;
+  padding: 7px 10px;
+  gap: 12px;
+}
+.duo-boon-choice b { font-size: 13px; }
+.duo-boon-choice span { font-weight: 500; }
+.duo-picks { margin-top: 9px; gap: 5px; color: #acc3d9; }
+.duo-picks span {
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: #372b1d;
+  border: 1px solid #82633b;
+  overflow-wrap: anywhere;
+}
+.duo-picks b, .duo-contribution caption { color: var(--night-gold); }
+.duo-contribution {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.duo-contribution caption { padding: 7px; font-size: 15px; font-weight: 800; }
+.duo-contribution :is(th, td) {
+  border-bottom: 1px solid var(--night-line);
+  padding: 8px 6px;
+  overflow-wrap: anywhere;
+}
+.duo-contribution th:first-child { color: #acc3d9; white-space: nowrap; text-align: left; }
+.duo-contribution tr > :nth-child(2) { color: var(--night-blue); }
+.duo-contribution tr > :nth-child(3) { color: var(--night-green); }
+.duo-match .duo-upgrades .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.duo-slots .loot-legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.duo-match .duo-slots button { min-height: 44px; }
+.duo-match .toasts { bottom: auto; top: max(8px, env(safe-area-inset-top)); }
+.duo-match .toast { padding: 6px 10px; }
+
+@media (max-width: 760px) {
+  .match-shell.duo-match { gap: 7px; padding-top: 7px; }
+  .duo-match .toasts { right: auto; left: 10px; max-width: calc(100vw - 125px); gap: 3px; }
+  .duo-match .toast { font-size: 11px; }
+  .duo-match .resource-hud > div { min-height: 42px; padding: 5px 7px; }
+  .duo-match .stage-players { padding-top: 5px; }
+  .duo-match .stage-hint { padding: 3px; margin-top: 5px; }
+  .duo-match .stage-hint span { white-space: normal; }
+  .duo-match .action-columns > .panel { padding: 9px; }
+  .duo-match .duo-team, .duo-match .duo-boons { gap: 5px; }
+  .duo-match .duo-skill-row button { min-height: 49px; font-size: 13px; }
+  .duo-match .duo-team-head { font-size: 11px; }
+  .duo-match .duo-team-head strong { font-size: 12px; }
+  .duo-match .duo-skill-note, .duo-match .duo-news { font-size: 11px; }
+  .duo-match .context-actions .actions button { min-height: 44px; }
+  .duo-match .duo-upgrades .actions button { padding: 6px; }
+  .duo-match .duo-upgrades .context-head > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 3px 8px;
+  }
+  .duo-match .duo-upgrades .context-head b { font-size: 12px; }
+}
