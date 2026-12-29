@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { DUO_BOONS, DUO_SIGNALS, DUO_SKILLS, SKILL_CD } from "../game/duo";
 import type { ClientAction, DuoSeat, DuoSignal, PublicMatchState } from "../game/types";
 import "./duo-team.css";
@@ -159,13 +160,7 @@ export function DuoTeam({ state: s, selfId, connected, act }: Controls) {
         {!left(t.guardUntil) && !left(t.bedShieldUntil) && !left(t.rapidUntil) &&
           (mine === "guard" && broken ? "紧急加固保护双人床 5 秒" : DUO_SKILLS[mine].desc)}
       </div>
-      <div className="duo-signals" role="group" aria-label="发送信号">
-        {signals.map(kind => (
-          <button key={kind} className={`secondary duo-signal-${kind}`}
-            disabled={!ready || left(t.signalReadyAt[seat]) > 0}
-            onClick={() => act({ type: "signal", kind })}>{DUO_SIGNALS[kind]}</button>
-        ))}
-      </div>
+      <SignalButtons disabled={!ready || left(t.signalReadyAt[seat]) > 0} act={act} />
       <div className="duo-news" role="status">
         {signal && <strong className="duo-signal-note">{signal.seat === seat ? "我" : "搭档"} · {DUO_SIGNALS[signal.kind]}</strong>}
         {t.bedUp && left(t.bedUp.until) > 0 &&
@@ -174,3 +169,15 @@ export function DuoTeam({ state: s, selfId, connected, act }: Controls) {
     </section>
   );
 }
+
+const SignalButtons = memo(function SignalButtons({ disabled, act }: { disabled: boolean; act: Controls["act"] }) {
+  return (
+    <div className="duo-signals" role="group" aria-label="发送信号">
+      {signals.map(kind => (
+        <button key={kind} className={`secondary duo-signal-${kind}`}
+          disabled={disabled}
+          onClick={() => act({ type: "signal", kind })}>{DUO_SIGNALS[kind]}</button>
+      ))}
+    </div>
+  );
+});

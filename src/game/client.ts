@@ -1,4 +1,5 @@
 import type { ClientAction, PublicMatchState } from "./types";
+import { Replica } from "./wire";
 import { checkRoom, remember, socket, type Session } from "./session";
 
 export type ConnState = "connecting" | "connected" | "reconnecting" | "closed";
@@ -66,7 +67,9 @@ export class RoomClient {
     if (this.stopped) return;
     if (!this.retry) this.events.status(resume ? "reconnecting" : "connecting");
     const { room, name, seat } = this.session;
-    const query = new URLSearchParams({ name });
+    const query = new URLSearchParams({ name, delta: "1" });
+    const replica = new Replica();
+    let resync = false;
     if (resume) query.set("resume", "1");
     const ws = this.ws = socket("/api/rooms/" + room + "/ws", seat, query);
     let welcome: string | undefined;
@@ -80,8 +83,15 @@ export class RoomClient {
       const msg = JSON.parse(String(data));
       if (msg.type === "welcome") welcome = msg.selfId;
       if (msg.type === "error") this.events.error(msg.message);
-      if (msg.type !== "state" || !welcome) return;
-      const state: PublicMatchState = msg.state;
+      if ((msg.type !== "state" && msg.type !== "delta") || !welcome) return;
+      if (resync && msg.type !== "state") return;
+      const state = replica.accept(msg);
+      if (!state) {
+        resync = true;
+        ws.send(JSON.stringify({ type: "resync" }));
+        return;
+      }
+      resync = false;
       if (!live) {
         if (state.roomId !== room || !state.players.some(p => !p.isAI && p.id === welcome) ||
             (this.selfId && this.selfId !== welcome)) {

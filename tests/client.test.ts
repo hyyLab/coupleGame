@@ -66,6 +66,24 @@ describe("标签页和重连", () => {
     expect(restoredSession()).toBeNull();
   });
 
+  it("增量缺帧只请求一次全包，恢复后从新序号应用", () => {
+    const e = events(), c = new RoomClient(session(), e);
+    c.connect();
+    const ws = latest();
+    expect(ws.url.searchParams.get("delta")).toBe("1");
+    ws.receive({ type: "welcome", selfId: "b" });
+    ws.receive({ ...snapshot, seq: 1 });
+    const delta = { type: "delta", base: 2, seq: 3, changes: [[["elapsed"], 9]], events: [] };
+    ws.receive(delta);
+    ws.receive(delta);
+    expect(ws.sent.map(s => JSON.parse(s))).toEqual([{ type: "resync" }]);
+    expect(e.state).toHaveBeenCalledTimes(1);
+    ws.receive({ ...snapshot, seq: 2 });
+    ws.receive(delta);
+    expect(e.state).toHaveBeenLastCalledWith({ ...snapshot.state, elapsed: 9 }, "b");
+    c.close();
+  });
+
   it("意外断开后沿用原席位，忽略过时连接，替换关闭后不再重试", () => {
     const e = events(), c = new RoomClient(session(), e);
     c.connect();

@@ -1,4 +1,4 @@
-import { useState, useEffect, type RefObject } from "react";
+import { memo, useState, useEffect, type RefObject } from "react";
 import {
   DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL, buildingStats, buildingUpgradeCost,
   doorBuffText, doorUpgradeCost,
@@ -131,23 +131,53 @@ function RoomPanel(props: Props) {
           <small>{dorm.doorHp > 0 ? `耐久上限 +${DOOR_UPGRADE_HP} 并回满` : "加固技能可护床"}</small>
         </button>
       </div>
-      <div className="duo-slots" role="group" aria-label="建筑位">
-        {DUO_LAYOUT.slots.map(({ x, y }, i) => {
-          const b = dorm.buildings.find(item => item.x === x && item.y === y);
-          const name = b ? DUO_BUILDINGS[b.kind as DuoKind].name : "空位";
-          return (
-            <button key={i} className={b ? "occupied" : "secondary"} disabled={!canBuild}
-              aria-label={`${i + 1} 号位 · ${name}${b ? " Lv" + b.level : ""}`} onClick={() => selectCell(x, y)}>
-              <b>{i + 1}</b> {name}{b && <small>Lv{b.level}</small>}
-            </button>
-          );
-        })}
-      </div>
+      <Slots buildings={dorm.buildings} canBuild={canBuild} selectCell={selectCell} />
     </section>
   );
 }
 
-function Durability({ kind, hp, max, level }: { kind: "door" | "bed"; hp: number; max: number; level: number }) {
+const Slots = memo(function Slots({ buildings, canBuild, selectCell }: Pick<Props, "canBuild" | "selectCell"> & {
+  buildings: PublicMatchState["dorms"][number]["buildings"];
+}) {
+  return (
+    <div className="duo-slots" role="group" aria-label="建筑位">
+      {DUO_LAYOUT.slots.map(({ x, y }, i) => {
+        const b = buildings.find(item => item.x === x && item.y === y);
+        const name = b ? DUO_BUILDINGS[b.kind as DuoKind].name : "空位";
+        return (
+          <button key={i} className={b ? "occupied" : "secondary"} disabled={!canBuild}
+            aria-label={`${i + 1} 号位 · ${name}${b ? " Lv" + b.level : ""}`} onClick={() => selectCell(x, y)}>
+            <b>{i + 1}</b> {name}{b && <small>Lv{b.level}</small>}
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+const Wallet = memo(function Wallet({ coins, income }: { coins: number; income: number }) {
+  return (
+    <div className="wallet">
+      <small><Pixel name="coin" /> 金币</small>
+      <b key={coins}>{coins}</b>
+      <small>+{income}/秒</small>
+    </div>
+  );
+});
+
+const Partner = memo(function Partner({ name, status, connected, coins }: {
+  name?: string; status: string; connected?: boolean; coins?: number;
+}) {
+  return (
+    <div className={status === "在线" ? "partner" : "partner low"}>
+      <small>搭档 · {status}</small>
+      <b>{name ?? "等待加入"}</b>
+      {name !== undefined && <small>{status === "倒下" && !connected ? "掉线 · " : ""}{coins ?? 0} 金币</small>}
+    </div>
+  );
+});
+
+const Durability = memo(function Durability({ kind, hp, max, level }: { kind: "door" | "bed"; hp: number; max: number; level: number }) {
   return (
     <div className={hp <= max * .25 ? "low" : ""}>
       <small><Pixel name={kind} /> {kind === "bed" ? "床" : "门"} Lv{level}</small>
@@ -155,7 +185,7 @@ function Durability({ kind, hp, max, level }: { kind: "door" | "bed"; hp: number
       <meter min={0} max={max} value={hp} aria-label={kind === "bed" ? "床耐久" : "门耐久"} />
     </div>
   );
-}
+});
 
 function Threat({ state: s }: { state: PublicMatchState }) {
   const boss = s.ghosts.find(g => !g.summonKind && g.hp > 0);
@@ -166,17 +196,24 @@ function Threat({ state: s }: { state: PublicMatchState }) {
   const nextWave = DUO_WAVES.find(at => at > s.elapsed);
   const danger = frozen ? `${frozen} 座塔冻结` : dorm.corrosion ? `腐蚀 ${dorm.corrosion} 秒`
     : boss?.mode === "retreat" ? "撤退" : boss?.mode === "heal" ? "回血" : "";
+  const title = boss ? DUO_ROUTES[boss.path] + "猛鬼 · " + Math.ceil(boss.hp) + "/" + boss.maxHp
+    : minions ? "小鬼 × " + minions : "走廊暂时安全";
+  const detail = charging ? "蓄力 " + boss.chargeLeft + " 秒 · " + attacks[boss.path]
+    : danger || (boss ? "小鬼 / 分身 × " + minions : s.interLeft ? s.interLeft + " 秒后来袭"
+      : nextWave ? "下一波 · " + (nextWave - s.elapsed) + " 秒" : "");
+  return <ThreatBar title={title} detail={detail} charging={!!charging} />;
+}
+
+const ThreatBar = memo(function ThreatBar({ title, detail, charging }: {
+  title: string; detail: string; charging: boolean;
+}) {
   return (
-    <div className={`duo-threat${charging ? " charging" : ""}`}>
-      <Pixel name="ghost" />
-      {boss ? <b>{DUO_ROUTES[boss.path]}猛鬼 · {Math.ceil(boss.hp)}/{boss.maxHp}</b>
-        : <b>{minions ? `小鬼 × ${minions}` : "走廊暂时安全"}</b>}
-      {charging ? <strong role="alert">蓄力 {boss.chargeLeft} 秒 · {attacks[boss.path]}</strong>
-        : <span>{danger || (boss ? `小鬼 / 分身 × ${minions}`
-          : s.interLeft ? `${s.interLeft} 秒后来袭` : nextWave && `下一波 · ${nextWave - s.elapsed} 秒`)}</span>}
+    <div className={charging ? "duo-threat charging" : "duo-threat"}>
+      <Pixel name="ghost" /><b>{title}</b>
+      {charging ? <strong role="alert">{detail}</strong> : <span>{detail}</span>}
     </div>
   );
-}
+});
 
 export function DuoMatch(props: Props) {
   const { state: s, selfId, connected, mountRef, selection, act } = props;
@@ -237,18 +274,10 @@ export function DuoMatch(props: Props) {
       </header>
 
       <section className="duo-hud" aria-label="宿舍状态">
-        <div className="wallet">
-          <small><Pixel name="coin" /> 金币</small>
-          <b key={me?.coins}>{me?.coins ?? 0}</b>
-          <small>+{!ended && me?.alive && me.inBed ? duoIncome(dorm, s.duo) : 0}/秒</small>
-        </div>
+        <Wallet coins={me?.coins ?? 0} income={!ended && me?.alive && me.inBed ? duoIncome(dorm, s.duo) : 0} />
         <Durability kind="door" level={dorm.doorLevel} hp={dorm.doorHp} max={dorm.doorMaxHp} />
         <Durability kind="bed" level={dorm.bedLevel} hp={dorm.bedHp} max={dorm.bedMaxHp} />
-        <div className={partner?.alive && partner.connected ? "partner" : "partner low"}>
-          <small>搭档 · {partnerStatus}</small>
-          <b>{partner?.name ?? "等待加入"}</b>
-          {partner && <small>{!partner.alive && !partner.connected ? "掉线 · " : ""}{partner.coins ?? 0} 金币</small>}
-        </div>
+        <Partner name={partner?.name} status={partnerStatus} connected={partner?.connected} coins={partner?.coins} />
       </section>
 
       <section className="game-stage" aria-label="双人宿舍">
@@ -257,8 +286,10 @@ export function DuoMatch(props: Props) {
           <div className="canvas" ref={mountRef} />
           <section id="night-log" hidden={!historyOpen} aria-label="守夜记录">
             <h2>房间 #{s.roomId} · 守夜记录</h2>
-            {historyOpen && <DuoPicks state={s} />}
-            {s.log.slice(0, 8).map((line, i) => <p key={i}>{line}</p>)}
+            {historyOpen && <>
+              <DuoPicks state={s} />
+              {s.log.slice(0, 8).map((line, i) => <p key={i}>{line}</p>)}
+            </>}
           </section>
         </div>
         {!ended && (

@@ -6,9 +6,10 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          phaser: ["phaser"],
-          react: ["react", "react-dom"],
+        manualChunks(id) {
+          // Keep shared CJS interop out of the lazy engine chunk.
+          if (id.includes("commonjsHelpers") || /node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          if (id.includes("/node_modules/phaser/")) return "phaser";
         },
       },
     },

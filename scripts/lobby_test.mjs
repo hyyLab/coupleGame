@@ -1,15 +1,21 @@
 /**
  * node scripts/lobby_test.mjs [http://127.0.0.1:8787] [--screenshots] [--timeout] [--rescue]
  * 在同一 Edge 浏览器上下文中用两个标签页验证联机和双人宿舍。仅连接本机。
+ * --classic 使用本地 scripts/classic-worker.ts 生成的旧存档。
+ * --night 真人时钟守满 420 秒，再进入无尽第 9、10、11 波。
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
  */
+import { probe } from "./stress.mjs";
+import { reader } from "./replica.mjs";
 import { chromium } from "playwright-core";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const args = process.argv.slice(2);
 const screenshots = args.includes("--screenshots");
 const checkRescue = args.includes("--rescue");
+const checkClassic = args.includes("--classic");
+const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
 let step = "检查本地地址";
 let passed = 0;
@@ -22,7 +28,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -44,6 +50,7 @@ async function capture(page, name) {
 
 async function tab(context) {
   const page = await context.newPage();
+  if (checkClassic) await probe(page);
   const c = {
     page, waiting: 0, welcomes: 0, errors: 0, countdown: new Set(),
     button: name => page.getByRole("button", { name }),
@@ -51,6 +58,7 @@ async function tab(context) {
   };
   page.on("pageerror", () => { c.errors++; });
   page.on("websocket", socket => {
+    const decode = reader();
     const url = new URL(socket.url());
     if (url.pathname !== "/api/match" && !url.pathname.startsWith("/api/rooms/")) return;
     if (url.searchParams.has("token") || url.searchParams.has("seat")) c.errors++;
@@ -58,6 +66,7 @@ async function tab(context) {
       if (payload === "pong") return;
       let packet;
       try { packet = JSON.parse(payload.toString()); } catch { c.errors++; return; }
+      if (packet.type === "error") c.errors++;
       if (packet.type === "waiting") c.waiting++;
       if (packet.type === "timeout") c.timedOut = true;
       if (packet.type === "matched") c.matchedRoom = packet.roomId;
@@ -65,8 +74,10 @@ async function tab(context) {
         c.welcomes++;
         c.selfId = packet.selfId;
       }
-      if (packet.type === "state") {
-        const state = packet.state;
+      let state;
+      try { state = decode(packet); } catch { c.errors++; return; }
+      if (state) {
+        c.snapshot = state;
         c.room = state.roomId;
         c.status = state.status;
         c.matched = state.matched;
@@ -207,6 +218,155 @@ async function rescueAndFinish(host, guest) {
   }
   await capture(guest.page, "results");
   pass();
+
+  step = "床毁后重开，回大厅、重新倒计时，双端回到首波空宿舍";
+  await guest.button("再来一局").click();
+  await until(() => both.every(c => c.status === "lobby"));
+  await host.button("一起守夜").click();
+  await verifyGame(host, guest, false);
+  check(both.every(c => c.bedLevel === 1 && c.team.revives === 2 && !c.team.picks.length &&
+    !c.snapshot.dorms[0].buildings.length && c.snapshot.wave === 1));
+  await capture(guest.page, "restart");
+  pass();
+}
+
+async function classic(host, guest) {
+  const both = [host, guest];
+  const dorm = c => c.snapshot.dorms.find(d => d.id === "dorm-6");
+  async function click(c, x, y) {
+    const pos = await c.page.evaluate(([x, y]) => {
+      const scene = window.boards.at(-1).deref();
+      const view = scene.cameras.main.worldView;
+      const r = scene.game.canvas.getBoundingClientRect();
+      return { x: r.width * ((x + .5) * 32 - view.x) / view.width,
+        y: r.height * ((y + .5) * 32 - view.y) / view.height };
+    }, [x, y]);
+    await c.canvas.click({ position: pos });
+  }
+  step = "旧存档双端进六宿舍，扩建、四 AI、静态纹理和选房计时";
+  for (const c of both) {
+    await c.canvas.waitFor();
+    await c.page.waitForFunction(() => window.boards.at(-1)?.deref()?.textures?.exists("classic-floor"));
+    const s = c.snapshot;
+    check(!s.duo && s.players.filter(p => p.isAI).length === 4 && s.dorms.length >= 8 && s.pickLeft > 0);
+  }
+  pass();
+  step = "点击移动到 302 床边，两人同住并上床";
+  await sleep(900);
+  for (const c of both) await click(c, 36, 44);
+  for (const c of both) await c.page.locator(".bed-btn:enabled").first().click();
+  await until(() => both.every(c => c.humans.every(p => p.dormId === "dorm-6" && p.inBed)));
+  pass();
+  step = "门内建塔，双方同步建筑和经济，坐标与操作面板一致";
+  await sleep(650);
+  await click(host, 36, 44);
+  await host.page.locator(".build-option-turret").click();
+  await until(() => both.every(c => dorm(c).buildings.length === 1));
+  const coins = dorm(host).coins;
+  await until(() => both.every(c => dorm(c).coins > coins));
+  await capture(host.page, "classic");
+  pass();
+  step = "准备结束，双端进入旧版多鬼战斗并继续推进";
+  await until(() => both.every(c => !c.snapshot.pickLeft && c.snapshot.ghosts.length), 42000);
+  const elapsed = host.elapsed;
+  await until(() => both.every(c => c.elapsed >= elapsed + 4));
+  check(both.every(c => !c.errors && dorm(c).buildings.length === 1));
+  await capture(host.page, "classic-battle");
+  pass();
+}
+
+// UI-only defense strategy. Snapshots are read-only and the local Worker
+// advances the same clocks as a regular pair of browsers.
+async function defend(host, guest) {
+  const both = [host, guest];
+  const tower = (slot, kind, price) => [1, 1, 2, 3, 4].map((n, i) => ({
+    slot, kind, cost: price * n, level: i + 1,
+  }));
+  const turret = tower(1, "turret", 80);
+  const queues = [
+    [...[80,180,400,900].map(cost => ({cost})), ...tower(2,"frost",110), ...tower(3,"repair",100)],
+    [turret[0], tower(8,"generator",120)[0], ...turret.slice(1), ...tower(6,"repair",100)],
+  ];
+  const dorm = c => c.snapshot.dorms[0];
+  let wave = 0;
+  const started = performance.now();
+  const seen = [];
+  const building = (c, slot) => dorm(c).buildings.find(b =>
+    b.x === [31,33,30,34][(slot-1)%4] && b.y === (slot > 4 ? 17 : 16));
+  async function buy(c, order) {
+    const { page } = c;
+    if (!order.slot) {
+      const before = c.bedLevel;
+      await page.locator(".upgrade-bed").click();
+      await until(() => both.every(p => p.bedLevel === before + 1));
+      return;
+    }
+    await page.locator(".duo-slots button").nth(order.slot - 1).click();
+    if (order.level === 1) await page.locator(".build-option-" + order.kind).click();
+    else {
+      await page.locator(".upgrade-building").click();
+      await page.locator(".back-to-room").click();
+    }
+    await until(() => both.every(p => building(p, order.slot)?.level === order.level));
+  }
+
+  let last = -1;
+  while (wave < 11) {
+    step = "长局同步，第 " + wave + " 波，已过 " + last + " 秒";
+    await until(() => both.every(c => c.elapsed > last && c.elapsed === host.elapsed));
+    last = host.elapsed;
+    check(both.every(c => !c.errors && c.snapshot.wave === host.snapshot.wave) && last < 800);
+    if (host.status === "ended") {
+      step = "双端均守到第 420 秒天亮，贡献一致";
+      check(last === 420 && both.every(c => c.endReason === "dawn" && dorm(c).buildings.length === 5));
+      check(JSON.stringify(host.team.stats) === JSON.stringify(guest.team.stats));
+      for (const c of both) await c.page.locator(".duo-results").filter({hasText:"天亮了"}).waitFor();
+      await capture(guest.page, "dawn");
+      console.log("dawn", host.snapshot.duo.path, "wall seconds", Math.round((performance.now()-started)/1000));
+      pass();
+      step = "继续无尽，防线和余额保留";
+      const ids = dorm(host).buildings.map(b => b.id).join();
+      const wallets = host.humans.map(p => p.coins).join();
+      await guest.button("继续无尽").click();
+      await until(() => both.every(c => c.snapshot.duo.endless && c.status === "playing"));
+      check(both.every(c => dorm(c).buildings.map(b => b.id).join() === ids && c.humans.map(p => p.coins).join() === wallets));
+      pass();
+      queues[0].push(...tower(4,"laser",200), ...tower(5,"laser",200));
+      queues[1].push(...tower(7,"laser",200));
+    }
+    if (wave !== host.snapshot.wave) {
+      wave = host.snapshot.wave;
+      seen.push(wave);
+      console.log("wave", wave, "elapsed", last, "buildings", dorm(host).buildings.length, "door", host.doorHp);
+      if (wave === 8) await capture(host.page, "late");
+      if (wave === 11) break;
+    }
+    if (host.team.offer) {
+      const {seat, choices} = host.team.offer;
+      const pick = ["sleep","sync","lastStand","shelter","supply","ice","thorns","double","rally"].find(b => choices.includes(b));
+      await both.find(c => c.seat === seat).page.locator(".duo-boon-choice").nth(choices.indexOf(pick)).click();
+      await until(() => both.every(c => !c.team.offer));
+    }
+    for (const [i,c] of both.entries()) {
+      const d = dorm(c);
+      const coins = c.humans.find(p => p.id === c.selfId).coins;
+      const order = queues[i][0];
+      if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6 && coins >= d.doorLevel * 150) {
+        step = "升级门，第 " + wave + " 波";
+        await c.page.locator(".upgrade-door").click();
+        await until(() => both.every(p => dorm(p).doorLevel === d.doorLevel + 1));
+      } else if (order && coins >= order.cost) {
+        step = "购买 " + (order.kind || "bed") + " 第 " + last + " 秒";
+        await buy(c, queues[i].shift());
+      }
+    }
+  }
+  step = "无尽连续通过第 9 和 10 波，双端进入第 11 波";
+  check(seen.join() === "1,2,3,4,5,6,7,8,9,10,11" &&
+    both.every(c => c.snapshot.duo.endless && dorm(c).buildings.length === 8 && !c.errors));
+  await Promise.all(both.map(c => c.page.getByText("无尽 · 第 11 波").waitFor()));
+  await capture(host.page, "endless");
+  pass();
 }
 
 async function run(browser, origin) {
@@ -267,10 +427,13 @@ async function run(browser, origin) {
   await guest.button("一起守夜").click();
   await host.page.locator(".countdown").filter({ hasText: "3" }).waitFor();
   await capture(host.page, "countdown");
+  if (checkClassic) return classic(host, guest);
   await verifyGame(host, guest, false);
   if (screenshots) await sleep(1200); // 等待 Phaser 首帧与贴图加载后再留图。
   await capture(guest.page, "game");
   pass();
+
+  if (checkNight) return defend(host, guest);
 
   step = "双人自动同床，房主升级后窄屏搭档看到秒收入从 2 跳至 4";
   await host.page.locator(".upgrade-bed").click();

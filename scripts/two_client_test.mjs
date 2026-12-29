@@ -4,6 +4,8 @@
  * --rescue：补位后不再扩建，等待真实破门，验证救援和床毁结算。
  * 私有席位协议 cg-v2，服务器在第二位真人加入时自动开始倒计时。
  */
+import { reader } from "./replica.mjs";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -47,6 +49,8 @@ function join(name, seat, resume = false) {
   url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("name", name);
   if (resume) url.searchParams.set("resume", "1");
+  const decode = reader();
+  url.searchParams.set("delta", "1");
   const ws = new WebSocket(url, ["cg-v2", "seat." + seat]);
   connections.add(ws);
   const client = {
@@ -61,7 +65,8 @@ function join(name, seat, resume = false) {
     if (data === "pong") return;
     try {
       const msg = JSON.parse(data);
-      if (msg.type === "state") {
+      msg.state = decode(msg);
+      if (msg.state) {
         client.state = msg.state;
         if (msg.state.status === "playing") client.firstGameState ??= msg.state;
         if (msg.state.dorms[0]?.bedLevel === 2) client.afterBed ??= msg.state;
@@ -157,7 +162,7 @@ async function run() {
   await verify("房主接入", () => a.me?.connected);
   let b = join("B", seatB);
   const both = predicate => [a, b].every(c => c.state && !c.failed && predicate(c.state));
-  const equal = () => both(s => JSON.stringify(s) === JSON.stringify(a.state));
+  const equal = () => both(s => isDeepStrictEqual(s, a.state));
   await verify("双端加入同一大厅，状态一致", () => equal() && humans(a.state).length === 2);
   const idA = a.me.id, idB = b.me.id;
   await verify("双人席位独立", () => idA && idB && idA !== idB);

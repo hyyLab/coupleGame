@@ -49,6 +49,12 @@ export class DuoStage {
   private feedback: Feedback;
   private frames = new Map<string, HTMLCanvasElement>();
   private state?: PublicMatchState;
+  private occupants = new Map<string, { seat?: number; alive: boolean }>();
+  private buildings: (Building | undefined)[] = [];
+  private resolution = 1;
+  private slowFrames = 0;
+  private lastFrame = 0;
+  private constrained = false;
   private selection?: SceneSelection | null;
   private selfId?: string;
   private canvas: Phaser.Textures.CanvasTexture;
@@ -67,7 +73,7 @@ export class DuoStage {
   constructor(private scene: Phaser.Scene) {
     this.sound = new SceneSound(scene.sound);
     this.feedback = new Feedback(this.sound);
-    this.mount = scene.game.canvas.parentElement!;
+    this.mount = scene.game.canvas.closest<HTMLElement>(".canvas") ?? scene.game.canvas.parentElement!;
     this.aspect = this.mount.style.aspectRatio;
     this.legacyAspect = getComputedStyle(this.mount).aspectRatio.replaceAll(" ", "") === "36/22";
     this.observer = new ResizeObserver(() => { this.needsResize = true; });
@@ -98,10 +104,12 @@ export class DuoStage {
     scene.scale.setGameSize(width, height);
     scene.cameras.main.removeBounds().setZoom(1).setBackgroundColor("#151025").centerOn(320, 180);
     this.halfWidth = Math.min(320, width / 2);
-    this.canvas.setSize(this.halfWidth * 2, 360);
-    // Phaser 只更新尺寸，不会替缩窄后的帧重算 displayOrigin。
-    this.image.setSizeToFrame().setOrigin(0.5);
     this.feedback.mobile = w < 620 || matchMedia("(pointer: coarse)").matches;
+    this.feedback.low = this.feedback.mobile && (this.constrained || (navigator.hardwareConcurrency || 8) <= 4);
+    this.resolution = this.feedback.low ? 0.75 : 1;
+    this.canvas.setSize(Math.round(this.halfWidth * 2 * this.resolution), 360 * this.resolution);
+    // Phaser 只更新尺寸，不会替缩窄后的帧重算 displayOrigin。
+    this.image.setSizeToFrame().setOrigin(0.5).setDisplaySize(this.halfWidth * 2, 360);
     this.lastTime = -Infinity;
   }
 
@@ -131,7 +139,19 @@ export class DuoStage {
   }
 
   setState(s: PublicMatchState, selection?: SceneSelection | null, selfId?: string) {
-    if (s !== this.state) this.feedback.sync(this.state, s, this.scene.time.now);
+    if (s !== this.state) {
+      this.feedback.sync(this.state, s, this.scene.time.now);
+      if (s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
+        this.buildings = pads.map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
+      }
+      for (const id of this.occupants.keys()) if (!s.players.some(p => p.id === id)) this.occupants.delete(id);
+      for (const p of s.players) {
+        let actor = this.occupants.get(p.id);
+        if (!actor) this.occupants.set(p.id, actor = { alive: p.alive });
+        actor.seat = p.duoSeat;
+        actor.alive = p.alive;
+      }
+    }
     this.state = s;
     this.selection = selection;
     this.selfId = selfId;
@@ -170,15 +190,24 @@ export class DuoStage {
   update(now: number) {
     const s = this.state;
     if (!s) return;
+    // Count actual engine frames, never intentional 30 Hz/12 Hz paint skips.
+    // Latch the lower tier for this match to avoid allocation oscillation.
+    if (this.feedback.mobile && !this.feedback.low && !document.hidden) {
+      const gap = now - this.lastFrame;
+      this.slowFrames = gap > 24 && gap < 250 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 1);
+      if (this.slowFrames >= 20) this.constrained = this.needsResize = true;
+    }
+    this.lastFrame = now;
     if (this.needsResize) this.resize();
     const reduced = this.sound.reduced;
-    const fps = reduced ? 12 : this.feedback.mobile || !s.ghosts.length ? 30 : 60;
+    const fps = reduced ? 12 : this.feedback.low || !s.ghosts.length ? 30 : 60;
     if (now - this.lastTime < 1000 / fps - 1) return;
     this.lastTime = now;
     const c = this.canvas.context;
     c.save();
     c.clearRect(0, 0, this.canvas.width, 360);
     c.imageSmoothingEnabled = false;
+    c.scale(this.canvas.width / (2 * this.halfWidth), this.resolution);
     c.translate(this.halfWidth - 320, 0);
     const time = reduced ? 0 : now;
     if (!reduced) {
@@ -196,7 +225,7 @@ export class DuoStage {
     this.drawPads(c, s, time);
     this.drawBed(c, s, time);
     for (const ghost of s.ghosts) if (ghost.hp > 0) this.drawEnemy(c, ghost, time, reduced);
-    this.feedback.draw(c, now);
+    this.feedback.draw(c, now, this.halfWidth);
     this.drawControls(c, now);
     c.restore();
     this.canvas.refresh();
@@ -234,7 +263,8 @@ export class DuoStage {
     const team = s.duo!.team;
     const shield = team.bedShieldUntil > s.elapsed && d.bedHp > 0;
     const pose = (seat: 0 | 1): SleepPose => {
-      const player = s.players.find(p => p.duoSeat === seat);
+      let player;
+      for (const actor of this.occupants.values()) if (actor.seat === seat) player = actor;
       if (!player) return "empty";
       if (!player.alive || !d.bedHp) return "down";
       if (!time || s.status === "ended") return "rest";
@@ -254,7 +284,7 @@ export class DuoStage {
       if (action === "scared") label(c, x, 275, "!", gold, 16);
       if (action === "down" && d.bedHp > 0) label(c, x, 275, "+", red, 16);
     }
-    const me = s.players.find(p => p.id === this.selfId)?.duoSeat;
+    const me = this.occupants.get(this.selfId ?? "")?.seat;
     if (me !== undefined) for (let i = 0; i < 4; i++) box(c, 295 + me * 42 + i, 260 + i * 2, 9 - i * 2, 2, cream);
     if (shield || this.selection?.kind === "bed") focus(c, 320, 304, 60, 40, shield ? mint : cream);
     bar(c, 320, 342, 90, d.bedHp / d.bedMaxHp);
@@ -263,10 +293,9 @@ export class DuoStage {
   }
 
   private drawPads(c: Pen, s: PublicMatchState, time: number) {
-    const d = s.dorms[0];
     const sel = this.selection;
     for (const [i, { x, y, cell }] of pads.entries()) {
-      const b = d.buildings.find(b => b.x === cell.x && b.y === cell.y);
+      const b = this.buildings[i];
       if (b) this.drawTower(c, b, x, y, time, s.duo!.team.rapidUntil > s.elapsed);
       else c.drawImage(this.frame("pad" + i, 44, 44, p => padArt(p, i + 1)), x - 22, y - 22);
       if (sel?.kind !== "slot" || sel.x !== cell.x || sel.y !== cell.y) continue;
@@ -333,6 +362,7 @@ export class DuoStage {
       : g.chargeLeft ? -4 * (4 - g.chargeLeft) : 2 * Math.sin(time / 260 + x);
     // 主鬼顶部保留血条和预警，尤其是诡影在走廊远端提前蓄力时。
     const y = Math.max(kind ? 24 : 51, Math.round(a.y + (reduced ? 0 : lift)));
+    if (Math.abs(x - 320) > this.halfWidth + 40 || y > 405) return;
     const rank = Math.min(7, g.evolution);
     const art = this.frame(g.path + kind + rank + pose, 48, 48, p => paintGhost(p, g.path, rank, kind, pose));
     panel(c, x - size / 2, y + size / 2 - 5, size, 7, "#1d102c85", 3);

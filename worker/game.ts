@@ -387,6 +387,7 @@ function playerReach(
   fromX: number,
   fromY: number,
   allowAnyDorm: boolean,
+  goalKey?: string,
 ): { dist: Map<string, number>; prev: Map<string, string> } {
   const startKey = `${fromX},${fromY}`;
   const dist = new Map<string, number>([[startKey, 0]]);
@@ -395,6 +396,7 @@ function playerReach(
   for (let qi = 0; qi < queue.length; qi++) {
     const cur = queue[qi];
     const ck = `${cur.x},${cur.y}`;
+    if (ck === goalKey) break;
     const cd = dist.get(ck)!;
     const neighbors: [number, number][] = [
       [cur.x + 1, cur.y],
@@ -515,8 +517,8 @@ export function advancePlayer(s: MatchState, p: PlayerState, dtSec: number): boo
     }
     return Math.abs(p.x - x0) > 1e-9 || Math.abs(p.y - y0) > 1e-9;
   }
-  const { dist, prev } = playerReach(s, p, fx, fy, allowAnyDorm);
   const goalKey = `${tx},${ty}`;
+  const { dist, prev } = playerReach(s, p, fx, fy, allowAnyDorm, goalKey);
   if (!dist.has(goalKey)) {
     // 目标暂时不可达（例如准备阶段结束被锁定在宿舍外）：放弃点击移动
     p.moveTarget = null;
@@ -1058,12 +1060,6 @@ class MinHeap {
   }
 }
 
-function wallAt(s: MatchState, x: number, y: number): Building | undefined {
-  const layout = mapOf(s).dormAt(x, y);
-  if (!layout) return undefined;
-  const dorm = s.dorms.find((d) => d.id === layout.id);
-  return dorm?.buildings.find((b) => b.kind === "wall" && b.x === x && b.y === y && b.hp > 0);
-}
 
 /**
  * 猛鬼寻路：目标是 targetDormId 的双人床。
@@ -1086,6 +1082,11 @@ export function bfs(s: MatchState, from: Cell, targetDormId: string, passWall: b
     doorBroken || fromInside
       ? new Set(layout.bed.map((b) => `${b.x},${b.y}`))
       : new Set([`${layout.entry.x},${layout.entry.y}`]);
+  // Same edge costs and tie order. Avoid map/dorm/building searches per edge.
+  const walls = new Set<number>();
+  for (const d of s.dorms) for (const b of d.buildings) {
+    if (b.kind === "wall" && b.hp > 0) walls.add(b.y * GRID_COLS + b.x);
+  }
   const frontier = new MinHeap();
   frontier.push({ ...from, cost: 0 });
   dist.set(startKey, 0);
@@ -1109,7 +1110,7 @@ export function bfs(s: MatchState, from: Cell, targetDormId: string, passWall: b
       if (!view.isWalkable(n.x, n.y)) continue;
       // 门未破时禁止从门外踏入目标宿舍内部（房门格本身仍可到达，用于门口撞门）
       if (!doorBroken && !fromInside && isDormInterior(layout, n.x, n.y)) continue;
-      const wall = wallAt(s, n.x, n.y);
+      const wall = walls.has(n.y * GRID_COLS + n.x);
       if (wall && !passWall) continue;
       const nextKey = `${n.x},${n.y}`;
       const nextCost = cur.cost + (wall ? 10 : 1);

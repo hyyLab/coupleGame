@@ -8,6 +8,7 @@ import {
   syncMovement,
   tick,
 } from "./game";
+import { makeDelta } from "../src/game/wire";
 import { getSeat } from "./protocol";
 import type { ClientAction, MatchState, PlayerState, PublicMatchState } from "../src/game/types";
 
@@ -37,6 +38,11 @@ export class GameRoom {
   private game = createMatch("");
   private meta = newMeta();
   private ready: Promise<void>;
+  // A room-wide revision is sufficient on ordered WebSockets. Hibernation
+  // clears both fields, so the next broadcast is a fresh snapshot for everyone.
+  private previous?: PublicMatchState;
+  private revision = 0;
+  private savedMeta?: string;
   private lastMovePersist = 0;
   private lastLogicAt = 0;
 
@@ -147,16 +153,19 @@ export class GameRoom {
         if (socketId(socket) === player.id) this.retire(socket, 4001);
       }
     }
+    if (this.meta.emptySince !== null && this.game.status === "playing" && this.game.duo) {
+      this.lastLogicAt = now;
+    }
     player.connected = true;
     player.lastSeen = now;
     this.meta.emptySince = null;
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
-    server.serializeAttachment({ id: player.id });
+    server.serializeAttachment({ id: player.id, delta: url.searchParams.get("delta") === "1" });
     server.send(JSON.stringify({ type: "welcome", selfId: player.id }));
     if (!this.meta.waitForContinue) this.beginCountdown(now);
     await this.persist();
-    this.broadcast();
+    this.broadcast(server);
     await this.schedule();
     return new Response(null, {
       status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "cg-v2" },
@@ -194,12 +203,16 @@ export class GameRoom {
       ws.send("pong");
       return;
     }
-    let action: ClientAction | { type: "continue" } | { type: "leave" };
+    let action: ClientAction | { type: "resync" } | { type: "continue" } | { type: "leave" };
     try {
       action = JSON.parse(text);
       if (!action || typeof action.type !== "string") throw new Error();
     } catch {
       this.whisper(ws, "指令格式错误");
+      return;
+    }
+    if (action.type === "resync") {
+      this.broadcast(ws);
       return;
     }
     if (action.type === "leave") {
@@ -281,6 +294,7 @@ export class GameRoom {
     const now = Date.now();
     const changed = this.syncConnections(now);
     if (this.meta.emptySince !== null && now - this.meta.emptySince >= EMPTY_RESET_MS) {
+      this.previous = this.savedMeta = undefined;
       this.game = createMatch("");
       this.meta = newMeta();
       await this.state.storage.deleteAll();
@@ -304,8 +318,10 @@ export class GameRoom {
         this.lastLogicAt = now;
         tick(this.game, now);
         if (this.game.status !== "playing") this.meta.waitForContinue = true;
-      } else {
+      } else if (this.moving()) {
         syncMovement(this.game, now);
+      } else if (!changed) {
+        return this.schedule(true);
       }
       if (shouldTick || changed || now - this.lastMovePersist >= LOGIC_TICK_MS) {
         await this.persist();
@@ -319,6 +335,11 @@ export class GameRoom {
     await this.schedule(true);
   }
 
+  private moving() {
+    return !this.game.duo && this.game.players.some(p => p.alive && !p.inBed &&
+      (p.isAI || p.moveDx || p.moveDy || p.moveTarget));
+  }
+
   /** 共用一个 DO alarm，优先唤醒最近的倒计时、走秒、席位释放或空房清理。 */
   private async schedule(fromAlarm = false): Promise<void> {
     const now = Date.now();
@@ -327,7 +348,10 @@ export class GameRoom {
     if (this.meta.startAt) {
       next = this.meta.startAt - (this.countdown(now) - 1) * 1000;
     }
-    if (this.game.status === "playing" && humans.some(p => p.connected)) next = now + MOVE_SYNC_MS;
+    if (this.game.status === "playing" && humans.some(p => p.connected)) {
+      const logic = (this.lastLogicAt || now) + LOGIC_TICK_MS;
+      next = this.moving() ? Math.min(logic, now + MOVE_SYNC_MS) : logic;
+    }
     for (const player of humans) {
       if (!player.connected) next = Math.min(next, (player.lastSeen ?? now) + GRACE_MS);
     }
@@ -349,10 +373,16 @@ export class GameRoom {
   }
 
   private async persist(): Promise<void> {
-    await this.state.storage.put({ game: this.game, meta: this.meta });
+    const meta = JSON.stringify(this.meta);
+    if (this.savedMeta === meta) {
+      await this.state.storage.put("game", this.game);
+    } else {
+      await this.state.storage.put({ game: this.game, meta: this.meta });
+      this.savedMeta = meta;
+    }
   }
 
-  private broadcast(): void {
+  private broadcast(fresh?: WebSocket): void {
     const { rngState, players, ...game } = this.game;
     const state: PublicMatchState = {
       ...game,
@@ -360,11 +390,34 @@ export class GameRoom {
       countdown: this.countdown(Date.now()),
       matched: Boolean(this.meta.seats),
     };
-    const message = JSON.stringify({ type: "state", state });
-    for (const ws of this.state.getWebSockets()) {
+    const sockets = this.state.getWebSockets().filter(ws => {
       const id = socketId(ws);
-      if (!state.players.some(p => p.id === id && p.connected)) continue;
-      try { ws.send(message); } catch { /* 已关闭 */ }
+      return ws.readyState === 1 && state.players.some(p => p.id === id && p.connected);
+    });
+    if (!sockets.length) {
+      this.previous = undefined;
+      return;
+    }
+    // The simulation mutates in place. Freeze the public wire representation,
+    // excluding undefined properties in exactly the same way as a full snapshot.
+    const json = JSON.stringify(state);
+    const next: PublicMatchState = JSON.parse(json);
+    const patch = this.previous && makeDelta(this.previous, next, this.revision);
+    const changed = !patch || patch.changes.length > 0 || !!patch.log;
+    if (!changed && !fresh) return;
+    if (changed) this.revision++;
+    this.previous = next;
+    const full = '{"type":"state","seq":' + this.revision + ',"state":' + json + '}';
+    const delta = patch && JSON.stringify(patch);
+    for (const ws of sockets) {
+      if (!changed && ws !== fresh) continue;
+      const enabled = (ws.deserializeAttachment() as { delta?: boolean }).delta;
+      try {
+        ws.send(enabled && ws !== fresh && delta && delta.length < full.length ? delta : full);
+      } catch {
+        // A failed send invalidates the common base. Re-seed on the next update.
+        this.previous = undefined;
+      }
     }
   }
 }

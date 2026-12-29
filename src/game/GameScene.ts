@@ -53,6 +53,8 @@ const LOOT_GLYPH: Record<GroundLoot["kind"], string> = {
 };
 
 interface GhostVisual {
+  hp: Phaser.GameObjects.Graphics;
+  ratio: number;
   container: Phaser.GameObjects.Container;
   /** 位图精灵（ghost-atlas 加载成功时） */
   sprite?: Phaser.GameObjects.Image;
@@ -152,8 +154,7 @@ export class GameScene extends Phaser.Scene {
   public selection?: SceneSelection | null;
   /** 当前地图（六间固定宿舍 + 本关扩建房间）：变化时重画静态层 */
   private map: MapView = DEFAULT_MAP;
-  /** 上一次完整重绘时的“静态结构”签名：仅玩家坐标变化时跳过重建，直接更新插值目标 */
-  private staticSig = "";
+  private parts = new Map<string, { group: Phaser.GameObjects.Container; stamp: string }>();
   /** 镜头当前焦点（世界像素坐标，平滑跟随玩家） */
   private camFocus?: { x: number; y: number };
 
@@ -162,7 +163,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload(): void {
-    if (this.snapshot?.duo) return;
+    if (this.snapshot?.duo || this.textures.exists("ghost-atlas")) return;
     this.load.spritesheet("ghost-atlas", "/assets/ghosts/ghost-atlas.webp", {
       frameWidth: 64,
       frameHeight: 64,
@@ -185,6 +186,7 @@ export class GameScene extends Phaser.Scene {
     this.initialized = false;
     this.duoStage?.destroy();
     this.duoStage = undefined;
+    if (this.textures.exists("classic-floor")) this.textures.remove("classic-floor");
   }
 
   private syncDuo(s: PublicMatchState) {
@@ -289,57 +291,8 @@ export class GameScene extends Phaser.Scene {
     this.map = view;
     if (!this.initialized) return;
     if (!this.layer) return this.createLegacyLayers();
-    if (mapChanged) {
-      this.paintStatic();
-      this.staticSig = "";
-    }
-    const sig = this.computeStaticSig(s, viewDormId, selection ?? null);
-    if (this.layer && sig === this.staticSig) {
-      // 高频位置同步广播：只有玩家坐标变化，跳过全量重绘，仅更新插值目标
-      this.syncPlayerTargets(s);
-      return;
-    }
-    this.staticSig = sig;
+    if (mapChanged) this.paintStatic();
     this.paint();
-  }
-
-  /** 计算不包含玩家瞬时坐标的状态签名（位置变化不触发重绘） */
-  private computeStaticSig(s: PublicMatchState, viewDormId: string, selection: SceneSelection | null): string {
-    const players = s.players.map((p) => ({
-      id: p.id,
-      name: p.name,
-      alive: p.alive,
-      inBed: p.inBed,
-      isAI: p.isAI,
-      dormId: p.dormId ?? null,
-    }));
-    const me = this.selfId ? s.players.find((p) => p.id === this.selfId) : undefined;
-    let nearLoot: string | null = null;
-    if (me && me.alive && !me.inBed && typeof me.x === "number" && typeof me.y === "number") {
-      for (const l of s.groundLoot ?? []) {
-        if (l.claimedBy) continue;
-        if (Math.hypot(me.x - (l.x + 0.5), me.y - (l.y + 0.5)) <= PICKUP_RANGE) {
-          nearLoot = l.id;
-          break;
-        }
-      }
-    }
-    return JSON.stringify({
-      status: s.status,
-      wave: s.wave,
-      highestWave: s.highestWave,
-      interLeft: s.interLeft,
-      pickLeft: s.pickLeft,
-      viewDormId,
-      selection,
-      selfId: this.selfId ?? null,
-      nearLoot,
-      moveTarget: me?.moveTarget ?? null,
-      players,
-      dorms: s.dorms,
-      groundLoot: s.groundLoot,
-      ghosts: s.ghosts,
-    });
   }
 
   /** 仅位置变化时：把每个玩家角色的插值起点设为当前渲染位置，终点设为最新权威坐标 */
@@ -551,6 +504,10 @@ export class GameScene extends Phaser.Scene {
 
     // 全部房间（固定宿舍 + 本关扩建房间）：地板 + 名称标签
     for (const layout of this.map.rooms) this.paintDormStatic(g, layout);
+    if (this.textures.exists("classic-floor")) this.textures.remove("classic-floor");
+    g.generateTexture("classic-floor", MAP_WIDTH, MAP_HEIGHT);
+    this.bgLayer.remove(g, true);
+    this.bgLayer.addAt(this.add.image(0, 0, "classic-floor").setOrigin(0), 0);
   }
 
   /** 单格围墙块：厚石墙质感；宿舍围墙偏蓝更亮（围出房间轮廓），填充围墙为灰蓝石墙并有少量铆钉/裂纹点缀 */
@@ -627,125 +584,148 @@ export class GameScene extends Phaser.Scene {
     this.bgLayer?.add(nameText);
   }
 
+  /** Keep one container per visual ID. Only rebuild the changed local artwork,
+   * never the layer for an income tick, selection, movement or damage. */
   private paint(): void {
-    if (!this.layer) return;
-    // 保留上一帧各猛鬼的屏幕坐标，避免每次广播重建时瞬移
-    const prevPositions = new Map<string, { x: number; y: number }>();
-    for (const [id, visual] of this.ghostVisuals) {
-      prevPositions.set(id, { x: visual.container.x, y: visual.container.y });
-    }
-    const prevPlayerPositions = new Map<string, { x: number; y: number }>();
-    for (const [id, visual] of this.playerVisuals) {
-      prevPlayerPositions.set(id, { x: visual.container.x, y: visual.container.y });
-    }
-    this.tweens.killAll();
-    this.layer.removeAll(true);
-    this.ghostVisuals.clear();
-    this.playerVisuals.clear();
-    this.pulseItems = [];
-    this.orbitItems = [];
-
-    const g = this.add.graphics();
-    // 先把动态地图层加入容器，后续的奖励/猛鬼等元素才能叠加在地图之上
-    this.layer.add(g);
+    const root = this.layer;
     const s = this.snapshot;
-
-    // 各房间动态部分（门、床、选中高亮、失守/冻结遮罩）
-    for (const layout of this.map.rooms) {
-      const dorm = s?.dorms.find((d) => d.id === layout.id);
-      const bedReady = Boolean(dorm && (dorm.bedPlaced || s?.players.some((p) => p.dormId === dorm.id)));
-      this.paintDormDynamic(g, layout, dorm, layout.id === this.viewDormId, bedReady);
-    }
-
-    // 地面奖励标记（走廊公共区域；走到奖励旁时高亮提示可点击拾取）
-    if (s) {
-      const me = this.selfId ? s.players.find((p) => p.id === this.selfId) : undefined;
-      const canPickup = Boolean(me && me.alive && !me.inBed && typeof me.x === "number" && typeof me.y === "number");
-      for (const loot of s.groundLoot ?? []) {
-        if (loot.claimedBy) continue;
-        const inRange =
-          canPickup &&
-          Math.hypot((me!.x as number) - (loot.x + 0.5), (me!.y as number) - (loot.y + 0.5)) <= PICKUP_RANGE;
-        this.paintLoot(loot, inRange);
+    if (!root || !s) return;
+    const used = new Set<string>();
+    const part = (key: string, values: unknown[], draw: (group: Phaser.GameObjects.Container) => void) => {
+      used.add(key);
+      const stamp = JSON.stringify(values);
+      let item = this.parts.get(key);
+      if (!item) {
+        item = { group: this.add.container(), stamp: "" };
+        this.parts.set(key, item);
+        root.add(item.group);
       }
+      if (item.stamp !== stamp) {
+        item.stamp = stamp;
+        item.group.removeAll(true);
+        draw(item.group);
+      }
+      // A new building or summon can appear below existing players.
+      root.bringToTop(item.group);
+    };
+    const graphics = (group: Phaser.GameObjects.Container) => {
+      const g = this.add.graphics();
+      group.add(g);
+      return g;
+    };
+
+    for (const layout of this.map.rooms) {
+      const d = s.dorms.find(d => d.id === layout.id);
+      const ready = !!d && (d.bedPlaced || s.players.some(p => p.dormId === d.id));
+      const active = layout.id === this.viewDormId;
+      part("room:" + layout.id, [this.map.key, active, ready, this.selection, d?.status, d?.frozen,
+        d?.doorHp, d?.doorMaxHp, d?.doorLevel, d?.bedHp, d?.bedMaxHp, d?.bedLevel], group =>
+        this.paintDormDynamic(group, graphics(group), layout, d, active, ready));
     }
 
-    // 建筑（炮塔 / 激光炮对射程内最近的猛鬼画出射击光束，升级后的射程与火力一眼可见）
-    if (s) {
-      const beams = this.add.graphics();
-      for (const layout of this.map.rooms) {
-        const dorm = s.dorms.find((d) => d.id === layout.id);
-        if (!dorm) continue;
-        for (const b of dorm.buildings) {
-          const c = this.cellCenter(b.x, b.y);
-          const live = s.ghosts.filter((ghost) => ghost.hp > 0);
-          const aim = live.sort(
-            (a, b2) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
-          )[0];
-          this.paintBuilding(g, b, c.px, c.py, aim ? this.cellCenter(aim.x, aim.y) : undefined);
-          const frozen = dorm.frozen;
-          if ((b.kind === "turret" || b.kind === "laser") && aim && dorm.status === "active" && s.status === "playing") {
-            const range = buildingStats(b.kind, b.level).range ?? 0;
-            const firing = Math.hypot(aim.x - b.x, aim.y - b.y) <= range && (frozen <= 0 || (b.kind === "laser" && b.level >= 3));
-            if (firing) {
-              const t = this.cellCenter(aim.x, aim.y);
-              const color = b.kind === "laser" ? 0xff6f91 : 0x9be7ff;
-              const width = b.kind === "laser" ? 1.5 + b.level * 0.6 : 1 + b.level * 0.4;
-              beams.lineStyle(width + 2, color, 0.18);
-              beams.lineBetween(c.px, c.py, t.px, t.py);
-              beams.lineStyle(width, color, 0.75);
-              beams.lineBetween(c.px, c.py, t.px, t.py);
-              beams.fillStyle(0xffffff, 0.85);
-              beams.fillCircle(t.px, t.py, 1.5 + b.level * 0.5);
-            }
-          }
+    const me = s.players.find(p => p.id === this.selfId);
+    for (const loot of s.groundLoot) {
+      if (loot.claimedBy) continue;
+      const near = !!me?.alive && !me.inBed && me.x !== undefined && me.y !== undefined &&
+        Math.hypot(me.x - loot.x - 0.5, me.y - loot.y - 0.5) <= PICKUP_RANGE;
+      part("loot:" + loot.id, [loot, near], group => this.paintLoot(group, loot, near));
+    }
+
+    const live = s.ghosts.filter(g => g.hp > 0);
+    const beams: [Building, number, number][] = [];
+    let selected: Building | undefined;
+    for (const d of s.dorms) for (const b of d.buildings) {
+      if (this.selection?.x === b.x && this.selection.y === b.y) selected = b;
+      const c = this.cellCenter(b.x, b.y);
+      let nearest = Infinity, aim;
+      for (const ghost of live) {
+        const dist = Math.hypot(ghost.x - b.x, ghost.y - b.y);
+        if (dist < nearest) {
+          nearest = dist;
+          aim = this.cellCenter(ghost.x, ghost.y);
         }
       }
-      this.layer.add(beams);
-      this.paintRangeOverlay(s);
+      const gun = b.kind === "turret" || b.kind === "laser";
+      const target = gun ? aim : undefined;
+      part("building:" + b.id, [b, target], group =>
+        this.paintBuilding(group, graphics(group), b, c.px, c.py, target));
+      if (gun && aim && d.status === "active" && s.status === "playing" &&
+          nearest <= (buildingStats(b.kind, b.level).range ?? 0) &&
+          (d.frozen <= 0 || (b.kind === "laser" && b.level >= 3))) beams.push([b, aim.px, aim.py]);
     }
-
-    // 点击移动目标标记（自己）
-    if (s && s.status === "playing" && this.selfId) {
-      const me = s.players.find((p) => p.id === this.selfId);
-      if (me && me.alive && !me.inBed && me.moveTarget) {
-        const c = this.cellCenter(me.moveTarget.x, me.moveTarget.y);
-        g.lineStyle(2, 0x7fe7ff, 0.9);
-        g.strokeCircle(c.px, c.py, 10);
-        g.lineStyle(1, 0x7fe7ff, 0.55);
-        g.strokeCircle(c.px, c.py, 15);
-        g.fillStyle(0x7fe7ff, 0.9);
-        g.fillCircle(c.px, c.py, 2.4);
+    if (beams.length) part("beams", beams, group => {
+      const g = graphics(group);
+      for (const [b, x, y] of beams) {
+        const c = this.cellCenter(b.x, b.y);
+        const color = b.kind === "laser" ? 0xff6f91 : 0x9be7ff;
+        const width = b.kind === "laser" ? 1.5 + b.level * 0.6 : 1 + b.level * 0.4;
+        g.lineStyle(width + 2, color, 0.18).lineBetween(c.px, c.py, x, y);
+        g.lineStyle(width, color, 0.75).lineBetween(c.px, c.py, x, y);
+        g.fillStyle(0xffffff, 0.85).fillCircle(x, y, 1.5 + b.level * 0.5);
       }
-    }
+    });
+    if (this.selection) part("range", [this.selection, selected?.kind, selected?.level], group =>
+      this.paintRangeOverlay(group, s));
+    const goal = me?.moveTarget;
+    if (s.status === "playing" && me?.alive && !me.inBed && goal) part("target", [goal], group => {
+      const g = graphics(group);
+      const c = this.cellCenter(goal.x, goal.y);
+      g.lineStyle(2, 0x7fe7ff, 0.9).strokeCircle(c.px, c.py, 10);
+      g.lineStyle(1, 0x7fe7ff, 0.55).strokeCircle(c.px, c.py, 15);
+      g.fillStyle(0x7fe7ff, 0.9).fillCircle(c.px, c.py, 2.4);
+    });
 
-    // 猛鬼（多只同时渲染；召唤物先画、本体后画压在上层）
-    if (s && s.status === "playing") {
-      const ordered = [...s.ghosts].sort(
-        (a, b) => Number(Boolean(b.summonKind)) - Number(Boolean(a.summonKind)),
-      );
-      for (const ghost of ordered) {
-        if (ghost.hp <= 0) continue;
-        const flash = this.flashGhosts.has(ghost.id);
-        this.flashGhosts.delete(ghost.id);
-        this.paintGhost(ghost, prevPositions.get(ghost.id), flash);
+    if (s.status === "playing") {
+      live.sort((a, b) => Number(!!b.summonKind) - Number(!!a.summonKind));
+      for (const g of live) {
+        const old = this.ghostVisuals.get(g.id);
+        const pos = old && { x: old.container.x, y: old.container.y };
+        part("ghost:" + g.id, [g.path, g.summonKind, g.mode, g.chargeLeft, g.growth, g.rage > 70, g.stun > 0],
+          group => this.paintGhost(group, g, pos));
+        const v = this.ghostVisuals.get(g.id)!;
+        const target = this.cellCenter(g.x, g.y);
+        if (target.px !== v.toX || target.py !== v.toY) {
+          v.fromX = v.container.x;
+          v.fromY = v.container.y;
+          v.toX = target.px;
+          v.toY = target.py;
+          v.startTime = this.time.now;
+          v.moving = true;
+        }
+        if (this.flashGhosts.delete(g.id)) v.flashUntil = this.time.now + 220;
+        const ratio = Math.max(0, g.hp / g.maxHp);
+        if (ratio !== v.ratio) {
+          v.ratio = ratio;
+          const w = g.summonKind === "imp" ? 20 : g.summonKind === "clone" ? 26 : 30;
+          const y = g.summonKind === "imp" ? -15 : g.summonKind === "clone" ? -18 : -19;
+          v.hp.clear().fillStyle(0x000000, 0.65).fillRoundedRect(-w / 2, y, w, 4, 2);
+          v.hp.fillStyle(pathColor[g.path]).fillRoundedRect(-w / 2, y, w * ratio, 4, 2);
+        }
       }
-    }
-
-    // 玩家角色（服务端权威坐标；阵亡与观战不渲染角色）
-    if (s && s.status === "playing") {
       for (const p of s.players) {
-        if (!p.alive || typeof p.x !== "number" || typeof p.y !== "number") continue;
-        this.paintPlayer(p, prevPlayerPositions.get(p.id));
+        if (!p.alive || p.x === undefined || p.y === undefined) continue;
+        const old = this.playerVisuals.get(p.id);
+        const pos = old && { x: old.container.x, y: old.container.y };
+        part("player:" + p.id, [p.name, p.isAI, p.inBed, p.id === this.selfId], group =>
+          this.paintPlayer(group, p, pos));
       }
     }
+    for (const [key, item] of this.parts) if (!used.has(key)) {
+      item.group.destroy();
+      this.parts.delete(key);
+    }
+    for (const id of this.ghostVisuals.keys()) if (!used.has("ghost:" + id)) this.ghostVisuals.delete(id);
+    for (const id of this.playerVisuals.keys()) if (!used.has("player:" + id)) this.playerVisuals.delete(id);
+    this.pulseItems = this.pulseItems.filter(p => p.obj.scene);
+    this.orbitItems = this.orbitItems.filter(p => p.obj.scene);
+    this.syncPlayerTargets(s);
   }
 
   /**
    * 射程圈：点击已有的炮塔 / 激光炮 / 寒冰装置时显示当前作用范围（实线）与升级后的范围（虚环）；
    * 在空地板上悬停建造按钮时预览该建筑 Lv1 的范围。
    */
-  private paintRangeOverlay(s: PublicMatchState): void {
+  private paintRangeOverlay(group: Phaser.GameObjects.Container, s: PublicMatchState): void {
     const sel = this.selection;
     if (!this.layer || !sel || sel.kind !== "slot" || sel.x === undefined || sel.y === undefined) return;
     let kind: BuildingKind | null = null;
@@ -783,7 +763,7 @@ export class GameScene extends Phaser.Scene {
         ring.strokePath();
       }
     }
-    this.layer.add(ring);
+    group.add(ring);
     const label = this.label(c.px, c.py - cur * CELL - 8, `${kind === "frost" ? "范围" : "射程"} ${cur.toFixed(1)} 格${next && next > cur ? ` → ${next.toFixed(1)}` : ""}`, {
       fontSize: "9px",
       color: "#e8f6ff",
@@ -792,10 +772,11 @@ export class GameScene extends Phaser.Scene {
       padding: { x: 3, y: 1 },
     });
     label.setOrigin(0.5, 1);
-    this.layer.add(label);
+    group.add(label);
   }
 
   private paintDormDynamic(
+    group: Phaser.GameObjects.Container,
     g: Phaser.GameObjects.Graphics,
     layout: DormLayout,
     dorm: DormState | undefined,
@@ -915,7 +896,7 @@ export class GameScene extends Phaser.Scene {
           fontStyle: "bold",
         });
         failText.setOrigin(0.5, 0.5);
-        this.layer?.add(failText);
+        group.add(failText);
       } else if (dorm.frozen > 0) {
         g.fillStyle(0x5fd4e8, 0.12);
         for (const c of layout.cells) g.fillRect(c.x * CELL, c.y * CELL, CELL, CELL);
@@ -929,7 +910,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private paintLoot(loot: GroundLoot, inRange = false): void {
+  private paintLoot(group: Phaser.GameObjects.Container, loot: GroundLoot, inRange = false): void {
     if (!this.layer) return;
     const c = this.cellCenter(loot.x, loot.y);
     const color = lootQualityColor[loot.quality];
@@ -965,7 +946,7 @@ export class GameScene extends Phaser.Scene {
     glyph.setOrigin(0.5, 0.5);
     container.add(glyph);
 
-    this.layer.add(container);
+    group.add(container);
     if (loot.quality === "epic" || loot.quality === "legendary") {
       this.pulseItems.push({
         obj: container,
@@ -997,6 +978,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private paintBuilding(
+    group: Phaser.GameObjects.Container,
     g: Phaser.GameObjects.Graphics,
     b: Building,
     px: number,
@@ -1212,7 +1194,7 @@ export class GameScene extends Phaser.Scene {
         padding: { x: 2, y: 0 },
       });
       badge.setOrigin(0.5, 0.5);
-      this.layer.add(badge);
+      group.add(badge);
     }
 
     // 受损血条更醒目，但保持贴近建筑，不遮挡相邻格。
@@ -1229,7 +1211,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private paintPlayer(p: PlayerState, previousPosition?: { x: number; y: number }): void {
+  private paintPlayer(group: Phaser.GameObjects.Container, p: PlayerState, previousPosition?: { x: number; y: number }): void {
     if (!this.layer) return;
     const isSelf = p.id === this.selfId;
     const px = (p.x as number) * CELL;
@@ -1273,7 +1255,7 @@ export class GameScene extends Phaser.Scene {
     nameText.setOrigin(0.5, 0);
     body.add(nameText);
 
-    this.layer.add(body);
+    group.add(body);
     this.playerVisuals.set(p.id, {
       container: body,
       fromX: start.x,
@@ -1380,7 +1362,7 @@ export class GameScene extends Phaser.Scene {
 
   /** 飘字反馈：在指定世界坐标生成一条上浮淡出的文字（击退赏金 / 召唤 / 成长），纯视觉爽点 */
   private spawnFloatText(px: number, py: number, text: string, color: string, size = 11): void {
-    if (!this.fxLayer || this.floatTexts.length >= 28) return;
+    if (!this.fxLayer || this.floatTexts.length >= 28 || !this.visibleFx(px, py)) return;
     const obj = this.add
       .text(px, py, text, {
         fontSize: `${size}px`,
@@ -1395,9 +1377,14 @@ export class GameScene extends Phaser.Scene {
     this.floatTexts.push({ obj, start: this.time.now, duration: 900, fromY: py, rise: 22 });
   }
 
+  private visibleFx(x: number, y: number) {
+    const view = this.cameras.main.worldView;
+    return x >= view.left - 64 && x <= view.right + 64 && y >= view.top - 64 && y <= view.bottom + 64;
+  }
+
   /** 生成一次性矢量特效：扩散光环 + 中心亮点 + 飞散火花，结束后自动销毁 */
   private spawnFx(kind: "destroy" | "pickup" | "defeat" | "summon", px: number, py: number, color: number): void {
-    if (!this.fxLayer || this.fx.length >= 24) return;
+    if (!this.fxLayer || this.fx.length >= 24 || !this.visibleFx(px, py)) return;
     const conf =
       kind === "destroy"
         ? { from: 8, to: 36, duration: 520, sparks: 8, sparkDist: 30, core: 5 }
@@ -1437,9 +1424,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private paintGhost(
+    group: Phaser.GameObjects.Container,
     ghost: PublicMatchState["ghosts"][number],
     previousPosition?: { x: number; y: number },
-    flash = false,
   ): void {
     if (!this.layer) return;
     const color = pathColor[ghost.path];
@@ -1520,18 +1507,12 @@ export class GameScene extends Phaser.Scene {
       body.add(vector);
     }
 
-    const barW = summonKind === "imp" ? 20 : summonKind === "clone" ? 26 : 30;
-    const barY = summonKind === "imp" ? -15 : summonKind === "clone" ? -18 : -19;
     const hp = this.add.graphics();
-    const ratio = Math.max(0, ghost.hp / ghost.maxHp);
-    hp.fillStyle(0x000000, 0.65);
-    hp.fillRoundedRect(-barW / 2, barY, barW, 4, 2);
-    hp.fillStyle(color);
-    hp.fillRoundedRect(-barW / 2, barY, barW * ratio, 4, 2);
     body.add(hp);
 
-    this.layer.add(body);
+    group.add(body);
     this.ghostVisuals.set(ghost.id, {
+      hp, ratio: -1,
       container: body,
       sprite,
       vector,
@@ -1544,7 +1525,7 @@ export class GameScene extends Phaser.Scene {
       duration: 900,
       moving,
       phase: (ghost.x * 1.7 + ghost.y * 0.9) % Math.PI,
-      flashUntil: flash ? this.time.now + 220 : 0,
+      flashUntil: 0,
     });
   }
 }

@@ -1,9 +1,8 @@
 import "./styles.css";
 import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
-import { useEffect, useRef, useState } from "react";
-import Phaser from "phaser";
-import { GameScene } from "./game/GameScene";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { GameScene } from "./game/GameScene";
 import { DUO_MAP } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
@@ -17,7 +16,6 @@ import {
   MAX_BUILDINGS,
   MAX_BUILDING_LEVEL,
   PICKUP_RANGE,
-  VIEW_HEIGHT,
   VIEW_WIDTH,
   bedIncomePerSecond,
   bedUpgradeCost,
@@ -48,6 +46,8 @@ import type {
   PublicMatchState,
   Rarity,
 } from "./game/types";
+
+const loadGame = () => import("./game/runtime");
 
 const RARITY_ORDER: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 const QUALITY_ORDER = ["common", "rare", "epic", "legendary"] as const;
@@ -196,38 +196,40 @@ export default function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Phaser 初始化：仅在非大厅状态渲染 .canvas 容器，容器挂载后再创建；StrictMode 下卸载即销毁
   const inGame = s !== null && s.status !== "lobby";
+  const waiting = s?.status === "lobby" || queueUntil !== null;
+  const scale = s?.duo ? 1 : renderScale;
+  const duo = !!s?.duo;
+  const syncScene = useRef<(scene: GameScene) => void>(() => {});
   useEffect(() => {
-    if (!inGame) return;
-    if (!mountRef.current) return;
-    // 容器挂载后按真实宽度重新测量渲染倍率，若与当前值不同则触发一次重建
-    const measured = readScale(mountRef.current);
-    if (Math.abs(measured - renderScale) > 0.01) {
+    if (waiting) void loadGame().catch(() => {}); // 预热失败时在进入对局时再试
+  }, [waiting]);
+  useEffect(() => {
+    const parent = mountRef.current;
+    if (!inGame || !parent) return;
+    const measured = duo ? 1 : readScale(parent);
+    if (Math.abs(measured - scale) > 0.01) {
       setRenderScale(measured);
       return;
     }
-    const scene = new GameScene(renderScale);
-    const game = new Phaser.Game({
-      type: Phaser.AUTO,
-      parent: mountRef.current,
-      // Phaser 3 没有 resolution 配置项：用 视口逻辑尺寸×渲染倍率 作为画布后备分辨率，场景内相机 zoom=渲染倍率 还原世界坐标
-      width: VIEW_WIDTH * renderScale,
-      height: VIEW_HEIGHT * renderScale,
-      backgroundColor: "#0c1421",
-      antialias: true,
-      roundPixels: false,
-      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-      scene: [scene],
+    let cancelled = false;
+    let unmount: (() => void) | undefined;
+    void loadGame().then(({ mountGame }) => {
+      if (cancelled) return;
+      unmount = mountGame(parent, scale, scene => {
+        sceneRef.current = scene;
+        scene.cellClick = (x, y) => clickRef.current(x, y);
+        syncScene.current(scene);
+      });
+    }).catch(() => {
+      if (!cancelled) pushToast("战场加载失败，请刷新恢复对局");
     });
-    sceneRef.current = scene;
-    scene.cellClick = (x, y) => clickRef.current(x, y);
     return () => {
-      game.destroy(true);
+      cancelled = true;
+      unmount?.();
       sceneRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inGame, renderScale]);
+  }, [inGame, scale, duo]);
 
   // 派生身份与视角（在渲染阶段计算，供 effect 与事件处理共用）
   const humans = s ? s.players.filter((p) => !p.isAI) : [];
@@ -275,10 +277,11 @@ export default function App() {
   useEffect(() => {
     if (!s) return;
     const scene = sceneRef.current;
-    if (scene) {
-      scene.selfId = me?.id;
-      scene.setState(s, viewDormId, selection ? { ...selection, preview: previewKind } : null);
-    }
+    syncScene.current = target => {
+      target.selfId = me?.id;
+      target.setState(s, viewDormId, selection ? { ...selection, preview: previewKind } : null);
+    };
+    if (scene) syncScene.current(scene);
     // 双人 HUD 自带最新事件和守夜记录，避免弹层遮住耐久和技能。
     if (!s.duo) {
       const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
@@ -292,7 +295,7 @@ export default function App() {
       setTimeout(() => setDrop((cur) => (cur?.seq === seq ? null : cur)), 2600);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, viewDormId, selection, previewKind, renderScale]);
+  }, [s, viewDormId, selection, previewKind, me?.id]);
 
   // 选中目标变化时清空射程预览
   useEffect(() => {
@@ -428,7 +431,9 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  const act = (a: ClientAction) => clientRef.current?.send(a);
+  const act = useCallback((a: ClientAction) => clientRef.current?.send(a), []);
+  const selectCell = useCallback((x: number, y: number) => clickRef.current(x, y), []);
+  const clearSelection = useCallback(() => setSelection(null), []);
 
   function attach(session: Session, resume = false) {
     setBusy(true);
@@ -650,7 +655,7 @@ export default function App() {
         <DuoMatch
           state={s} selfId={selfId} connected={conn === "connected"} canBuild={canBuild && conn === "connected"}
           mountRef={mountRef} onLeave={leave} selection={selection} setPreview={setPreviewKind}
-          selectCell={handleCellClick} clear={() => setSelection(null)} act={act}
+          selectCell={selectCell} clear={clearSelection} act={act}
         />
       ) : (
         <>

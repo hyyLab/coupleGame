@@ -1,0 +1,142 @@
+// Used by --stress and --classic. Observe the built scene through WeakRefs without
+// exporting debug state from production or keeping retired scenes alive.
+import { setTimeout as sleep } from "node:timers/promises";
+
+export async function probe(page) {
+  await page.route("**/assets/*.js", async route => {
+    const response = await route.fetch();
+    const js = await response.text();
+    await route.fulfill({ response, body: js.replace('super("board");',
+      'super("board");window.boards.push(new WeakRef(this));') });
+  });
+  await page.addInitScript(() => {
+    window.boards = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (!new URL(this.url).pathname.startsWith("/api/rooms/")) return;
+        window.roomSocket = this;
+        this.addEventListener("message", e => {
+          if (this.replay) e.stopImmediatePropagation();
+        });
+      }
+    };
+  });
+}
+
+async function stress({page, state, mobile}) {
+  const result = await page.evaluate(async base => {
+    const scene = window.boards.at(-1).deref();
+    const stage = scene.duoStage;
+    const ws = window.roomSocket;
+    ws.replay = true;
+    // Only the local browser sees these frames. No time change or test API on the Worker.
+    const s = structuredClone(base);
+    const d = s.dorms[0];
+    s.wave = 8;
+    s.elapsed = 330;
+    s.interLeft = 0;
+    s.duo.team.rapidUntil = 400;
+    d.bedLevel = 5;
+    d.buildings = Array.from({length: 8}, (_, i) => ({
+      ...d.buildings[0], id: "tower" + i, kind: ["turret", "frost", "laser", "turret"][i % 4],
+      level: 5, x: [31, 33, 30, 34][i % 4], y: 16 + (i >> 2),
+    }));
+    s.ghosts = Array.from({length: 12}, (_, i) => ({
+      ...s.ghosts[0], id: "enemy" + i, path: "shade", level: 8, evolution: 6,
+      x: 32, y: 14 - i % 3, hp: 5000, maxHp: 5000, mode: "attack",
+      summonKind: !i ? null : i % 4 ? "imp" : "clone",
+    }));
+    const emit = () => ws.onmessage(new MessageEvent("message", { data: JSON.stringify({type:"state",state:s}) }));
+    emit();
+    await new Promise(r => setTimeout(r, 500));
+    const identities = current => [current, current.room, current.image, ...(current.occupants?.values() ?? []),
+      ...current.feedback.actors.values(), ...current.feedback.guns.values()];
+    let previous = identities(stage);
+    let rebuilds = 0, peak = 0, ticks = 0, lastDraw = stage.lastTime;
+    const frames = [], draws = [];
+    const start = await new Promise(requestAnimationFrame);
+    let last = start;
+    while (last - start < 8000) {
+      const t = await new Promise(requestAnimationFrame);
+      frames.push(t - last);
+      last = t;
+      if (t - start >= (ticks + 1) * 250) {
+        ticks++;
+        s.elapsed++;
+        d.doorHp -= 5;
+        s.players.forEach((p, i) => { p.coins += 32; s.duo.team.stats[i].income += 32; });
+        s.ghosts.forEach(g => { g.hp -= 26; });
+        emit();
+      }
+      const current = scene.duoStage;
+      const f = current.feedback;
+      if (current.lastTime !== lastDraw) {
+        draws.push(t);
+        lastDraw = current.lastTime;
+      }
+      peak = Math.max(peak, f.effects.length);
+      const snapshot = identities(current);
+      if (snapshot.length !== previous.length || snapshot.some((obj,i) => obj !== previous[i])) {
+        rebuilds++;
+        previous = snapshot;
+      }
+    }
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const lastObjects = identities(scene.duoStage);
+    if (lastObjects.length !== previous.length || lastObjects.some((obj,i) => obj !== previous[i])) rebuilds++;
+    if (scene.duoStage.state.elapsed !== s.elapsed || scene.duoStage.state.dorms[0].doorHp !== d.doorHp ||
+        scene.duoStage.state.players[0].coins !== s.players[0].coins) throw Error("stale replay");
+    const p95 = a => +a.sort((x,y) => x-y)[Math.ceil(a.length * .95)-1].toFixed(2);
+    const elapsed = last - start;
+    return { ticks, peak, rebuilds, actors: stage.feedback.actors.size, guns: stage.feedback.guns.size,
+      overlay: [stage.canvas.width,stage.canvas.height], objects: scene.children.length,
+      rafPerSecond: +(frames.length * 1000 / elapsed).toFixed(1), p95FrameMs: p95(frames),
+      framesOver50Ms: frames.filter(x => x > 50).length, drawsPerSecond: +(draws.length * 1000 / elapsed).toFixed(1),
+      drawP95Ms: p95(draws.slice(1).map((t,i) => t - draws[i])), visible: !document.hidden };
+  }, state);
+  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== 8 || !result.peak) {
+    throw Error("invalid stress sample");
+  }
+  return { device: mobile ? "mobile" : "desktop", ...result };
+}
+
+export async function runStress(clients, enter, screenshots) {
+  const samples = await Promise.all(clients.map(stress));
+  console.log(JSON.stringify({ stress: samples }));
+  if (screenshots) for (const c of clients) await c.page.screenshot({
+    path: ".wrangler/screenshots/stress-" + (c.mobile ? "mobile" : "desktop") + ".png",
+  });
+  const sessions = await Promise.all(clients.map(c => c.page.context().newCDPSession(c.page)));
+  const cycles = [];
+  for (let i = 0; i < 5; i++) {
+    if (i) {
+      await enter(clients);
+      for (const {page} of clients) await page.locator(".game-stage canvas").waitFor();
+      await sleep(700);
+    }
+    const objects = await Promise.all(clients.map(c => c.page.evaluate(() => window.boards.at(-1).deref().children.length)));
+    for (const c of clients) {
+      await c.page.locator(".leave-duo").click();
+      await c.page.locator(".connect-card").waitFor();
+      c.room = c.selfId = c.state = undefined;
+    }
+    await sleep(600);
+    cycles.push(await Promise.all(clients.map(async (c, j) => {
+      await sessions[j].send("HeapProfiler.collectGarbage");
+      const { jsEventListeners } = await sessions[j].send("Memory.getDOMCounters");
+      const [live, canvas] = await c.page.evaluate(() => [
+        window.boards.flatMap((w,i) => w.deref() ? [i] : []), document.querySelectorAll("canvas").length,
+      ]);
+      if (canvas || c.errors || objects[j] !== 2) throw Error("cycle failed");
+      return { objects: objects[j], live, canvas, jsEventListeners };
+    })));
+  }
+  const retained = cycles.some(pair => pair.some(c => c.live.length > 0));
+  const growth = clients.some((_, j) => cycles.slice(1).every((pair, i) =>
+    pair[j].jsEventListeners > cycles[i][j].jsEventListeners));
+  console.log(JSON.stringify({ cycles }));
+  if (retained || growth || samples.some(s => s.rebuilds)) throw Error("scene regression");
+  return { retained, growth };
+}

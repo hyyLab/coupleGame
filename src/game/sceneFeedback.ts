@@ -1,3 +1,4 @@
+import { combatEvents, receivedEvents } from "./wire";
 import { buildingStats } from "./catalog";
 import { DUO_LAYOUT } from "./duo";
 import type { Building, GhostState, PublicMatchState } from "./types";
@@ -68,15 +69,20 @@ export class Feedback {
   doorHit = -Infinity;
   scaredUntil = 0;
   mobile = false;
+  low = false;
+
+  private get limit() { return this.low ? 16 : this.mobile ? 32 : 64; }
 
   constructor(readonly sound: SceneSound) {}
 
   private add(kind: Effect["kind"], x: number, y: number, start: number, duration: number,
     color: string, target?: Point, text?: string) {
     if (this.sound.reduced && !["love", "combo", "cast"].includes(kind)) return;
-    if (this.effects.length >= (this.mobile ? 32 : 64)) {
+    if (this.effects.length >= this.limit) {
       if (kind === "shot" || kind === "burst") return;
-      this.spare.push(this.effects.shift()!);
+      const i = this.effects.findIndex(e => e.kind !== "love" && e.kind !== "combo" && e.kind !== "cast");
+      if (i < 0) return;
+      this.spare.push(this.effects.splice(i, 1)[0]);
     }
     const item = this.spare.pop() ?? {} as Effect;
     item.kind = kind;
@@ -137,11 +143,12 @@ export class Feedback {
     if (prev) {
       const before = prev.dorms[0];
       const prior = prev.duo!.team;
-      if (team.comboAt !== undefined && team.comboAt !== prior.comboAt) {
+      const events = receivedEvents.get(s) ?? combatEvents(prev, s);
+      if (events.includes("combo")) {
         this.add("combo", 320, 95, now, 1000, "#fff4a9");
         this.sound.play("combo");
       }
-      if (team.revives < prior.revives) {
+      if (events.includes("revive")) {
         this.add("love", 320, 274, now, 1200, "#8fffd7", undefined, "救援成功");
         this.sound.play("revive");
       }
@@ -153,8 +160,8 @@ export class Feedback {
         this.add("burst", 320, 135, now, 550, gold);
         this.sound.play("build", d.doorLevel);
       }
-      if (d.doorHp < before.doorHp || d.bedHp < before.bedHp) {
-        const door = d.doorHp < before.doorHp;
+      if (events.includes("door") || events.includes("bed")) {
+        const door = events.includes("door");
         if (door) this.doorHit = now;
         this.scaredUntil = now + (d.doorHp ? 380 : 740);
         this.add("chips", 320, door ? 137 : 274, now, 510, door ? "#ffba62" : "#ff947f");
@@ -230,7 +237,8 @@ export class Feedback {
     }
   }
 
-  draw(c: Pen, now: number) {
+  draw(c: Pen, now: number, halfWidth: number) {
+    while (this.effects.length > this.limit) this.spare.push(this.effects.shift()!);
     const reduced = this.sound.reduced;
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const e = this.effects[i];
@@ -242,6 +250,11 @@ export class Feedback {
       }
       if (t < 0) continue;
       const { x, y, color, target, kind } = e;
+      // Beams can cross the crop even if both ends are off screen.
+      const radius = kind === "combo" ? 112 : 80;
+      const tx = target?.x ?? x, ty = target?.y ?? y;
+      if (Math.max(x, tx) < 320 - halfWidth - radius || Math.min(x, tx) > 320 + halfWidth + radius ||
+          Math.max(y, ty) < -radius || Math.min(y, ty) > 360 + radius) continue;
       if (reduced) {
         if (kind === "combo" || kind === "love") label(c, x, y - 22, e.text ?? "双人合击", color);
         if (kind === "cast") label(c, x, y - 28, "强攻", color);
@@ -297,7 +310,7 @@ export class Feedback {
           star(c, target.x + t * 16 * Math.sin(k * 1.26), target.y + t * 16 * Math.cos(k * 1.26), 2, k % 2 ? color : cream);
         }
       } else {
-        for (let j = 0; j < 10; j++) {
+        for (let j = 0; j < 10; j += this.low ? 2 : 1) {
           const px = x + Math.cos(j * 0.63) * (6 + t * 33);
           const py = y + Math.sin(j * 0.63) * t * 28;
           if (kind === "chips") panel(c, px, py + 44 * t * t, 5, 4, j % 2 ? color : "#894027", 1);

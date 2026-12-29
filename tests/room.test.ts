@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Replica, applyDelta, makeDelta, receivedEvents } from "../src/game/wire";
 import { COUNTDOWN_MS, EMPTY_RESET_MS, GameRoom, GRACE_MS, LOGIC_TICK_MS, MOVE_SYNC_MS } from "../worker/game-room";
 import { createMatch, failDorm, finishDormPick, respawnPlayer, setSeed } from "../worker/game";
 import { DORM_PICK_SECONDS, dormLayout } from "../src/game/catalog";
@@ -172,6 +173,77 @@ function putHumansInBed(room: GameRoom): void {
 describe("Durable Object 房间生命周期", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it("差量的增删、数组换人、战斗事件与满日志按原顺序还原，旧帧不变", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    await join(room, "A");
+    await join(room, "B");
+    await start(room);
+    const a = lastState(state.sockets[0]);
+    a.log = Array.from({ length: 60 }, (_, i) => String(i));
+    a.duo!.team.swap = { seat: 1, until: 8 };
+    const b = structuredClone(a);
+    b.players.reverse();
+    b.dorms[0].doorHp--;
+    b.dorms[0].bedHp--;
+    delete b.duo!.team.swap;
+    b.duo!.team.comboAt = 0;
+    b.duo!.team.revives--;
+    b.log = ["0", "new", ...a.log.slice(0, 58)];
+    const delta = makeDelta(a, b, 5);
+    expect(delta.log?.prepend).toEqual(["0", "new"]);
+    const result = applyDelta(a, JSON.parse(JSON.stringify(delta)));
+    expect(result).toStrictEqual(b);
+    expect(result.dorms[0].buildings).toBe(a.dorms[0].buildings);
+    expect(a.duo!.team.swap).toBeDefined();
+    const replica = new Replica();
+    expect(replica.accept(delta)).toBeUndefined();
+    replica.accept({type: "state", state: a, seq: 5});
+    expect(replica.accept({ ...delta, seq: 7 })).toBeUndefined();
+    expect(receivedEvents.get(replica.accept(delta)!)).toEqual(["combo", "revive", "door", "bed"]);
+    expect(replica.accept(delta)).toBeUndefined();
+  });
+
+  it("新旧客户端混连、重同步和休眠后重新全量，双人房无多余 200ms 写入", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    await join(room, "legacy");
+    await room.fetch(new Request("https://room.internal/ws?name=modern&delta=1", {
+      headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+    }));
+    const [legacy, modern] = state.sockets;
+    const last = () => JSON.parse(modern.sent.at(-1)!);
+    expect(last().type).toBe("state");
+    const replica = new Replica();
+    replica.accept(last());
+    await start(room);
+    expect(replica.accept(last())).toEqual(lastState(legacy));
+    expect(state.storage.alarm).toBe(Date.now() + LOGIC_TICK_MS);
+    const writes = vi.spyOn(state.storage, "put");
+    const before = modern.sent.length;
+    vi.advanceTimersByTime(MOVE_SYNC_MS);
+    await room.alarm();
+    expect(writes).not.toHaveBeenCalled();
+    expect(modern.sent).toHaveLength(before);
+    vi.advanceTimersByTime(LOGIC_TICK_MS - MOVE_SYNC_MS);
+    await room.alarm();
+    expect(last().type).toBe("delta");
+    expect(replica.accept(last())).toEqual(lastState(legacy));
+    expect(writes.mock.calls.map(call => call[0])).toEqual(["game"]);
+    const count = legacy.sent.length;
+    await send(room, modern, {type: "resync"});
+    expect(legacy.sent).toHaveLength(count);
+    expect(last().type).toBe("state");
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    vi.advanceTimersByTime(LOGIC_TICK_MS);
+    await restored.alarm();
+    expect(last().type).toBe("state");
+    expect(replica.accept(last())).toEqual(lastState(legacy));
+    for (const packet of modern.sent) expect(packet).not.toMatch(/rngState|lastSeen|token/);
+  });
 
   it("创建房间并让两名玩家加入，双方收到一致状态", async () => {
     const state = new FakeState();
