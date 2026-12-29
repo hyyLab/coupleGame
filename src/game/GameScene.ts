@@ -20,13 +20,13 @@ import {
   VIEW_WIDTH,
   buildingStats,
   ghostKillBounty,
-  isCorridorCell,
   lootQualityColor,
   mapView,
   pathColor,
   type DormLayout,
   type MapView,
 } from "./catalog";
+import { DUO_MAP, DUO_LAYOUT } from "./duo";
 import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, PublicMatchState, PlayerState } from "./types";
 
 /** 地图选中目标（React 注入）：preview 为建造按钮悬停时的射程预览 */
@@ -250,7 +250,7 @@ export class GameScene extends Phaser.Scene {
     this.snapshot = s;
     this.viewDormId = viewDormId;
     this.selection = selection ?? null;
-    const view = mapView(s.extraRooms);
+    const view = s.duo ? DUO_MAP : mapView(s.extraRooms);
     const mapChanged = view.key !== this.map.key;
     this.map = view;
     if (!this.sys.isActive()) return;
@@ -418,6 +418,12 @@ export class GameScene extends Phaser.Scene {
   /** 镜头跟随：存活时跟随自己角色；阵亡观战时跟随所观战宿舍的中心；边界处自动停在地图边缘 */
   private updateCamera(): void {
     const cam = this.cameras.main;
+    if (this.map === DUO_MAP) {
+      // 两端固定在同一扇房门，含进攻走廊、八个建筑位和双人床。
+      cam.setZoom(this.renderScale * 1.5);
+      cam.centerOn((DUO_LAYOUT.door.x + 0.5) * CELL, (DUO_LAYOUT.inside.y + 0.5) * CELL);
+      return;
+    }
     let tx = MAP_WIDTH / 2;
     let ty = MAP_HEIGHT / 2;
     const selfVisual = this.selfId ? this.playerVisuals.get(this.selfId) : undefined;
@@ -470,14 +476,14 @@ export class GameScene extends Phaser.Scene {
     for (const layout of this.map.rooms) for (const w of layout.walls) dormWallKeys.add(`${w.x},${w.y}`);
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 0; x < GRID_COLS; x++) {
-        if (isCorridorCell(x, y) || this.map.dormAt(x, y)) continue;
+        if (this.map.isCorridor(x, y) || this.map.dormAt(x, y)) continue;
         this.paintWallTile(g, x, y, dormWallKeys.has(`${x},${y}`));
       }
     }
     // 走廊地砖
     for (let y = 0; y < GRID_ROWS; y++) {
       for (let x = 0; x < GRID_COLS; x++) {
-        if (!isCorridorCell(x, y)) continue;
+        if (!this.map.isCorridor(x, y)) continue;
         const px = x * CELL;
         const py = y * CELL;
         g.fillStyle((x + y) % 2 === 0 ? 0x1b2c44 : 0x18273d);
@@ -485,6 +491,10 @@ export class GameScene extends Phaser.Scene {
         g.lineStyle(1, 0x2e4663, 0.42);
         g.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
       }
+    }
+    if (this.map === DUO_MAP) {
+      this.paintDormStatic(g, DUO_LAYOUT);
+      return;
     }
     // 走廊中轴引导线
     const vMid = ((CORRIDOR_MIN_X + CORRIDOR_MAX_X + 1) / 2) * CELL;
@@ -569,6 +579,19 @@ export class GameScene extends Phaser.Scene {
     const dpy = layout.door.y * CELL;
     g.fillStyle(0x182a3f, 1);
     g.fillRect(dpx, dpy, CELL, CELL);
+    if (layout === DUO_LAYOUT) {
+      for (const [index, slot] of layout.slots.entries()) {
+        const { px, py } = this.cellCenter(slot.x, slot.y);
+        g.fillStyle(0x15263a, 1);
+        g.fillRoundedRect(px - 14, py - 14, 28, 28, 4);
+        g.lineStyle(1.5, 0xffd36a, 0.85);
+        g.strokeRoundedRect(px - 14, py - 14, 28, 28, 4);
+        this.bgLayer?.add(this.label(px, py, `+${index + 1}`, {
+          fontSize: "12px", fontStyle: "bold", color: "#ffdd91",
+        }).setOrigin(0.5));
+      }
+      return;
+    }
     // 宿舍名 + 面积（格数）：放在第一块内部地板格左上角
     // 标签放在不压床的位置：找第一个「本格和右侧两格都不是床位」的地板格（小房间里床常在左上角）
     const isBed = (x: number, y: number) => layout.bed.some((b) => b.x === x && b.y === y);
@@ -641,14 +664,19 @@ export class GameScene extends Phaser.Scene {
         if (!dorm) continue;
         for (const b of dorm.buildings) {
           const c = this.cellCenter(b.x, b.y);
-          const live = s.ghosts.filter((ghost) => ghost.hp > 0);
+          const live = s.ghosts.filter((ghost) => ghost.hp > 0 && (!s.duo || ghost.mode === "attack"));
           const aim = live.sort(
             (a, b2) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y),
           )[0];
           this.paintBuilding(g, b, c.px, c.py, aim ? this.cellCenter(aim.x, aim.y) : undefined);
+          const frozen = s.duo ? b.frozen ?? 0 : dorm.frozen;
+          if (s.duo && frozen > 0) {
+            g.fillStyle(0x8cecff, 0.55);
+            g.fillCircle(c.px, c.py, 15);
+          }
           if ((b.kind === "turret" || b.kind === "laser") && aim && dorm.status === "active" && s.status === "playing") {
             const range = buildingStats(b.kind, b.level).range ?? 0;
-            const firing = Math.hypot(aim.x - b.x, aim.y - b.y) <= range && (dorm.frozen <= 0 || (b.kind === "laser" && b.level >= 3));
+            const firing = Math.hypot(aim.x - b.x, aim.y - b.y) <= range && (frozen <= 0 || (b.kind === "laser" && b.level >= 3));
             if (firing) {
               const t = this.cellCenter(aim.x, aim.y);
               const color = b.kind === "laser" ? 0xff6f91 : 0x9be7ff;
@@ -1295,6 +1323,7 @@ export class GameScene extends Phaser.Scene {
           const c = this.cellCenter(prev.x, prev.y);
           this.spawnFx("defeat", c.px, c.py, prev.color);
           // 击退赏金飘字（与服务端同一个公式）
+          if (s.duo) continue; // 双人守夜的奖励以权威到账日志为准，撤退和消散不等于击杀。
           const coins = ghostKillBounty(prev.level, prev.summonKind).coins;
           this.spawnFloatText(c.px, c.py - 18, `击退 +${coins}金`, prev.summonKind ? "#ffe2a8" : "#ffd36a");
         }
@@ -1440,6 +1469,11 @@ export class GameScene extends Phaser.Scene {
       });
       tag.setOrigin(0.5, 0.5);
       body.add(tag);
+    } else if (ghost.chargeLeft && ghost.chargeLeft > 0) {
+      body.add(this.label(0, -33, `蓄力 ${ghost.chargeLeft}s`, {
+        fontSize: "11px", color: "#fff0a8", fontStyle: "bold", backgroundColor: "#76242f",
+        padding: { x: 3, y: 1 },
+      }).setOrigin(0.5));
     } else if (ghost.mode === "retreat" || ghost.mode === "heal") {
       const tag = this.label(0, -27, ghost.mode === "heal" ? "回血中" : "残血撤退", {
         fontSize: "8px",

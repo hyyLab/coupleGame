@@ -9,7 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const args = process.argv.slice(2);
 const quick = args.includes("--quick");
-const sampleMs = quick ? 1500 : 7200;
+// 8 秒发育期内先完成真实升级、建塔与同步，再采样。首波战斗沿用 P1 时长。
+const sampleMs = { preparation: quick ? 1500 : 4000, battle: 7200 };
 let step = "validate local URL";
 
 function localOrigin() {
@@ -47,14 +48,13 @@ async function client(browser, origin, mobile) {
     if (packet.type !== "state" || !packet.state) return;
     c.states++;
     c.bytes += Buffer.byteLength(payload);
-    const { roomId, players, dorms, status, pickLeft, ghosts } = packet.state;
+    const { roomId, players, dorms, status, interLeft, duo, ghosts } = packet.state;
     const player = players.find(p => p.id === c.selfId);
     c.room = roomId;
-    c.x = player?.x;
-    c.y = player?.y;
-    c.inBed = player?.dormId === "dorm-6" && player.inBed;
-    c.hasTurret = dorms.find((d) => d.id === "dorm-6")?.buildings.some((b) => b.kind === "turret");
-    c.phase = status === "playing" ? (pickLeft > 0 ? "preparation" : "battle") : status;
+    c.inBed = duo && player?.dormId === "duo" && player.inBed;
+    c.bedLevel = dorms[0].bedLevel;
+    c.turretId = dorms[0].buildings.find(b => b.kind === "turret" && b.x === 31 && b.y === 16)?.id;
+    c.phase = status === "playing" ? (interLeft > 0 ? "preparation" : "battle") : status;
     c.ghosts = ghosts.length;
   }));
   await page.goto(origin);
@@ -85,14 +85,12 @@ async function enterMatch([host, guest]) {
 }
 
 async function chooseCell(c, x, y) {
-  // v1: camera follows the player, clipped to a 36×22 view of a 64×48 map.
+  // P2 固定镜头中心在 (32,16) 格中心，缩放倍率 1.5，画布大小仍按 36 × 22 格计算。
   const canvas = c.page.locator(".game-stage canvas");
   const rect = await canvas.boundingBox();
-  const left = Math.max(0, Math.min(28, c.x - 18));
-  const top = Math.max(0, Math.min(26, c.y - 11));
   const position = {
-    x: rect.width * (x + 0.5 - left) / 36,
-    y: rect.height * (y + 0.5 - top) / 22,
+    x: rect.width * (0.5 + (x - 32) * 1.5 / 36),
+    y: rect.height * (0.5 + (y - 16) * 1.5 / 22),
   };
   if (c.mobile) await canvas.tap({ position });
   else await canvas.click({ position });
@@ -101,18 +99,14 @@ async function chooseCell(c, x, y) {
 async function setupScene(clients) {
   step = "wait for both canvases";
   await Promise.all(clients.map((c) => c.page.locator(".game-stage canvas").waitFor()));
-  await sleep(1700); // Allow camera follow and sprite loading to settle.
-  step = "enter dorm 302";
-  await Promise.all(clients.map((c) => chooseCell(c, 39, 45)));
-  await Promise.all(clients.map((c) => c.page.locator(".bed-btn").click()));
-  await until(() => clients.every((c) => c.inBed));
-  await sleep(1300);
-  step = "build one turret";
-  const guest = clients[1];
-  await chooseCell(guest, 36, 44);
+  await until(() => clients.every(c => c.inBed && c.phase === "preparation"));
+  await sleep(700); // Allow Phaser to load the sprite atlas and attach its input handler.
+  step = "upgrade shared bed and build one turret";
+  const [host, guest] = clients;
+  await host.page.locator(".upgrade-bed").click();
+  await chooseCell(guest, 31, 16);
   await guest.page.locator(".build-option-turret").tap();
-  await until(() => clients.every((c) => c.hasTurret));
-  await sleep(500);
+  await until(() => host.turretId && host.turretId === guest.turretId && clients.every(c => c.bedLevel === 2));
 }
 
 async function sample(c, phase) {
@@ -136,7 +130,7 @@ async function sample(c, phase) {
         visible: document.visibilityState === "visible",
       });
     });
-  }), sampleMs);
+  }), sampleMs[phase]);
   const elapsedMs = performance.now() - t0;
   if (c.phase !== phase || c.states === states || !timing.visible || c.errors) {
     throw new Error("Invalid sample");
@@ -155,13 +149,13 @@ async function benchmark(browser, origin) {
   step = "create, join and start";
   await enterMatch(clients);
   await setupScene(clients);
-  const result = { browserVersion: browser.version(), scenario: "v1-302-one-turret", quick, sampleMs,
+  const result = { browserVersion: browser.version(), scenario: "duo-bed-lv2-one-turret", quick, sampleMs,
     startup: clients.map(c => ({ device: c.mobile ? "mobile-emulation" : "desktop", ...c.startup })),
   };
   for (const phase of quick ? ["preparation"] : ["preparation", "battle"]) {
     step = "wait for " + phase;
     if (phase === "battle") {
-      await until(() => clients.every((c) => c.phase === phase && c.ghosts > 0), 40000);
+      await until(() => clients.every((c) => c.phase === phase && c.ghosts > 0), 15000);
       await sleep(1300);
     }
     step = "sample " + phase;

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNTDOWN_MS, EMPTY_RESET_MS, GameRoom, GRACE_MS, LOGIC_TICK_MS, MOVE_SYNC_MS } from "../worker/game-room";
-import { failDorm, finishDormPick, respawnPlayer } from "../worker/game";
+import { createMatch, failDorm, finishDormPick, respawnPlayer, setSeed } from "../worker/game";
 import { DORM_PICK_SECONDS, dormLayout } from "../src/game/catalog";
+import { DUO_FINAL_WAVE } from "../src/game/duo";
+import { spawnDuoWave } from "../worker/game/duo-combat";
 import type { GameState, MatchState, PublicMatchState } from "../src/game/types";
 
 /* ---------- 运行时桩：在 Node 里模拟 Workers 的 WebSocket 升级 ---------- */
@@ -140,6 +142,12 @@ function send(room: GameRoom, ws: FakeSocket, action: unknown): Promise<void> {
   return room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(action));
 }
 
+/** 旧房间从持久化的无版本存档恢复，仍可完整运行原选房、战斗和观战流程。 */
+function classicRoom(state: FakeState) {
+  state.storage.map.set("game", createMatch("AB12"));
+  return new GameRoom(state as unknown as DurableObjectState);
+}
+
 /** 直接结束 30 秒准备阶段：把两名真人安排进 dorm-1（未上床）并刷出猛鬼（测试便捷桩） */
 function settlePick(room: GameRoom): void {
   const runtime = room as unknown as { game: MatchState };
@@ -182,7 +190,8 @@ describe("Durable Object 房间生命周期", () => {
     expect(JSON.stringify(s1)).toBe(JSON.stringify(s2));
     expect(s1.players[0].name).toBe("小明");
     expect(s1.players[1].name).toBe("小红");
-    expect(s1.dorms).toHaveLength(6);
+    expect(s1.dorms).toHaveLength(1);
+    expect(s1.duo).toBeDefined();
     void r2;
   });
 
@@ -266,6 +275,7 @@ describe("Durable Object 房间生命周期", () => {
     expect(b.closedWith).toBe(1000);
     state.closeSocket(b);
     expect(lastState(a).countdown).toBe(0);
+    expect(lastState(a).players[1].ready).toBe(false);
     await send(room, a, { type: "continue" });
     await start(room);
     expect(lastState(a).status).toBe("lobby");
@@ -402,9 +412,11 @@ describe("Durable Object 房间生命周期", () => {
     await join(room, "B");
     const [a, b] = state.sockets;
     await start(room);
-    settlePick(room);
     const runtime = room as unknown as { game: MatchState };
-    failDorm(runtime.game, runtime.game.dorms[0], "bed");
+    runtime.game.dorms[0].bedHp = 0;
+    vi.advanceTimersByTime(LOGIC_TICK_MS);
+    await room.alarm();
+    expect(lastState(b).endReason).toBe("bed-destroyed");
     await send(room, a, { type: "restart" });
     expect(lastState(b).status).toBe("lobby");
     expect(lastState(b).countdown).toBe(0);
@@ -424,10 +436,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(res.status).toBe(409);
   });
 
-  it("大厅不选房：倒计时后开局全员走廊出生，进入 30 秒选房并补足 4 名 AI", async () => {
+  it("旧存档 · 大厅不选房：倒计时后开局全员走廊出生，进入 30 秒选房并补足 4 名 AI", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
@@ -471,10 +482,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(picked.ghosts.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("游戏内操作后所有连接收到同一份权威状态；非法操作只回执给发送者", async () => {
+  it("旧存档 · 游戏内操作后所有连接收到同一份权威状态；非法操作只回执给发送者", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
@@ -524,10 +534,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(lastState(sa).players.map((p) => p.name)).toEqual(["A", "C"]);
   });
 
-  it("断线后席位保留，同一 token 重连恢复身份与所选宿舍", async () => {
+  it("旧存档 · 断线后席位保留，同一 token 重连恢复身份与所选宿舍", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
@@ -559,10 +568,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(after.players).toHaveLength(6);
   });
 
-  it("AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
+  it("旧存档 · AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
@@ -573,10 +581,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(lastState(sa).players.filter((p) => !p.isAI)).toHaveLength(2);
   });
 
-  it("游戏进行中 alarm 每 200ms 唤醒：逻辑每秒推进一次，其间只同步位置；全员断线后暂停，重连恢复", async () => {
+  it("旧存档 · 游戏进行中 alarm 每 200ms 唤醒：逻辑每秒推进一次，其间只同步位置；全员断线后暂停，重连恢复", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
@@ -633,10 +640,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(stored3.elapsed).toBe(elapsedAtPause + 1);
   });
 
-  it("阵亡真人可以切换观战宿舍，状态同步给所有连接", async () => {
+  it("旧存档 · 阵亡真人可以切换观战宿舍，状态同步给所有连接", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
@@ -654,10 +660,9 @@ describe("Durable Object 房间生命周期", () => {
     expect(JSON.stringify(afterA)).toBe(JSON.stringify(afterB));
   });
 
-  it("房间状态持久化：模拟 DO 重建后恢复完整六宿舍对局", async () => {
+  it("旧存档 · 房间状态持久化：模拟 DO 重建后恢复完整六宿舍对局", async () => {
     const state = new FakeState();
-    const room = new GameRoom(state as unknown as DurableObjectState);
-    await init(room);
+    const room = classicRoom(state);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
@@ -766,5 +771,129 @@ describe("Durable Object 房间生命周期", () => {
     await room2.alarm();
     expect(state.storage.map.size).toBe(0);
     expect((await room2.fetch(new Request("https://room.internal/info"))).status).toBe(404);
+  });
+});
+
+describe("P2 双人守夜 · 固定种子", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const tower = { type: "build", kind: "turret", x: 31, y: 16 };
+  const bed = { type: "upgrade-bed", expectedLevel: 1 };
+  const wallets = (s: PublicMatchState) => s.players.map(p => p.coins);
+
+  async function pair() {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const game = (room as unknown as { game: MatchState }).game;
+    setSeed(game, 20261229);
+    const keys = [crypto.randomUUID(), crypto.randomUUID()];
+    await join(room, "A", keys[0]);
+    await join(room, "B", keys[1]);
+    await start(room);
+    const [a, b] = state.sockets;
+    return { room, state, game, a, b, keys };
+  }
+
+  async function advance(room: GameRoom, seconds: number) {
+    for (let i = 0; i < seconds; i++) {
+      vi.advanceTimersByTime(LOGIC_TICK_MS);
+      await room.alarm();
+    }
+  }
+
+  it("同格建造、同级升级竞争只有一次生效，双方余额足够也不能重复扣费", async () => {
+    const { room, a, b, game } = await pair();
+    await Promise.all([send(room, a, tower), send(room, b, tower)]);
+    expect(lastState(a).dorms[0].buildings).toHaveLength(1);
+    expect(wallets(lastState(b))).toEqual([0, 80]);
+    for (const p of game.players) p.coins = 1000;
+    const upgrade = { type: "upgrade-building", x: tower.x, y: tower.y, expectedLevel: 1 };
+    for (const action of [bed, upgrade, { type: "upgrade-door", expectedLevel: 1 }]) {
+      await Promise.all([send(room, b, action), send(room, a, action)]);
+    }
+    const result = lastState(b);
+    expect(result.dorms[0]).toMatchObject({ bedLevel: 2, doorLevel: 2, buildings: [{ level: 2 }] });
+    expect(wallets(result)).toEqual([1000, 690]);
+    expect(lastState(a)).toEqual(result);
+    expect(a.sent.filter(msg => msg.includes("等级已变化"))).toHaveLength(3);
+  });
+
+  it("自然跨到第二波，双方收益、共享床和首塔连续保留", async () => {
+    const { room, a, b } = await pair();
+    await send(room, a, bed);
+    await send(room, b, tower);
+    await advance(room, 8);
+    const first = lastState(a);
+    expect(wallets(first)).toEqual([32, 32]);
+    expect(first.ghosts.some(g => g.summonKind === "imp")).toBe(true);
+    await advance(room, 40);
+    const second = lastState(b);
+    expect(second).toMatchObject({ wave: 2, elapsed: 48, status: "playing", pickLeft: 0 });
+    expect(second.dorms[0].bedLevel).toBe(2);
+    expect(second.dorms[0].buildings).toEqual(first.dorms[0].buildings);
+    expect(second.ghosts.some(g => g.id === "boss")).toBe(true);
+    for (const coins of wallets(second)) expect(coins).toBeGreaterThan(48 * 4);
+  });
+
+  it("双人床被摧毁会结束本局并记录失败原因", async () => {
+    const { room, game, a } = await pair();
+    game.elapsed = 1;
+    game.duo!.waveStartedAt = 1;
+    game.dorms[0].bedHp = 0;
+    vi.advanceTimersByTime(LOGIC_TICK_MS);
+    await room.alarm();
+    expect(game.status).toBe("ended");
+    expect(game.endReason).toBe("bed-destroyed");
+    expect(lastState(a)).toMatchObject({ status: "ended", endReason: "bed-destroyed", countdown: 0 });
+    expect(game.players.every(p => !p.alive && !p.inBed)).toBe(true);
+  });
+  it("最终猛鬼被击退后可继续无尽，保留双人进度", async () => {
+    const { room, game, a } = await pair();
+    game.elapsed = 1;
+    game.wave = DUO_FINAL_WAVE;
+    game.highestWave = DUO_FINAL_WAVE;
+    game.duo!.waveStartedAt = 1;
+    spawnDuoWave(game, "brute");
+    const boss = game.ghosts.find(g => !g.summonKind)!;
+    boss.hp = 0;
+    const beforeBed = game.dorms[0].bedLevel;
+    const beforeDoor = game.dorms[0].doorLevel;
+    vi.advanceTimersByTime(LOGIC_TICK_MS);
+    await room.alarm();
+    expect(game.status).toBe("ended");
+    expect(game.endReason).toBe("boss-defeated");
+    expect(lastState(a).endReason).toBe("boss-defeated");
+    const beforeCoins = game.players.map(p => p.coins);
+
+    await send(room, a, { type: "endless" });
+    const resumed = lastState(a);
+    expect(resumed).toMatchObject({ status: "playing", wave: DUO_FINAL_WAVE, interLeft: 6 });
+    expect(resumed.duo?.endless).toBe(true);
+    expect(resumed.dorms[0].bedLevel).toBe(beforeBed);
+    expect(resumed.dorms[0].doorLevel).toBe(beforeDoor);
+    expect(resumed.players.map(p => p.coins)).toEqual(beforeCoins);
+  });
+  it("双方掉线后暂停，重建 DO 后原席位恢复同局、钱包、建筑和鬼", async () => {
+    const { room, state, a, b, keys } = await pair();
+    await send(room, a, tower);
+    await send(room, b, bed);
+    await advance(room, 10);
+    const before = lastState(b);
+    expect(before.dorms).toHaveLength(1);
+    expect(before.ghosts.length).toBeGreaterThan(0);
+    for (const ws of [a, b]) await room.webSocketClose(ws as unknown as WebSocket);
+    vi.advanceTimersByTime(25_000);
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    await restored.alarm();
+    for (const key of keys) expect((await join(restored, "恢复", key, true)).status).toBe(101);
+    const after = lastState(state.sockets.at(-1)!);
+    expect(after).toMatchObject({
+      status: "playing", countdown: 0, elapsed: before.elapsed, wave: before.wave,
+      players: before.players, dorms: before.dorms, ghosts: before.ghosts, duo: before.duo,
+    });
+    await advance(restored, 1);
+    expect(lastState(state.sockets.at(-2)!).elapsed).toBe(before.elapsed + 1);
   });
 });

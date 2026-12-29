@@ -1,6 +1,6 @@
 /**
  * node scripts/lobby_test.mjs [http://127.0.0.1:8787] [--screenshots] [--timeout]
- * 在同一 Edge 浏览器上下文中用两个标签页验证 P1。仅连接本机。
+ * 在同一 Edge 浏览器上下文中用两个标签页验证联机和双人宿舍。仅连接本机。
  */
 import { chromium } from "playwright-core";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -68,6 +68,9 @@ async function tab(context) {
         c.status = state.status;
         c.matched = state.matched;
         c.humans = state.players.filter(p => !p.isAI);
+        c.inDorm = state.duo && state.players.length === 2 && state.dorms.length === 1 &&
+          state.players.every(p => p.inBed && p.dormId === state.dorms[0].id && Number.isInteger(p.coins));
+        c.bedLevel = state.dorms[0].bedLevel;
         if (state.countdown > 0) c.countdown.add(state.countdown);
         if ("rngState" in state || state.players.some(p => "token" in p || "lastSeen" in p)) c.errors++;
       }
@@ -80,7 +83,7 @@ async function verifyGame(a, b, matched) {
   await Promise.all([a.canvas.waitFor(), b.canvas.waitFor()]);
   check(a.room && a.room === b.room && a.selfId && b.selfId && a.selfId !== b.selfId);
   for (const c of [a, b]) {
-    check(c.status === "playing" && c.matched === matched && c.humans.length === 2);
+    check(c.status === "playing" && c.inDorm && c.matched === matched && c.humans.length === 2);
     check(c.humans.every(p => p.connected) && c.humans.some(p => p.id === c.selfId));
     check([3, 2, 1].every(n => c.countdown.has(n)) && !c.errors);
     c.countdown.clear();
@@ -150,12 +153,17 @@ async function run(browser, origin) {
   await capture(guest.page, "game");
   pass();
 
+  step = "双人自动同床，房主升级后窄屏搭档同步收到新等级";
+  await host.page.locator(".upgrade-bed").click();
+  await until(() => host.bedLevel === 2 && guest.bedLevel === 2);
+  pass();
+
   step = "刷新恢复原玩家和正在进行的房间";
   const previous = { id: guest.selfId, welcomes: guest.welcomes, room: guest.room };
   await guest.page.reload();
   await guest.canvas.waitFor();
   check(guest.welcomes > previous.welcomes && guest.selfId === previous.id && guest.room === previous.room);
-  check(guest.status === "playing" && host.selfId !== guest.selfId);
+  check(guest.status === "playing" && guest.inDorm && guest.bedLevel === 2 && host.selfId !== guest.selfId);
   pass();
 
   step = "中断游戏连接";
@@ -170,6 +178,7 @@ async function run(browser, origin) {
   step = "自动重连后双端重新在线，身份和进度不变";
   await until(() => host.humans.every(p => p.connected));
   check(guest.selfId === previous.id && guest.room === previous.room && guest.status === "playing");
+  check(guest.inDorm && guest.bedLevel === 2 && !host.errors && !guest.errors);
   pass();
 
   step = "主动离开立即释放席位";

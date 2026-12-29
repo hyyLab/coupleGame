@@ -1,6 +1,6 @@
 /**
  * Node 22+。只对本地 Worker 执行，真实创建临时房间和 WebSocket 连接。
- * 规则基线 v1：从走廊走进 302 宿舍，领取公共奖励，在床边上床再建造。
+ * P2：两人入住、争用同一建筑位、独立钱包、自动守夜、跨波与双断续局。
  * 私有席位协议 cg-v2，服务器在第二位真人加入时自动开始倒计时。
  */
 import { randomUUID } from "node:crypto";
@@ -39,10 +39,11 @@ async function api(path, method = "GET") {
   return response.json();
 }
 
-function join(name, seat) {
+function join(name, seat, resume = false) {
   const url = new URL("/api/rooms/" + room + "/ws", base);
   url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("name", name);
+  if (resume) url.searchParams.set("resume", "1");
   const ws = new WebSocket(url, ["cg-v2", "seat." + seat]);
   connections.add(ws);
   const client = {
@@ -57,7 +58,11 @@ function join(name, seat) {
     if (data === "pong") return;
     try {
       const msg = JSON.parse(data);
-      if (msg.type === "state") client.state = msg.state;
+      if (msg.type === "state") {
+        client.state = msg.state;
+        if (msg.state.status === "playing") client.firstGameState ??= msg.state;
+        if (msg.state.dorms[0]?.bedLevel === 2) client.afterBed ??= msg.state;
+      }
       if (msg.type === "welcome") client.selfId = msg.selfId;
       if (msg.type === "error") client.errors.push(msg.message);
     } catch {
@@ -74,13 +79,22 @@ async function rejected(client, action, reason, title) {
   await verify(title, () => client.errors.length === count + 1 && reason.test(client.errors[count]));
 }
 
-const dorm = state => state.dorms.find(d => d.id === "dorm-6");
-const humans = state => state.players.filter(p => !p.isAI);
-const distance = (p, cell) => Math.hypot(p.x - cell.x - 0.5, p.y - cell.y - 0.5);
-const moveTo = ({ x, y }) => ({ type: "move-to", x, y });
-const bedEdge = { x: 39, y: 45 };
-// 门内 (36,44) 距床中心仅 √2 格，仍在 1.5 格交互范围内。
-const entryTile = { x: 36, y: 43 };
+const dorm = s => s.dorms[0];
+const humans = s => s.players.filter(p => !p.isAI);
+const slot = { x: 31, y: 16 };
+const tower = s => dorm(s).buildings.find(t => t.x === slot.x && t.y === slot.y);
+const wallet = (s, c) => s.players.find(p => p.id === c.selfId)?.coins;
+
+// 两个 WebSocket 连续发送，不等待其中任何一方的回包。成功顺序由真实 Worker 决定。
+async function race(a, b, action, reason, title, accepted) {
+  const clients = [a, b];
+  const errors = new Map(clients.map(c => [c, c.errors.length]));
+  const lost = c => c.errors.length === errors.get(c) + 1 && reason.test(c.errors.at(-1));
+  for (const c of clients) c.send(action);
+  await verify(title, () => clients.every(c => accepted(c.state)) &&
+    clients.filter(lost).length === 1 && clients.some(c => c.errors.length === errors.get(c)));
+  return lost(a) ? [b, a] : [a, b];
+}
 
 async function run() {
   base = new URL(process.argv[2] || "http://127.0.0.1:8787");
@@ -93,7 +107,7 @@ async function run() {
   const seatA = randomUUID(), seatB = randomUUID();
   let a = join("A", seatA);
   await verify("房主接入", () => a.me?.connected);
-  const b = join("B", seatB);
+  let b = join("B", seatB);
   const both = predicate => [a, b].every(c => c.state && !c.failed && predicate(c.state));
   const equal = () => both(s => JSON.stringify(s) === JSON.stringify(a.state));
   await verify("双端加入同一大厅，状态一致", () => equal() && humans(a.state).length === 2);
@@ -112,95 +126,73 @@ async function run() {
   await sleep(3200);
   await verify("掉线超过原定开局时间仍在大厅", () => b.state.status === "lobby" && b.state.countdown === 0);
   const rejoinedAt = performance.now();
-  a = join("A", seatA);
+  a = join("A", seatA, true);
   await verify("重连后重新倒计时，保留原有席位", () =>
     a.selfId === idA && both(s => s.countdown === 3));
-  await verify("双端进入走廊准备阶段", () => both(s =>
-    s.status === "playing" && s.pickLeft > 0 && s.ghosts.length === 0 &&
-    humans(s).length === 2 && s.players.filter(p => p.isAI).length === 4 &&
-    humans(s).every(p => !p.dormId && !p.inBed && p.y >= 46 && p.x >= 30 && p.x < 32)));
+  await verify("双端自动进入首波发育期，无需选房", () => both(s =>
+    s.duo && s.status === "playing" && s.pickLeft === 0 && s.interLeft > 0 && s.ghosts.length === 0));
   const startDelay = performance.now() - rejoinedAt;
   await verify("新的倒计时满 3 秒才自动开局", () => startDelay >= 3000, 0);
-  await verify("宿舍耐久、随机扩建和走廊奖励正常初始化", () => both(s =>
-    s.dorms.length >= 8 && s.dorms.every(d => d.bedHp === 120 && d.doorHp === 1000) &&
-    s.groundLoot.length > 0));
+  await verify("仅一间双人宿舍，无 AI、随机扩建和走廊奖励", () => both(s =>
+    s.dorms.length === 1 && dorm(s).id === "duo" && s.players.length === 2 &&
+    humans(s).length === 2 && !s.extraRooms?.length && s.groundLoot.length === 0));
+  await verify("双人上床并分别占据一个床位", () => both(s =>
+    dorm(s).bedPlaced && s.players.every(p => p.dormId === "duo" && p.inBed && p.y === 21.5) &&
+    s.players.map(p => p.x).sort().join() === "32.5,33.5"));
+  await verify("开局发育 8 秒，门床满耐久且双方各有 80 金币", () => [a, b].every(c => {
+    const s = c.firstGameState, d = dorm(s);
+    return s.elapsed === 0 && s.interLeft === 8 && d.doorHp > 0 && d.doorHp === d.doorMaxHp &&
+      d.bedHp > 0 && d.bedHp === d.bedMaxHp && s.players.every(p => p.coins === 80);
+  }));
 
-  const build = { type: "build", kind: "turret", x: 36, y: 44 };
-  await rejected(a, build, /进入宿舍/, "走廊不能建造");
-  const startX = a.me.x;
-  a.send({ type: "move", dx: 1, dy: 0 });
-  await verify("方向移动经服务端积分并同步", () => both(s => s.players.find(p => p.id === idA).x > startX + 0.3));
-  // 302 西墙 x=35，开口仅在 y=44。沿 y=46 向右撞墙。
-  await verify("抵达 302 西墙", () => a.me.x > 34.8);
-  const before = a.state.elapsed;
-  await verify("持续推墙仍未穿墙", () => both(s =>
-    s.elapsed > before && s.players.find(p => p.id === idA).x < 35));
-  for (const c of [a, b]) c.send(moveTo(entryTile));
-  await verify("走进同一宿舍，双端铺床且不超员", () => both(s =>
-    humans(s).every(p => p.dormId === "dorm-6" && distance(p, entryTile) < 0.25) &&
-    dorm(s).bedPlaced && s.players.filter(p => p.dormId === "dorm-6").length === 2));
-  await rejected(a, { type: "bed" }, /床边/, "离床太远不能上床");
-  await rejected(a, build, /上床/, "入住但未上床时不能建造");
+  const build = { type: "build", kind: "turret", ...slot };
+  await rejected(a, { type: "move", dx: 1, dy: 0 }, /不支持/, "上床后禁止移动");
+  await rejected(a, { type: "pickup-loot", lootId: "missing" }, /不支持/, "禁止旧版手动拾取");
+  await rejected(a, { type: "open-box", box: "normal" }, /不支持/, "禁止局内盲盒消费");
+  await rejected(a, { ...build, x: 32, y: 15 }, /建筑位/, "拒绝在门上建造");
+  await rejected(a, { ...build, x: 27, y: 6 }, /建筑位/, "拒绝在宿舍外建造");
+  await rejected(a, { ...build, kind: "wall" }, /建筑不可用/, "拒绝旧版屏障");
+  await rejected(a, { type: "upgrade-bed" }, /等级已变化/, "拒绝无预期等级的旧版升级指令");
+  await verify("非法操作只回执给发送者，不影响金币、床位和建筑", () => b.errors.length === 0 &&
+    both(s => dorm(s).buildings.length === 0 && s.players.every(p => p.inBed && p.coins === 80 + s.elapsed * 2)));
 
-  // 只选未领取的实际掉落。若 AI 先到则换目标，不把跳过计作通过。
-  const nearestLoot = () => a.state.groundLoot.filter(l => !l.claimedBy)
-    .sort((x, y) => distance(a.me, x) - distance(a.me, y))[0];
-  const lootById = (s, id) => s.groundLoot.find(l => l.id === id);
-  step = "寻找走廊奖励";
-  let target = nearestLoot();
-  check(target);
-  await rejected(a, { type: "pickup-loot", lootId: target.id }, /距离太远/, "服务端校验拾取距离");
-  step = "走到尚未被 AI 领取的奖励旁";
-  const deadline = performance.now() + 16000;
-  while (true) {
-    check(target && performance.now() < deadline);
-    a.send(moveTo(target));
-    await waitUntil(() => lootById(a.state, target.id)?.claimedBy || distance(a.me, target) <= 1.1, deadline - performance.now());
-    if (!lootById(a.state, target.id)?.claimedBy) break;
-    target = nearestLoot();
-  }
-  await verify(step, () => distance(a.me, target) <= 1.5);
-  const pickup = { type: "pickup-loot", lootId: target.id };
-  a.send(pickup);
-  await verify("拾取与额度双端同步", () => both(s =>
-    lootById(s, target.id)?.claimedBy === idA && s.players.find(p => p.id === idA).pickupsThisWave === 1));
-  await rejected(a, pickup, /已被/, "拒绝重复拾取");
-
-  for (const c of [a, b]) c.send(moveTo(bedEdge));
-  await verify("两人抵达 302 床边", () => both(s => humans(s).every(p =>
-    p.dormId === "dorm-6" && distance(p, bedEdge) < 0.25)), 16000);
-  for (const c of [a, b]) c.send({ type: "bed" });
-  await verify("双人上床并吸附床格", () => both(s => humans(s).every(p =>
-    p.inBed && [37.5, 38.5].includes(p.x) && p.y === 45.5)));
-  const atBed = a.state.elapsed;
-  await rejected(a, { type: "move", dx: 1, dy: 0 }, /不能再移动/, "上床后禁止移动");
-  await verify("时间推进且床位锁定", () => both(s => s.elapsed > atBed &&
-    humans(s).every(p => p.inBed && p.y === 45.5)));
-  await rejected(a, { ...build, x: 27, y: 6 }, /自己房间/, "拒绝跨宿舍建造");
-  await verify("非法操作错误只回给发送者", () => b.errors.length === 0);
-
-  // 免费塔奖励可能已占据门前，在门附近选实际空位。
-  build.y = [44, 43, 45, 42, 46].find(y =>
-    !dorm(a.state).buildings.some(t => t.x === build.x && t.y === y));
-  const tower = s => dorm(s).buildings.find(t => t.x === build.x && t.y === build.y);
-  a.send(build);
-  await verify("A 建造炮塔，B 同步看到", () => both(s => tower(s)?.kind === "turret"));
-  await rejected(a, build, /已有建筑/, "拒绝重复占位");
-  b.send({ type: "sell", x: build.x, y: build.y });
-  await verify("B 拆除同一座塔，A 同步看到", () => both(s => !tower(s)));
-  b.send(build);
-  await verify("B 在空位重建", () => both(s => tower(s)?.level === 1));
-  a.send({ type: "upgrade-bed" });
-  await verify("A 升床，双方共享等级", () => both(s => dorm(s).bedLevel === 2));
+  const [builder, partner] = await race(a, b, build, /已有建筑/, "争用同一格只建一座塔，双方同步",
+    s => dorm(s).buildings.length === 1 && tower(s)?.kind === "turret" && tower(s).level === 1);
+  const towerId = tower(a.state).id;
+  await rejected(partner, { type: "sell", ...slot }, /不支持/, "搭档不能用旧版指令卖掉共享炮塔");
+  await verify("只从建造者钱包扣 80，另一方仍有完整余额", () => both(s =>
+    wallet(s, builder) === s.elapsed * 2 && wallet(s, partner) === 80 + s.elapsed * 2));
+  partner.send({ type: "upgrade-bed", expectedLevel: 1 });
+  await verify("搭档出资升床，双方共享等级且余额相同", () => equal() && dorm(a.state).bedLevel === 2 &&
+    a.me.coins === b.me.coins && a.afterBed.players.every(p => p.coins === a.afterBed.elapsed * 2));
+  const afterBed = a.afterBed;
+  await rejected(builder, { type: "upgrade-bed", expectedLevel: 2 }, /金币不足/, "独立校验升级余额");
+  await verify("同躺双方每秒各入账 4 金币", () => both(s => s.elapsed > afterBed.elapsed &&
+    s.players.every(p => p.coins === afterBed.players[0].coins + 4 * (s.elapsed - afterBed.elapsed))));
+  await verify("首波小鬼自动来袭", () => both(s => s.interLeft === 0 && s.wave === 1 &&
+    s.ghosts.some(g => g.summonKind === "imp" && g.targetDormId === "duo")), 12000);
+  await verify("门前一级炮塔有效命中", () => both(s => s.ghosts.some(g => g.hp > 0 && g.hp < g.maxHp)), 15000);
+  await verify("双方均可支付第一次炮塔升级", () => both(s => s.players.every(p => p.coins >= 80)), 25000);
+  const [payer, other] = await race(a, b, { type: "upgrade-building", ...slot, expectedLevel: 1 },
+    /等级已变化/, "两端同时升塔，同一等级只成功一次", s => tower(s)?.id === towerId && tower(s).level === 2);
+  const earned = s => afterBed.players[0].coins + 4 * (s.elapsed - afterBed.elapsed);
+  await verify("实际扣款 80，未成功的一方不扣款", () => both(s =>
+    wallet(s, other) === earned(s) && wallet(s, payer) === earned(s) - 80));
+  await verify("击退赏金自动分别到账，间歇继续发育", () => both(s => s.ghosts.length === 0 &&
+    s.interLeft > 0 && s.status === "playing" && s.players.every(p =>
+      p.coins > earned(s) - (p.id === payer.selfId ? 80 : 0))), 18000);
 
   a.ws.close();
   await verify("B 感知 A 掉线", () => b.state.players.find(p => p.id === idA)?.connected === false);
-  a = join("A", seatA);
+  a = join("A", seatA, true);
   await verify("宽限期内重连保留身份、床位和建筑", () =>
-    a.me?.id === idA && a.me.connected && a.me.inBed && a.me.dormId === "dorm-6" &&
-    a.selfId === idA && tower(a.state)?.level === 1 && dorm(a.state).bedLevel === 2);
+    a.me?.id === idA && a.me.connected && a.me.inBed && a.me.dormId === "duo" &&
+    a.selfId === idA && tower(a.state)?.id === towerId && dorm(a.state).bedLevel === 2);
   await verify("重连后双端状态一致", equal);
-
+  // 扣除自然收入后对比离线前后的余额，避免与断开握手期间的最后一帧竞争。
+  const balances = s => s.players.map(p => p.coins - 4 * s.elapsed);
+  const before = b.state;
+  const closedAt = performance.now();
   a.ws.close();
   b.ws.close();
   step = "全员离线，查询房间仍在对局中";
@@ -213,20 +205,30 @@ async function run() {
     check(performance.now() < offlineDeadline);
   } while (humans(info).some(p => p.connected));
   await verify(step, () => info.status === "playing" && humans(info).length === 2);
-  await sleep(1200);
-  const reconnect = join("B", seatB);
-  await verify("全离线后可恢复同一对局", () => reconnect.me?.id === idB && reconnect.me.inBed && tower(reconnect.state)?.level === 1);
-  const resumed = reconnect.state.elapsed;
-  await verify("重连后 alarm 恢复推进", () => reconnect.state.elapsed > resumed);
-  const again = join("A", seatA);
-  await verify("两名真人均已恢复", () => again.selfId === idA && humans(reconnect.state).every(p => p.connected));
-  again.send({ type: "leave" });
-  await verify("主动退出立即释放席位", () => humans(reconnect.state).length === 1);
+  const maxPaused = before.elapsed + Math.ceil((performance.now() - closedAt) / 1000);
+  await sleep(2400);
+  b = join("B", seatB, true);
+  await verify("全离线期间暂停，原席位恢复同一对局", () =>
+    b.selfId === idB && b.me?.inBed && b.firstGameState.elapsed >= before.elapsed &&
+    b.firstGameState.elapsed <= maxPaused && tower(b.state)?.id === towerId);
+  a = join("A", seatA, true);
+  await verify("两人恢复后身份、金币、床和炮塔均保留", () => equal() && a.selfId === idA &&
+    a.state.players.every(p => p.connected && p.inBed) && balances(a.state).join() === balances(before).join() &&
+    dorm(a.state).bedLevel === 2 && tower(a.state)?.level === 2);
+  const resumed = b.state.elapsed;
+  await verify("重连后 alarm 恢复推进", () => both(s => s.elapsed > resumed));
+  await verify("连续第二波主猛鬼登场，床、塔和钱包未重置", () => both(s =>
+    s.wave === 2 && s.status === "playing" && s.ghosts.some(g => g.id === "boss") &&
+    tower(s)?.id === towerId && tower(s).level === 2 && dorm(s).bedLevel === 2 &&
+    balances(s).join() === balances(before).join()), 40000);
+  a.send({ type: "leave" });
+  await verify("主动退出立即释放席位", () => humans(b.state).length === 1);
   const replacement = join("C", randomUUID());
-  await verify("原房间可立即补入新搭档", () => replacement.me?.connected &&
-    replacement.selfId !== idA && humans(reconnect.state).length === 2);
+  await verify("原房间补入新搭档，自动同床并共享防线", () => replacement.me?.connected &&
+    replacement.selfId !== idA && humans(b.state).length === 2 && replacement.me.inBed &&
+    replacement.me.dormId === "duo" && tower(replacement.state)?.id === towerId);
   replacement.send({ type: "leave" });
-  reconnect.send({ type: "leave" });
+  b.send({ type: "leave" });
 }
 
 try {

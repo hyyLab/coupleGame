@@ -1,0 +1,101 @@
+import {
+  buildingMaxHp, buildingStats, buildingUpgradeCost, DOOR_UPGRADE_HP, doorUpgradeCost, MAX_BUILDING_LEVEL,
+} from "../../src/game/catalog";
+import {
+  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, type DuoKind,
+} from "../../src/game/duo";
+import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
+import { pushLog } from "./shared";
+
+export function seatDuo(s: MatchState, p: PlayerState): void {
+  const seat = s.duo!.vacancies.shift();
+  const bed = DUO_LAYOUT.bed.find(cell => !s.players.some(other =>
+    other !== p && other.dormId === DUO_LAYOUT.id && other.x === cell.x + 0.5))!;
+  Object.assign(p, {
+    coins: seat?.coins ?? DUO_START_COINS, alive: seat?.alive ?? true, inBed: seat?.alive ?? true,
+    dormId: DUO_LAYOUT.id, x: bed.x + 0.5, y: bed.y + 0.5, moveDx: 0, moveDy: 0, moveTarget: null,
+  });
+}
+
+/** 金币只进个人钱包，搭档的操作不接触本人的余额。 */
+export function awardDuo(s: MatchState, amount: number): void {
+  for (const p of s.players) {
+    if (p.alive && p.inBed && p.dormId === DUO_LAYOUT.id) p.coins = (p.coins ?? 0) + amount;
+  }
+}
+
+export function produceDuo(s: MatchState): void {
+  const d = s.dorms[0];
+  awardDuo(s, duoIncome(d));
+  if (d.doorHp <= 0) return;
+  const critical = d.doorHp < d.doorMaxHp * 0.3;
+  for (const b of d.buildings) {
+    if (b.kind !== "repair") continue;
+    const hp = buildingStats(b.kind, b.level).repair!;
+    d.doorHp = Math.min(d.doorMaxHp, d.doorHp + hp * (b.level >= 5 && critical ? 2 : 1));
+  }
+}
+
+function pay(p: PlayerState, cost: number): void {
+  if (p.coins === undefined || p.coins < cost) throw new Error("金币不足");
+  p.coins -= cost;
+}
+
+function checkLevel(expected: number | undefined, current: number): void {
+  if (expected !== current) throw new Error("等级已变化，请重新确认升级价格");
+}
+
+function isDuoKind(value: unknown): value is DuoKind {
+  return typeof value === "string" && Object.hasOwn(DUO_BUILDINGS, value);
+}
+
+/** DO 在第一次 await 前同步执行位置、等级、余额校验和写入。 */
+export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
+  const d = s.dorms[0];
+  if (s.status !== "playing" || d.status !== "active") throw new Error("当前不在游戏中");
+  if (!p.alive || !p.inBed || p.dormId !== d.id) throw new Error("仅躺下的存活玩家可以操作");
+  switch (a.type) {
+    case "build": {
+      if (!isDuoKind(a.kind)) throw new Error("此建筑不可用");
+      if (!DUO_LAYOUT.slots.some(c => c.x === a.x && c.y === a.y)) throw new Error("请选择合法建筑位");
+      if (d.buildings.some(b => b.x === a.x && b.y === a.y)) throw new Error("该位置已有建筑");
+      const info = DUO_BUILDINGS[a.kind];
+      const hp = buildingMaxHp(a.kind, 1);
+      pay(p, info.cost);
+      d.buildings.push({ id: `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
+      pushLog(s, `${p.name} 建造了${info.name}`);
+      return;
+    }
+    case "upgrade-building": {
+      const b = d.buildings.find(b => b.x === a.x && b.y === a.y);
+      if (!b || !isDuoKind(b.kind)) throw new Error("这里没有建筑");
+      checkLevel(a.expectedLevel, b.level);
+      if (b.level >= MAX_BUILDING_LEVEL) throw new Error("建筑已满级");
+      pay(p, buildingUpgradeCost(b.kind, b.level));
+      b.level++;
+      b.hp = b.maxHp = buildingMaxHp(b.kind, b.level);
+      pushLog(s, `${p.name} 把${DUO_BUILDINGS[b.kind].name}升到了 Lv${b.level}`);
+      return;
+    }
+    case "upgrade-bed": {
+      checkLevel(a.expectedLevel, d.bedLevel);
+      if (d.bedLevel >= DUO_BEDS.length) throw new Error("床铺已满级");
+      pay(p, DUO_BEDS[d.bedLevel - 1].cost);
+      d.bedLevel++;
+      pushLog(s, `${p.name} 升级到${DUO_BEDS[d.bedLevel - 1].name}，每人 +${duoIncome(d)} 金币/秒`);
+      return;
+    }
+    case "upgrade-door": {
+      checkLevel(a.expectedLevel, d.doorLevel);
+      if (d.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
+      pay(p, doorUpgradeCost(d.doorLevel));
+      d.doorLevel++;
+      d.doorMaxHp += DOOR_UPGRADE_HP;
+      d.doorHp = d.doorMaxHp;
+      pushLog(s, `${p.name} 升级房门至 Lv${d.doorLevel}，耐久回满`);
+      return;
+    }
+    default:
+      throw new Error("双人守夜不支持此操作");
+  }
+}

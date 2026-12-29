@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import Phaser from "phaser";
 import { GameScene } from "./game/GameScene";
+import { DUO_MAP } from "./game/duo";
+import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
 import { checkRoom, createRoom, newSeat, restoredSession, type Session } from "./game/session";
 import { Entrance, Lobby, type EntryAction } from "./components/Lobby";
@@ -226,8 +228,7 @@ export default function App() {
 
   // 派生身份与视角（在渲染阶段计算，供 effect 与事件处理共用）
   const humans = s ? s.players.filter((p) => !p.isAI) : [];
-  /** 本关地图：六间固定宿舍 + 本关随机生成的扩建房间 */
-  const view = mapView(s?.extraRooms);
+  const view = s?.duo ? DUO_MAP : mapView(s?.extraRooms);
   const me = humans.find((p) => p.id === selfId);
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
@@ -239,7 +240,7 @@ export default function App() {
   const canBuild = canAct && myInBed;
   /** 可移动：存活且未上床；开局选房阶段（走廊、未入住）也可自由移动 */
   const canMove = Boolean(
-    s && s.status === "playing" && alive && !myInBed && (!myDorm || myDorm.status === "active"),
+    s && !s.duo && s.status === "playing" && alive && !myInBed && (!myDorm || myDorm.status === "active"),
   );
   canMoveRef.current = canMove;
   /** 是否已走到自己宿舍的床边（与床格中心距离 ≤ BED_REACH） */
@@ -294,7 +295,7 @@ export default function App() {
   // 切换视角时清空选中目标
   useEffect(() => {
     setSelection(null);
-  }, [viewDormId]);
+  }, [viewDormId, inGame]);
 
   // 点选房门 / 双人床 / 建筑位后，把上下文操作面板滚入可视区域（避免面板落在首屏下方看不到）
   const contextRef = useRef<HTMLDivElement>(null);
@@ -498,7 +499,7 @@ export default function App() {
     const layout = view.dormAt(x, y);
     if (!alive) {
       // 阵亡后点击任意宿舍切换观战视角
-      if (layout) switchSpectate(layout.id);
+      if (layout && !s.duo) switchSpectate(layout.id);
       return;
     }
     // 上床前：点击地图任意位置即移动（手机触屏与桌面通用）；点击奖励时，走到旁边后再次点击即拾取（不会自动拾取）
@@ -582,7 +583,7 @@ export default function App() {
             <h2>把夜晚守到天亮</h2>
             <p>和队友住进同一间宿舍，分配资源、搭建防线，一起迎接不断进化的猛鬼。</p>
             <div className="entry-features">
-              <span><b>02</b> 真人协作</span><span><b>06</b> 可选宿舍</span><span><b>∞</b> 无尽关卡</span>
+              <span><b>02</b> 真人协作</span><span><b>01</b> 双人宿舍</span><span><b>∞</b> 无尽挑战</span>
             </div>
           </div>
           <div className="entry-emblem" aria-hidden="true">
@@ -598,7 +599,7 @@ export default function App() {
           <Entrance busy={busy} error={lobbyError} queueUntil={queueUntil}
             cancel={() => cancelQueue.current?.()} enter={enter} />
         )}
-        <footer>双人躺平：猛鬼进化 · 六宿舍守夜 · 服务端权威结算 · 不含任何付费抽奖</footer>
+        <footer>双人躺平：猛鬼进化 · 双人守夜 · 服务端权威结算</footer>
       </main>
     );
   }
@@ -649,6 +650,13 @@ export default function App() {
       {s.status === "lobby" ? (
         <section className="panel lobby-panel lobby-screen">
           <Lobby state={s} selfId={selfId} proceed={() => clientRef.current?.send({ type: "continue" })} />
+          {s.duo ? (
+            <div className="how-to-play">
+              <b>两个人，一间宿舍，守到天亮</b>
+              <p>金币各自花，床、门和建筑一起用。开局试试一人升床，一人点门边的空位建连发炮塔。</p>
+              <small>击退奖励自动到账，波次之间保留所有升级。床被摧毁或两人都倒下就会失守。</small>
+            </div>
+          ) : (
           <div className="how-to-play">
             <b>六宿舍守夜怎么玩？</b>
             <ol>
@@ -663,7 +671,14 @@ export default function App() {
             </ol>
             <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色回到大厅重生，并发放击退奖励。</small>
           </div>
+          )}
         </section>
+      ) : s.duo ? (
+        <DuoMatch
+          state={s} selfId={selfId} canBuild={canBuild && conn === "connected"}
+          mountRef={mountRef} selection={selection} setPreview={setPreviewKind}
+          selectCell={handleCellClick} clear={() => setSelection(null)} act={act}
+        />
       ) : (
         <>
           <section className="hud resource-hud">
@@ -1141,7 +1156,7 @@ export default function App() {
         </>
       )}
 
-      {s.status !== "lobby" && (
+      {!s.duo && s.status !== "lobby" && (
         <>
           <aside className="side-column">
           <section className="columns action-columns">
@@ -1468,7 +1483,7 @@ export default function App() {
         ))}
       </div>
 
-      <footer>服务端权威结算 · 六宿舍 · 多鬼 · 双真人 + 四 AI · Cloudflare Workers + Durable Objects · 不含真实付费</footer>
+      <footer>服务端权威结算 · {s.duo ? "双人宿舍 · 连续守夜" : "六宿舍 · 多鬼 · 双真人 + 四 AI"} · Cloudflare Workers + Durable Objects · 不含真实付费</footer>
     </main>
   );
 }
@@ -1491,7 +1506,7 @@ function Header({
         <h1>
           双人躺平 <span>· 猛鬼进化</span>
         </h1>
-        <p>同床共建，双人守夜；六间宿舍 + 每关随机扩建房间，各自为战。</p>
+        <p>同床共建，双人守夜，一起抵御不断进化的猛鬼。</p>
       </div>
       <div className="head-right">
         <div className={conn === "connected" ? "online" : "offline"}>

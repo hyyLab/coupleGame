@@ -76,7 +76,8 @@ export class GameRoom {
       }
     }
     if (this.game.roomId) return new Response(null, { status: 409 });
-    this.game = createMatch(roomId);
+    this.game = createMatch(roomId, "duo");
+    this.game.rngState = crypto.getRandomValues(new Int32Array(1))[0];
     this.meta = { ...newMeta(), seats };
     await this.persist();
     await this.schedule();
@@ -136,7 +137,9 @@ export class GameRoom {
         x: 0, y: 0, inBed: false, moveDx: 0, moveDy: 0, moveAt: now,
       };
       this.game.players.push(player);
-      if (this.game.status === "playing") autoAssignDorm(this.game, player);
+      if (this.game.status === "playing" || (this.game.duo && this.game.status === "ended")) {
+        autoAssignDorm(this.game, player);
+      }
       pushLog(this.game, `${player.name} 加入了房间`);
     } else {
       // 刷新页面时，新连接可能先于旧连接的 close 到达。先撤销旧连接，避免晚到的动作或 close 影响新连接。
@@ -210,6 +213,7 @@ export class GameRoom {
     } else {
       try {
         applyAction(this.game, player.id, action);
+        if (action.type === "endless") this.lastLogicAt = now;
         // 道具击退最后一只鬼也会直接回大厅。
         if (this.game.status === "lobby") this.meta.waitForContinue = true;
       } catch (error) {
@@ -227,7 +231,7 @@ export class GameRoom {
   private disconnect(player: PlayerState, now: number): void {
     player.connected = false;
     player.lastSeen = now;
-    player.ready = false;
+    if (this.game.status === "lobby") player.ready = false;
     player.moveDx = 0;
     player.moveDy = 0;
     player.moveTarget = null;
@@ -289,7 +293,7 @@ export class GameRoom {
         if (humans.length === 2 && humans.every(p => p.connected)) {
           for (const p of humans) p.ready = true;
           applyAction(this.game, humans[0].id, { type: "start" });
-          this.lastLogicAt = 0;
+          this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();
       }

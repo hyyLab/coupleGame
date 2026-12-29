@@ -79,25 +79,22 @@ import type {
 } from "../src/game/types";
 import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/game/types";
 
+import { DUO_LAYOUT, DUO_MAP, DUO_WAVES } from "../src/game/duo";
+import { continueEndless, tickDuo, vacateDuo } from "./game/duo";
+import { seatDuo, spendDuo } from "./game/duo-economy";
+import { MAX_LOG, nextRand, pushLog } from "./game/shared";
+export { nextRand, pushLog };
+
 /** 猛鬼基础移速（格/秒）：64×48 大地图上保证 10~30 秒内能走到目标宿舍门外撞门点 */
 const GHOST_BASE_SPEED = 1.8;
 
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 const SEED = 20261215;
-const MAX_LOG = 60;
 const AI_NAMES = ["小筑", "阿盾", "喵喵", "团团"];
 
 /* ------------------------------------------------------------------ */
 /* 可控随机数（mulberry32）：随机源保存在对局状态里，可注入可复现        */
 /* ------------------------------------------------------------------ */
-export function nextRand(s: MatchState): number {
-  s.rngState = (s.rngState + 0x6d2b79f5) | 0;
-  let t = s.rngState;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-}
-
 export function setSeed(s: MatchState, seed: number): void {
   s.rngState = seed | 0;
 }
@@ -129,8 +126,11 @@ export function createDorm(layout: DormLayout): DormState {
   };
 }
 
-export function createMatch(roomId: string): MatchState {
+/** 默认参数保留旧存档、旧模拟器和迁移入口的六宿舍语义。新房显式选择 duo。 */
+export function createMatch(roomId: string, rules: "classic" | "duo" = "classic"): MatchState {
+  const duo = rules === "duo";
   return {
+    ...(duo ? { duo: { endless: false, waveStartedAt: 0, vacancies: [] } } : {}),
     roomId,
     status: "lobby",
     endReason: null,
@@ -139,7 +139,9 @@ export function createMatch(roomId: string): MatchState {
     elapsed: 0,
     interLeft: 0,
     pickLeft: 0,
-    dorms: DORM_LAYOUTS.map(createDorm),
+    dorms: duo
+      ? [{ ...createDorm(DUO_LAYOUT), coins: 0, bedHp: 400, bedMaxHp: 400, bedPlaced: true }]
+      : DORM_LAYOUTS.map(createDorm),
     extraRooms: [],
     bank: { teamEnergy: 0, abyssShards: 0 },
     groundLoot: [],
@@ -151,18 +153,13 @@ export function createMatch(roomId: string): MatchState {
     dropSeq: 0,
     lastDrops: [],
     boxesOpened: 0,
-    log: ["六间宿舍已生成，等待搭档加入。"],
+    log: [duo ? "双人宿舍已就绪，等待搭档加入。" : "六间宿舍已生成，等待搭档加入。"],
   };
 }
 
 /** 兼容旧调用名 */
 export function createGame(roomId: string): MatchState {
   return createMatch(roomId);
-}
-
-export function pushLog(s: MatchState, msg: string): void {
-  s.log.unshift(msg);
-  if (s.log.length > MAX_LOG) s.log.length = MAX_LOG;
 }
 
 export function dormOfPlayer(s: MatchState, p: PlayerState): DormState | undefined {
@@ -188,7 +185,7 @@ export function ghostsTargeting(s: MatchState, dormId: string): GhostState[] {
 
 /** 本关地图：六间固定宿舍 + 本关随机生成的扩建房间（不可变、可缓存共享） */
 export function mapOf(s: MatchState): MapView {
-  return mapView(s.extraRooms);
+  return s.duo ? DUO_MAP : mapView(s.extraRooms);
 }
 
 /** 本关地图里某间房的布局 */
@@ -774,6 +771,17 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const roomId = typeof r.roomId === "string" ? r.roomId : "ROOM";
+
+  // 独立规则标记优先于历史的单间、六宿舍迁移。保留战斗中间态和钱包。
+  if (r.duo && typeof r.duo === "object") {
+    const fresh = createMatch(roomId, "duo");
+    const saved = r as Partial<MatchState>;
+    return {
+      ...fresh, ...saved, roomId,
+      duo: { ...fresh.duo!, ...saved.duo },
+      dorms: [{ ...fresh.dorms[0], ...saved.dorms?.[0], id: DUO_LAYOUT.id }],
+    };
+  }
 
   // 新结构：补齐可能缺失的字段，保证 DO 持久化恢复后结构完整
   if (Array.isArray(r.dorms)) {
@@ -1459,6 +1467,7 @@ export function releaseSeats(s: MatchState, ids: Set<string>, reason: "leave" | 
   for (const p of removed) {
     pushLog(s, reason === "leave" ? `${p.name} 离开了房间` : `${p.name} 超过重连宽限期，席位已释放`);
   }
+  if (s.duo) return vacateDuo(s, removed);
   for (const dorm of s.dorms) {
     if (dorm.status !== "active" || !affected.has(dorm.id)) continue;
     if (!s.players.some((p) => p.dormId === dorm.id && p.alive)) failDorm(s, dorm, "abandoned");
@@ -2104,6 +2113,7 @@ function aiAct(s: MatchState, dorm: DormState): void {
 export function tick(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
   s.elapsed++;
+  if (s.duo) return tickDuo(s);
 
   // 0) 玩家移动积分：按真实经过时间推进（上床/阵亡/失守/无方向不移动）
   syncMovement(s, now);
@@ -2405,6 +2415,7 @@ export function upgradeBuilding(s: MatchState, dorm: DormState, building: Buildi
  * 游戏中新加入的真人会从走廊出生，再自行走进宿舍。
  */
 export function autoAssignDorm(s: MatchState, p: PlayerState): void {
+  if (s.duo) return seatDuo(s, p);
   const count = (dormId: string) => s.players.filter((x) => x.dormId === dormId && x.id !== p.id).length;
   const candidates = s.dorms.filter((d) => count(d.id) < DORM_CAPACITY);
   if (candidates.length === 0) return;
@@ -2605,9 +2616,10 @@ function resetMatch(s: MatchState): void {
       moveAt: Date.now(),
     }));
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
-  const fresh = createMatch(s.roomId);
+  const fresh = createMatch(s.roomId, s.duo ? "duo" : "classic");
+  if (s.duo) for (const h of humans) delete h.coins;
   Object.assign(s, fresh, keep, { players: humans });
-  s.log.unshift("宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
+  s.log.unshift(s.duo ? "宿舍已重置，点击继续即可开始守夜" : "宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2633,7 +2645,12 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
     const humans = s.players.filter((x) => !x.isAI);
     if (humans.length !== 2) throw new Error("需要两位真人玩家");
     if (!humans.every((x) => x.connected !== false && x.ready)) throw new Error("等待双方都准备好");
-    startMatch(s);
+    if (s.duo) {
+      for (const h of humans) seatDuo(s, h);
+      s.status = "playing";
+      s.interLeft = DUO_WAVES[0];
+      pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
+    } else startMatch(s);
     return;
   }
   if (a.type === "restart") {
@@ -2643,6 +2660,11 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
     resetMatch(s);
     return;
   }
+  if (a.type === "endless") {
+    if (!s.duo) throw new Error("旧版不支持此指令");
+    return continueEndless(s);
+  }
+  if (s.duo) return spendDuo(s, p, a);
   if (a.type === "spectate") {
     if (a.dormId !== null && !s.dorms.some((d) => d.id === a.dormId)) throw new Error("宿舍不存在");
     if (p.alive && s.status === "playing") throw new Error("尚未阵亡，无法观战");

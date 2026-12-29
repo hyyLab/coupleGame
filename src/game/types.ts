@@ -7,7 +7,7 @@ export type GhostPath = "brute" | "shade" | "corrosive" | "frost";
 export type GhostSummonKind = "imp" | "clone";
 export type BoxKind = "normal" | "advanced" | "dream" | "team" | "abyss";
 
-/** 整局状态：lobby 选房准备 → playing 守夜中 → ended 所有真人阵亡 */
+/** 大厅 → 守夜 → 结算（胜负见 endReason） */
 export type MatchStatus = "lobby" | "playing" | "ended";
 /** 单间宿舍状态：active 正常守夜 / failed 失守（床铺被毁或全员阵亡） */
 export type DormStatus = "active" | "failed";
@@ -17,6 +17,8 @@ export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item" | "l
 
 export interface Building {
   id: string;
+  /** 双人模式下本设施剩余冻结秒数。 */
+  frozen?: number;
   kind: BuildingKind;
   level: number;
   /** 全局地图格坐标（属于某一间宿舍的建筑位） */
@@ -38,6 +40,8 @@ export interface Loot {
 }
 
 export interface PlayerState {
+  /** 双人模式专属个人钱包，旧存档仍使用宿舍资源。 */
+  coins?: number;
   id: string;
   name: string;
   ready: boolean;
@@ -70,6 +74,8 @@ export interface PlayerState {
 }
 
 export interface GhostState {
+  /** 大招生效前剩余预警秒数。 */
+  chargeLeft?: number;
   id: string;
   hp: number;
   maxHp: number;
@@ -126,6 +132,8 @@ export interface GroundLoot {
 }
 
 export interface DormState {
+  /** 腐蚀削弱防御的剩余秒数。 */
+  corrosion?: number;
   id: string;
   name: string;
   index: number;
@@ -152,14 +160,22 @@ export interface DormState {
   inventory: Loot[];
 }
 
-/**
- * 整局对局状态（服务端权威）。
- * 六间宿舍各自持有独立的资源、门、床、建筑、奖励与背包；不存在全局 doorHp/bedHp/coins/ghost。
- */
+/** 仅双人守夜存档携带。没有此字段的六宿舍和早期单间存档仍走原迁移逻辑。 */
+export interface DuoState {
+  endless: boolean;
+  waveStartedAt: number;
+  /** 主猛鬼第一次进化时确定，本局保留。 */
+  path?: GhostPath;
+  /** 私房中途补人延用空席的进度，离开再加入不能重复领钱或复活。 */
+  vacancies: { coins: number; alive: boolean }[];
+}
+
+/** 整局对局状态（服务端权威）。 */
 export interface MatchState {
   roomId: string;
   status: MatchStatus;
-  endReason?: "all-humans-dead" | null;
+  duo?: DuoState;
+  endReason?: "all-humans-dead" | "bed-destroyed" | "dawn" | "boss-defeated" | null;
   /** 当前关卡（无尽） */
   wave: number;
   /** 本局到达过的最高关卡 */
@@ -204,9 +220,11 @@ export type ClientAction =
   | { type: "ready" }
   | { type: "start" }
   | { type: "spectate"; dormId: string | null }
-  | { type: "upgrade-bed" }
-  | { type: "upgrade-door" }
-  | { type: "upgrade-building"; x: number; y: number }
+  // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。
+  | { type: "upgrade-bed"; expectedLevel?: number }
+  | { type: "upgrade-door"; expectedLevel?: number }
+  | { type: "upgrade-building"; x: number; y: number; expectedLevel?: number }
+  | { type: "endless" }
   | { type: "build"; kind: BuildingKind; x: number; y: number }
   | { type: "sell"; x: number; y: number; dormId?: string }
   | { type: "use-item"; itemId: string }

@@ -123,7 +123,10 @@ export function Lobby({ state, selfId, proceed }: {
       <div className="game-title lobby-title">
         <div>
           <h2>{title} · 房间 #{state.roomId}</h2>
-          <span>第 {state.wave} 关 · 两人到齐后倒计时 3 秒。开局后有 30 秒走进宿舍，到床边点击「上床休息」。</span>
+          <span>{state.duo
+            ? "两人到齐后倒计时 3 秒，自动上床。每人有 80 金币，一起升级宿舍。"
+            : <>第 {state.wave} 关 · 两人到齐后倒计时 3 秒。开局后有 30 秒走进宿舍，到床边点击「上床休息」。</>}
+          </span>
         </div>
         <span className="tag lobby">在线 {online}/2</span>
       </div>
@@ -137,7 +140,7 @@ export function Lobby({ state, selfId, proceed }: {
       {state.countdown > 0 ? (
         <div className="countdown" role="status">即将开始 <strong>{state.countdown}</strong></div>
       ) : online === 2 ? (
-        <button onClick={proceed}>一起守夜 · 第 {state.wave} 关</button>
+        <button onClick={proceed}>一起守夜{!state.duo && ` · 第 ${state.wave} 关`}</button>
       ) : humans.length === 2 ? (
         <p>倒计时已取消，搭档回来后会重新开始。</p>
       ) : state.matched ? (

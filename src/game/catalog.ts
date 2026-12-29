@@ -436,11 +436,12 @@ export class MapView {
   private readonly byId = new Map<string, DormLayout>();
   private lootCells?: Cell[];
 
-  constructor(extraRooms: RoomSpec[]) {
+  constructor(extraRooms: RoomSpec[], baseRooms = DORM_LAYOUTS, readonly isCorridor = isCorridorCell) {
     this.extraRooms = extraRooms;
-    this.key = extraRooms.map((r) => JSON.stringify(r)).join("|");
-    const extras = extraRooms.map((spec, i) => buildRoomLayout(spec, DORM_LAYOUTS.length + i));
-    this.rooms = [...DORM_LAYOUTS, ...extras];
+    const baseKey = baseRooms === DORM_LAYOUTS ? "" : baseRooms.map(r => r.id).join("|");
+    this.key = baseKey + extraRooms.map((r) => JSON.stringify(r)).join("|");
+    const extras = extraRooms.map((spec, i) => buildRoomLayout(spec, baseRooms.length + i));
+    this.rooms = [...baseRooms, ...extras];
     for (const layout of this.rooms) {
       this.byId.set(layout.id, layout);
       for (const c of layout.cells) this.interior.set(keyOf(c.x, c.y), layout);
@@ -481,19 +482,18 @@ export class MapView {
 
   isBuildSlot(x: number, y: number): boolean {
     const layout = this.interior.get(keyOf(x, y));
-    return Boolean(layout) && !this.beds.has(keyOf(x, y));
+    return layout?.slots.some(c => c.x === x && c.y === y) ?? false;
   }
 
   /** 可通行：走廊 / 房门 / 任意房间内部；围墙与外部不可通行 */
   isWalkable(x: number, y: number): boolean {
-    if (isCorridorCell(x, y)) return true;
-    return this.dormAt(x, y) !== undefined;
+    return this.isCorridor(x, y) || this.dormAt(x, y) !== undefined;
   }
 
   /** 实心围墙：除走廊、房间内部与房门外的全部格子（宿舍围墙 + 填充围墙 + 未开放的扩建区） */
   isSolidWall(x: number, y: number): boolean {
     if (!inGrid(x, y)) return false;
-    return !isCorridorCell(x, y) && !this.dormAt(x, y);
+    return !this.isWalkable(x, y);
   }
 
   solidWallCells(): Cell[] {
