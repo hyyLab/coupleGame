@@ -161,7 +161,7 @@ export class GameRoom {
     this.meta.emptySince = null;
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
-    server.serializeAttachment({ id: player.id, delta: url.searchParams.get("delta") === "1" });
+    server.serializeAttachment({ id: player.id, night: url.searchParams.get("night") === "1", delta: url.searchParams.get("delta") === "1" });
     server.send(JSON.stringify({ type: "welcome", selfId: player.id }));
     if (!this.meta.waitForContinue) this.beginCountdown(now);
     await this.persist();
@@ -306,7 +306,10 @@ export class GameRoom {
         const humans = this.humans();
         if (humans.length === 2 && humans.every(p => p.connected)) {
           for (const p of humans) p.ready = true;
-          applyAction(this.game, humans[0].id, { type: "start" });
+          const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
+          const night = humans.every(p => sockets.some(ws => socketId(ws) === p.id &&
+            (ws.deserializeAttachment() as { night?: boolean }).night));
+          applyAction(this.game, humans[0].id, { type: "start", night });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();

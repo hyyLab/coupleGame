@@ -1,5 +1,7 @@
-/** 双人宿舍的静态底图，原生 640 × 360 像素。只在建立场景纹理时调用。 */
-export function paintRoom(ctx: CanvasRenderingContext2D): void {
+import type { NightRoom } from "./types";
+
+/** 640 × 360 静态底图，仅创建场景或锁定房型时绘制。 */
+export function paintRoom(ctx: CanvasRenderingContext2D, room?: NightRoom): void {
   ctx.save();
   const ink = "#25172e";
   // 只给地板木纹和旧砖用固定种子，同一地点每次进入保持一致。
@@ -351,6 +353,34 @@ export function paintRoom(ctx: CanvasRenderingContext2D): void {
     box(x + 8, 293, 1, 4, ink);
     light(x, 288, 63, "#ffb42885");
     light(x, 290, 29, "#fff27680");
+  }
+  if (room) {
+    // 新房的床边和后排用于生产。暖灯阁两侧是书柜，星空厅延伸到外墙。
+    if (room === "loft") {
+      for (const x of [194, 446]) {
+        light(x, 215, 94, "#cc93ff55");
+        for (let i = 0; i < 6; i++) star(x - 17 + rand(35), 168 + rand(166), "#ffe1be", 2);
+      }
+      ctx.restore();
+      return;
+    }
+    flip(() => {
+      box(206, 157, 6, 189, "#673137");
+      box(209, 157, 2, 189, "#e69453");
+      for (let y = 163; y < 270; y += 34) {
+        box(173, y, 33, 30, "#512b38");
+        for (let j = 0; j < 5; j++) {
+          const h = rand(9) + 12;
+          box(176 + 6 * j, y + 26 - h, 5, h, ["#c85751", "#518690", "#eda252"][rand(3)]);
+          box(176 + 6 * j, y + 23 - h, 5, 2, "#ffd488");
+        }
+        box(173, y + 26, 33, 3, "#da8355");
+      }
+    });
+    nightstand(450);
+    nightstand(190);
+    ctx.restore();
+    return;
   }
   nightstand(235);
   nightstand(405);

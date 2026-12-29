@@ -1,0 +1,96 @@
+/* 入住房间和点选地板与战场共用一块视口，不挤走队友、倒计时和退出按钮。 */
+.hall-floor, .floor-picker {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: #241e3d;
+}
+.hall-floor {
+  background:
+    radial-gradient(ellipse at top, #ad87fc5c, transparent 58%),
+    repeating-linear-gradient(90deg, transparent 0 49px, #221836 49px 51px),
+    repeating-linear-gradient(0deg, #392c51 0 35px, #211835 35px 38px);
+  box-shadow: inset 0 0 36px #170f2e;
+}
+.hall-loot {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(93cqw, 580px);
+  gap: clamp(4px, 3cqh, 18px);
+}
+.duo-match .hall-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: clamp(40px, 32cqh, 125px);
+  color: var(--coin);
+  gap: 4px;
+  background: radial-gradient(ellipse at bottom, #fa932333, transparent 70%);
+  border: 1px dashed #ac887d;
+  box-shadow: none;
+  padding: 0;
+}
+.duo-match .hall-item.lightning { color: #83fcfc; border-color: #70cfc9; }
+.hall-item .pixel, .spark { width: 1em; height: 1em; font-size: clamp(20px, 16cqh, 54px); line-height: 1; }
+.hall-item[data-amount="70"] .pixel { filter: drop-shadow(0 0 8px #ffb734); }
+.duo-match .hall-item:enabled:hover { background-color: #835976; }
+.duo-match .hall-item:disabled { opacity: .48; }
+.duo-match .hall-item:has(.looter) { opacity: 1; border-color: transparent; color: var(--cream); }
+.looter { display: grid; justify-items: center; }
+.looter svg { width: clamp(24px, 12cqh, 54px); }
+.hall-banner { text-align: center; margin-bottom: 5cqh; color: #ffe3ac; font-size: clamp(15px, 6cqh, 24px); font-weight: bold; letter-spacing: 4px; }
+.hall-banner .pixel { width: 1em; }
+@container (height < 165px) {
+  .hall-banner { display: none; }
+  .looter { display: flex; }
+}
+.duo-match .hall-rooms .suite {
+  grid-template-rows: auto 1fr auto minmax(44px, 1fr);
+  text-align: center;
+  background: linear-gradient(140deg, #643747, #3e2738);
+  color: #ffc692;
+}
+.duo-match .hall-rooms .loft { background: linear-gradient(140deg, #443b71, #332643); border-color: #9679b5; color: var(--moon); }
+.suite[data-closed=true] { opacity: .62; }
+.suite small { color: inherit; }
+.room-plan { display: flex; gap: 3px; justify-content: center; align-items: center; }
+.room-plan i { width: 11%; height: 100%; max-height: 44px; background: #e1956933; border: 2px solid #f1aa7466; }
+.loft .room-plan i { background: #918af533; border-color: #9e9edd85; }
+.room-plan .pixel { width: 42px; height: 32px; }
+.duo-match .night-tools, .floor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  grid-template-rows: repeat(2, minmax(44px,1fr));
+  gap: var(--gap);
+}
+.duo-match .night-tools button { line-height: 1.2; }
+.duo-match .night-tools button:disabled { opacity: .78; }
+.duo-match button.night-evolve { color: #8afbf4; }
+.duo-match button.night-mirror:enabled { background: #87406b; border-color: #ffb9c9; color: #ffe2ea; }
+.duo-match .night-shop { grid-template-columns: repeat(4, minmax(0,1fr)); grid-template-rows: repeat(2,minmax(44px,1fr)); }
+.duo-match .night-shop button { font-size: clamp(11px, 3.1vw, 14px); }
+.night-record { border-bottom: 1px solid var(--rim); margin-bottom: 10px; }
+.night-record b { color: var(--coin); }
+.floor-picker { background: #2c1c36f7; grid-template-rows: auto 1fr; padding: 6px; gap: 6px; }
+.floor-picker .duo-line { color: var(--coin); }
+.floor-picker .floor-grid { width: min(94cqw, 520px); grid-template-rows: repeat(4, minmax(0,1fr)); gap: 4px; }
+.duo-match .floor-grid button { padding: 0; font-size: clamp(10px, 2.7cqw, 14px); line-height: 1.05; min-width: 0; }
+.floor-bed { display: grid; place-items: center; color: #ffa8b2; }
+.floor-bed .pixel { width: 52px; height: 45px; }
+@media (max-width: 680px), (max-height: 680px) {
+  .duo-match .night-tools, .duo-match .night-shop { gap: 4px; }
+  .duo-match .night-tools button { font-size: 12px; }
+  .duo-match .night-shop button small { font-size: 10px; }
+  .duo-match .hall-rooms { grid-template-rows: repeat(2, minmax(122px, 1fr)); }
+  .duo-match .suite { gap: 3px; }
+  .room-plan .pixel { height: 26px; }
+}
+.duo-match:has(.floor-picker) .game-stage { position: relative; }
+@container (height < 250px) {
+  .floor-picker { grid-template-rows: 34px 1fr; gap: 2px; padding: 2px; }
+  .duo-match .floor-picker button { min-height: 0; padding: 1px; }
+  .floor-grid button small { display: none; }
+  .duo-match .hall-item { flex-direction: row; gap: 1px; font-size: 11px; }
+}

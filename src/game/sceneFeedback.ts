@@ -1,8 +1,9 @@
 import { combatEvents, receivedEvents } from "./wire";
 import { buildingStats } from "./catalog";
-import { DUO_LAYOUT } from "./duo";
-import type { Building, GhostState, PublicMatchState } from "./types";
+import { duoFloor, DUO_LAYOUT } from "./duo";
+import type { DuoState, Building, GhostState, PublicMatchState } from "./types";
 import { box, coin, cream, gold, ink, panel, star } from "./defenseArt";
+import { paintChest } from "./nightArt";
 import type { SceneSound } from "./sceneSound";
 
 type Pen = CanvasRenderingContext2D;
@@ -10,18 +11,32 @@ type Point = { x: number; y: number };
 type Effect = Point & {
   start: number;
   duration: number;
-  kind: "coin" | "shot" | "laser" | "frost" | "burst" | "chips" | "love" | "combo" | "text" | "cast";
+  kind: "coin" | "shot" | "laser" | "frost" | "burst" | "chips" | "love" | "combo" | "text" | "cast" | "prize";
   color: string;
   target?: Point;
   text?: string;
 };
 
 export const route = { brute: "#ff7955", frost: "#83ecff", shade: "#e895ff", corrosive: "#bdf956" };
-export const pads = DUO_LAYOUT.slots.map(cell => ({
+const pads = DUO_LAYOUT.slots.map(cell => ({
   cell, x: 320 + (cell.x - 32) * 48 + Math.sign(cell.x - 32) * 6, y: 190 + (cell.y - 16) * 48,
 }));
 
-// 展示用的纵向投影。门外压缩九格，门内为角色和八个安装位留足空间。
+const projections = new Map<string, typeof pads>();
+export function padsFor(duo?: DuoState) {
+  const room = duo?.night?.room;
+  if (!room) return pads;
+  let result = projections.get(room);
+  if (!result) {
+    result = duoFloor(duo).map(cell => ({
+      cell, x: 320 + (cell.x - 32) * 42 + Math.sign(cell.x - 32) * 2, y: 187 + (cell.y - 16) * 44,
+    }));
+    projections.set(room, result);
+  }
+  return result;
+}
+
+// 展示用的纵向投影，门外压缩九格。
 const gate = DUO_LAYOUT.entry.y;
 export function laneY(y: number) {
   return y <= gate ? 51 + (y - 5) * 42 / (gate - 5) : 93 + (y - gate) * 23;
@@ -48,11 +63,11 @@ function line(c: Pen, from: Point, to: Point, color: string, width: number) {
   c.stroke();
 }
 
-export function targetInRange(b: Building, ghosts: GhostState[]) {
+export function targetInRange(b: Building, ghosts: GhostState[], duo?: DuoState) {
   const r = buildingStats(b.kind, b.level).range;
   if (!r || (b.frozen && !(b.kind === "laser" && b.level >= 3))) return [];
   const distance = (g: GhostState) => Math.hypot(g.x - b.x, g.y - b.y);
-  const near = ghosts.filter(g => g.hp > 0 && g.mode === "attack" && distance(g) <= r);
+  const near = ghosts.filter(g => g.hp > 0 && g.mode === "attack" && ((b.kind !== "frost" && duo?.night?.mods.includes("chase")) || distance(g) <= r));
   return b.kind === "laser" ? near.sort((a, b) => distance(a) - distance(b)).slice(0, 1) : near;
 }
 
@@ -77,7 +92,7 @@ export class Feedback {
 
   private add(kind: Effect["kind"], x: number, y: number, start: number, duration: number,
     color: string, target?: Point, text?: string) {
-    if (this.sound.reduced && !["love", "combo", "cast"].includes(kind)) return;
+    if (this.sound.reduced && !["love", "combo", "cast", "prize"].includes(kind)) return;
     if (this.effects.length >= this.limit) {
       if (kind === "shot" || kind === "burst") return;
       const i = this.effects.findIndex(e => e.kind !== "love" && e.kind !== "combo" && e.kind !== "cast");
@@ -100,16 +115,17 @@ export class Feedback {
     // 服务器在移动前齐射。用上一拍的位置和冻结计数，避免漏掉这一拍被击退的鬼。
     for (const b of prev.dorms[0].buildings) {
       const gun = this.guns.get(b.id);
-      const pad = pads.find(p => p.cell.x === b.x && p.cell.y === b.y);
+      const pad = padsFor(prev.duo).find(p => p.cell.x === b.x && p.cell.y === b.y);
       if (!pad || !gun) continue;
-      const targets = targetInRange(b, prev.ghosts);
+      const targets = targetInRange(b, prev.ghosts, prev.duo);
       if (!targets.length) continue;
       const frost = b.kind === "frost";
       const laser = b.kind === "laser";
       const kind = frost ? "frost" : laser ? "laser" : "shot";
       const color = frost ? "#7feaff" : laser ? "#ff5688" : "#ffb135";
       gun.fired = now;
-      gun.repeat = !frost && prev.duo!.team.rapidUntil > prev.elapsed;
+      gun.repeat = !frost && (prev.duo!.team.rapidUntil > prev.elapsed ||
+        !!prev.duo!.night?.mods.includes("speed") && (prev.elapsed + 1) % 3 === 0);
       if (kind !== "frost") this.sound.play(kind, b.level);
       for (const [i, target] of targets.entries()) {
         const a = this.actors.get(target.id);
@@ -143,6 +159,34 @@ export class Feedback {
     if (prev) {
       const before = prev.dorms[0];
       const prior = prev.duo!.team;
+      const night = s.duo!.night;
+      const last = prev.duo!.night;
+      if (night && last) {
+        if (night.helper && night.helper.at !== last.helper?.at) {
+          const target = night.helper.target ? this.actors.get(night.helper.target) : { x: 320, y: 139 };
+          if (target) this.add("shot", 205, 90, now, 440, "#80ffbd", target);
+        }
+        if (night.readyAt > last.readyAt) this.sound.play("mirror");
+        if (night.mirror > 1 && last.mirror === 1) this.sound.play("reward");
+        if (tick && night.treeUntil >= s.elapsed) {
+          for (const g of prev.ghosts) {
+            const actor = this.actors.get(g.id);
+            if (!actor || g.mode !== "attack") continue;
+            this.add(night.mirror === 3 ? "laser" : "shot", 388, 64, now, 400, gold, actor);
+            this.add("shot", 252, 81, now, 490, "#ff8ec8", actor);
+          }
+        }
+        for (const [i, seat] of night.seats.entries()) {
+          if (seat.pickups > last.seats[i].pickups) this.sound.play("pickup");
+          if (seat.boxes > last.seats[i].boxes) {
+            const y = 177 + i * 40;
+            const old = this.effects.findIndex(e => e.kind === "prize" && e.y === y);
+            if (old >= 0) this.spare.push(this.effects.splice(old, 1)[0]);
+            this.add("prize", 320, y, now, 2200, gold, undefined, seat.prize);
+            this.sound.play("reward");
+          }
+        }
+      }
       const events = receivedEvents.get(s) ?? combatEvents(prev, s);
       if (events.includes("combo")) {
         this.add("combo", 320, 95, now, 1000, "#fff4a9");
@@ -170,14 +214,14 @@ export class Feedback {
       for (const seat of [0, 1] as const) {
         const earned = team.stats[seat].income - prior.stats[seat].income;
         if (earned > 0) {
-          this.add("coin", seat ? 390 : 250, 279, now, 750, gold, undefined, "+" + earned);
+          this.add("coin", (night?.seats[seat].side ?? seat) ? 390 : 250, 279, now, 750, gold, undefined, "+" + earned);
           this.sound.play("coin");
         }
       }
     }
     for (const id of this.guns.keys()) if (!d.buildings.some(b => b.id === id)) this.guns.delete(id);
     for (const b of d.buildings) {
-      const pad = pads.find(p => p.cell.x === b.x && p.cell.y === b.y);
+      const pad = padsFor(s.duo).find(p => p.cell.x === b.x && p.cell.y === b.y);
       if (!pad) continue;
       const gun = this.guns.get(b.id) ?? { angle: 0, fired: -Infinity, repeat: false };
       this.guns.set(b.id, gun);
@@ -185,7 +229,7 @@ export class Feedback {
         this.add("burst", pad.x, pad.y, now, 490, cream);
         this.sound.play("build", b.level);
       }
-      const aim = targetInRange(b, s.ghosts)[0];
+      const aim = targetInRange(b, s.ghosts, s.duo)[0];
       if (now - gun.fired > 400) gun.angle = Math.atan2(320 - pad.x, pad.y - laneY(aim?.y ?? gate));
     }
     for (const [id, a] of this.actors) {
@@ -257,12 +301,23 @@ export class Feedback {
           Math.max(y, ty) < -radius || Math.min(y, ty) > 360 + radius) continue;
       if (reduced) {
         if (kind === "combo" || kind === "love") label(c, x, y - 22, e.text ?? "双人合击", color);
+        if (kind === "prize") label(c, x, y, e.text!, gold);
         if (kind === "cast") label(c, x, y - 28, "强攻", color);
         continue;
       }
       c.save();
       c.globalAlpha = Math.min(1, (1 - t) * 3);
-      if (kind === "coin") {
+      if (kind === "prize") {
+        const top = Math.round(y - Math.sin(Math.min(1, t * 4) * Math.PI) * 9);
+        panel(c, x - 128, top - 17, 256, 34, ink, 5);
+        c.translate(x - 125, top - 15);
+        paintChest(c);
+        label(c, 141, 15, e.text!, gold, 12);
+        for (let j = 0; j < 7; j++) {
+          const angle = j * Math.PI * 2 / 7;
+          star(c, 18 + 32 * Math.cos(angle + t), 15 + 21 * Math.sin(angle + t), 2, cream);
+        }
+      } else if (kind === "coin") {
         const top = y - Math.sin(t * Math.PI * 0.81) * 21;
         coin(c, x - 8, top);
         label(c, x + 11, top, e.text!, gold, 11);

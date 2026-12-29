@@ -3,7 +3,7 @@ import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameScene } from "./game/GameScene";
-import { DUO_MAP } from "./game/duo";
+import { DUO_MAP, duoFloor } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
 import { checkRoom, createRoom, newSeat, restoredSession, type Session } from "./game/session";
@@ -575,7 +575,7 @@ export default function App() {
       return;
     }
     // 3) 点击自己宿舍内除床以外的任意格：选中/取消选中（可建造或操作已有建筑）
-    if (layout.slots.some((sl) => sl.x === x && sl.y === y)) {
+    if ((s.duo ? duoFloor(s.duo) : layout.slots).some((sl) => sl.x === x && sl.y === y)) {
       setSelection((prev) =>
         prev && prev.kind === "slot" && prev.x === x && prev.y === y && !prev.dormId ? null : { kind: "slot", x, y },
       );

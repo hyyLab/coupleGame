@@ -3,11 +3,12 @@ import { buildingStats } from "./catalog";
 import { DUO_LAYOUT, DUO_ROUTES } from "./duo";
 import type { SceneSelection } from "./GameScene";
 import type { Building, GhostState, PublicMatchState } from "./types";
+import { paintHelper, paintPlum } from "./nightArt";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
 import { paintGhost } from "./ghostArt";
 import { box, cream, gold, ink, paintBarrel, paintDoor, paintTower, panel, star } from "./defenseArt";
-import { Feedback, label, laneY, pads, route } from "./sceneFeedback";
+import { Feedback, label, laneY, padsFor, route } from "./sceneFeedback";
 import { SceneSound } from "./sceneSound";
 
 type Pen = CanvasRenderingContext2D;
@@ -140,15 +141,21 @@ export class DuoStage {
 
   setState(s: PublicMatchState, selection?: SceneSelection | null, selfId?: string) {
     if (s !== this.state) {
+      const room = s.duo?.night?.room;
+      if (room && room !== this.state?.duo?.night?.room) {
+        const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
+        paintRoom(bg.context, room);
+        bg.refresh();
+      }
       this.feedback.sync(this.state, s, this.scene.time.now);
       if (s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
-        this.buildings = pads.map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
+        this.buildings = padsFor(s.duo).map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
       }
       for (const id of this.occupants.keys()) if (!s.players.some(p => p.id === id)) this.occupants.delete(id);
       for (const p of s.players) {
         let actor = this.occupants.get(p.id);
         if (!actor) this.occupants.set(p.id, actor = { alive: p.alive });
-        actor.seat = p.duoSeat;
+        actor.seat = p.duoSeat === undefined ? undefined : s.duo?.night?.seats[p.duoSeat].side ?? p.duoSeat;
         actor.alive = p.alive;
       }
     }
@@ -180,6 +187,10 @@ export class DuoStage {
     }
     if (Math.abs(x - 320) <= 38 && y > 111 && y < 166) return DUO_LAYOUT.door;
     if (Math.abs(x - 320) <= 58 && y >= 264 && y <= 354) return DUO_LAYOUT.bed[Number(x >= 320)];
+    const pads = padsFor(this.state?.duo);
+    if (this.state?.duo?.night) {
+      return pads.find(p => Math.abs(p.x - x) <= 21 && Math.abs(p.y - y) <= 22)?.cell ?? DUO_LAYOUT.inside;
+    }
     if (Math.abs(x - 320) > 6 && Math.abs(x - 320) <= 126 && y >= 166 && y < 262) {
       return pads.find(p => (p.x < 320) === (x < 320) && (p.y < 214) === (y < 214) &&
         (Math.abs(p.x - 320) < 78) === (Math.abs(x - 320) < 78))?.cell ?? null;
@@ -219,6 +230,27 @@ export class DuoStage {
         const x = 320 + side * (194 + (i * 41) % 100);
         const y = 161 + (i * 53) % 86;
         if (Math.sin(time / 420 + i * 2) > 0.58) star(c, x, y, 2, "#c8dafa");
+      }
+    }
+    const n = s.duo?.night;
+    if (n && !s.pickLeft) {
+      const help = n.helper?.at === s.elapsed ? n.helper : undefined;
+      const pose = !help ? "rest" : help.target ? "shot" : "patch";
+      const y = 90 + Math.round(Math.sin(time / 340) * 2);
+      c.drawImage(this.frame("helper" + pose, 38, 34, p => paintHelper(p, pose)), 186, y - 17);
+      label(c, 205, y + 22, help ? (help.target ? "补刀 −" : "修门 +") + help.amount : "小栗 AI", mint, 10);
+      if (n.treeUntil > s.elapsed && s.status === "playing") {
+        const tree = this.frame("plum" + n.mirror, 44, 44, p => paintPlum(p, n.mirror));
+        box(c, 301, 40, 38, 74, "#ff90b337");
+        for (const side of [-1, 1]) {
+          const x = 320 + side * 68;
+          c.drawImage(tree, x - 22, side > 0 ? 48 : 65);
+          if (!reduced) for (let j = 0; j < 5; j++) {
+            const phase = (time / 1300 + j / 5) % 1;
+            const dx = x - side * phase * 54;
+            box(c, dx, 54 + phase * 51 + Math.sin(j * 4 + time / 230) * 5, 3, 3, "#ffe1ef");
+          }
+        }
       }
     }
     this.drawDoor(c, s, time);
@@ -294,16 +326,30 @@ export class DuoStage {
 
   private drawPads(c: Pen, s: PublicMatchState, time: number) {
     const sel = this.selection;
-    for (const [i, { x, y, cell }] of pads.entries()) {
+    for (const [i, { x, y, cell }] of padsFor(s.duo).entries()) {
       const b = this.buildings[i];
       if (b) this.drawTower(c, b, x, y, time, s.duo!.team.rapidUntil > s.elapsed);
+      else if (s.duo?.night) {
+        c.drawImage(this.frame("floor", 40, 42, p => {
+          panel(p, 0, 0, 40, 42, "#652d3252", 3);
+          focus(p, 20, 21, 18, 19, "#ffe29a63");
+          box(p, 14, 20, 12, 3, "#fff4cba3");
+          box(p, 19, 15, 3, 13, "#fff4cba3");
+        }), x - 20, y - 21);
+      }
       else c.drawImage(this.frame("pad" + i, 44, 44, p => padArt(p, i + 1)), x - 22, y - 22);
       if (sel?.kind !== "slot" || sel.x !== cell.x || sel.y !== cell.y) continue;
       focus(c, x, y, 23, 23, "#fff997");
       const kind = b?.kind ?? sel.preview;
       if (!kind) continue;
       const lv = b?.level ?? 1;
+      const chase = kind !== "frost" && s.duo?.night?.mods.includes("chase");
       const reach = buildingStats(kind, lv).range;
+      if (chase && reach) {
+        box(c, 311, laneY(5), 18, laneY(21) - laneY(5), "#ffdb6350");
+        label(c, x, y + 16, "追踪", gold, 10);
+        continue;
+      }
       if (!reach) continue;
       // 投影后射程圆不再是圆，直接标出进攻路径中实际能打到的那段。
       const span = (r: number, next: boolean) => {

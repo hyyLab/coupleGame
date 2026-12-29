@@ -120,6 +120,8 @@ const colors = {
   turret: ["#315a96", "#59beee", "#b6faff"],
   frost: ["#4672c9", "#51e9ff", "#edffff"],
   laser: ["#9e315e", "#ff6084", "#ffc9d0"],
+  console: ["#36407e", "#5d88ef", "#8bffff"],
+  mine: ["#633569", "#c462cb", "#ffd4ff"],
   generator: ["#ad572a", "#ffb833", "#ffec92"],
   repair: ["#216368", "#36d8a0", "#caffc6"],
 };
@@ -158,6 +160,23 @@ export function paintTower(c: Pen, kind: BuildingKind, lv: number) {
     box(c, 20, 14, 4, 12, cream);
     box(c, 16, 18, 12, 4, cream);
     if (lv >= 3) for (const sx of [9, 35]) star(c, sx, 9, lv - 1, light);
+  } else if (kind === "console") {
+    panel(c, 9, 5, 26, 26, ink, 3);
+    panel(c, 11, 7, 22, 22, mid);
+    box(c, 13, 9, 18, 11, shadow);
+    for (let j = 0; j < 3; j++) box(c, 22 - j * 2, 10 + j * 3, 4, 3, light);
+    box(c, 14, 23, 8, 2, ink);
+    box(c, 17, 21, 2, 6, ink);
+    box(c, 26, 22, 4, 4, "#ff869d");
+  } else if (kind === "mine") {
+    gem(c, 15, 17, 5, light, mid);
+    gem(c, 28, 15, 7, "#93fffa", "#3196c4");
+    gem(c, 21, 10, lv + 3, light, mid);
+    panel(c, 9, 20, 26, 12, ink);
+    box(c, 11, 22, 22, 6, shadow);
+    box(c, 11, 22, 22, 2, gold);
+    rivet(c, 15, 26);
+    rivet(c, 29, 26);
   } else if (kind === "generator") {
     for (const sx of lv >= 3 ? [12, 28] : [28]) {
       box(c, sx - 1, 10 - lv, 8, 14, ink);

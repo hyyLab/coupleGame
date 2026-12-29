@@ -134,7 +134,7 @@ export function Lobby({ state, selfId, proceed }: {
         <div>
           <h2>{title} <mark>#{state.roomId}</mark></h2>
           <span>{state.duo
-            ? "两人到齐后倒计时 3 秒，自动入住双人宿舍。"
+            ? "两人到齐后倒计时 3 秒。捡资源、选床，一起守到天亮。"
             : <>第 {state.wave} 关 · 两人到齐后倒计时 3 秒。开局后有 30 秒走进宿舍，到床边点击「上床休息」。</>}
           </span>
         </div>

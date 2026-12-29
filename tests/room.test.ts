@@ -211,7 +211,7 @@ describe("Durable Object 房间生命周期", () => {
     const room = new GameRoom(state as unknown as DurableObjectState);
     await init(room);
     await join(room, "legacy");
-    await room.fetch(new Request("https://room.internal/ws?name=modern&delta=1", {
+    await room.fetch(new Request("https://room.internal/ws?name=modern&delta=1&night=1", {
       headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
     }));
     const [legacy, modern] = state.sockets;
@@ -221,6 +221,7 @@ describe("Durable Object 房间生命周期", () => {
     replica.accept(last());
     await start(room);
     expect(replica.accept(last())).toEqual(lastState(legacy));
+    expect(lastState(legacy).duo?.night).toBeUndefined();
     expect(state.storage.alarm).toBe(Date.now() + LOGIC_TICK_MS);
     const writes = vi.spyOn(state.storage, "put");
     const before = modern.sent.length;
@@ -243,6 +244,39 @@ describe("Durable Object 房间生命周期", () => {
     expect(last().type).toBe("state");
     expect(replica.accept(last())).toEqual(lastState(legacy));
     for (const packet of modern.sent) expect(packet).not.toMatch(/rngState|lastSeen|token/);
+  });
+
+  it("新版全量与增量端协商选房，休眠后拾取和床位保持一致", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    for (const delta of [0, 1]) {
+      await room.fetch(new Request("https://room.internal/ws?night=1&delta=" + delta, {
+        headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+      }));
+    }
+    const [a, b] = state.sockets;
+    const replica = new Replica();
+    const sync = () => expect(replica.accept(JSON.parse(b.sent.at(-1)!))).toEqual(lastState(a));
+    sync();
+    await start(room);
+    sync();
+    expect(lastState(a).pickLeft).toBe(20);
+    const [one, two] = lastState(a).groundLoot;
+    await send(room, a, { type: "pickup-loot", lootId: one.id });
+    sync();
+    await send(room, a, { type: "check-in", room: "nook", side: 1 });
+    sync();
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    await send(restored, b, { type: "pickup-loot", lootId: two.id });
+    sync();
+    await send(restored, b, { type: "check-in", room: "nook", side: 0 });
+    sync();
+    expect(lastState(a).players.map(p => p.x)).toEqual([33.5, 32.5]);
+    expect(lastState(a).duo!.night!.seats.map(p => p.pickups)).toEqual([1, 1]);
+    await send(restored, b, { type: "night-box", expected: 0 });
+    sync();
+    expect(lastState(a).duo!.night!.seats[1].boxes).toBe(1);
   });
 
   it("创建房间并让两名玩家加入，双方收到一致状态", async () => {

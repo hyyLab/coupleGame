@@ -4,6 +4,7 @@
  * --classic 使用本地 scripts/classic-worker.ts 生成的旧存档。
  * --night 真人时钟守满 420 秒，再进入无尽第 9、10、11 波。
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
+ * --loot 真实开四盒、搬塔、施放和进化镜子。与 --rescue 组合可继续到结算和重开。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
  */
 import { probe } from "./stress.mjs";
@@ -15,6 +16,7 @@ const args = process.argv.slice(2);
 const screenshots = args.includes("--screenshots");
 const checkRescue = args.includes("--rescue");
 const checkClassic = args.includes("--classic");
+const checkLoot = args.includes("--loot");
 const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
 let step = "检查本地地址";
@@ -28,7 +30,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -103,6 +105,14 @@ async function tab(context) {
 
 async function verifyGame(a, b, matched) {
   await Promise.all([a.canvas.waitFor(), b.canvas.waitFor()]);
+  await capture(b.page, "hall");
+  for (const [i, c] of [a, b].entries()) {
+    for (const amount of [70, 50]) await c.page.locator('.hall-item[data-amount="' + amount + '"]:enabled').first().click();
+    await c.page.locator(".check-in.loft-" + (1 - i)).click();
+    await until(() => c.snapshot.duo.night?.seats[c.seat].side === 1 - i);
+  }
+  await until(() => [a,b].every(c => c.inDorm && c.snapshot.pickLeft === 0));
+  check([a,b].every(c => c.snapshot.duo.night.room === "loft" && c.snapshot.duo.night.seats.every(t => t.pickups === 2)));
   check(a.room && a.room === b.room && a.selfId && b.selfId && a.selfId !== b.selfId);
   for (const c of [a, b]) {
     check(c.status === "playing" && c.inDorm && c.matched === matched && c.humans.length === 2);
@@ -176,7 +186,77 @@ async function pickBoon(host, guest) {
   pass();
 }
 
-// 不建塔，自然等待破门、倒下与床毁，全程只用公开快照和 UI。
+async function lootGame(host, guest) {
+  const both = [host, guest];
+  const night = c => c.snapshot.duo.night;
+  const buildings = c => c.snapshot.dorms[0].buildings;
+  const tile = async (page, id) => {
+    await page.locator(".night-layout").click();
+    await page.locator('[data-cell="' + id + '"]').click();
+  };
+  step = "窄屏地板新格建游戏机，双端同步共享闪电";
+  await tile(guest.page, 20);
+  await capture(guest.page, "shop");
+  await guest.page.locator(".build-option-console").click();
+  await until(() => both.every(c => buildings(c).some(b => b.kind === "console" && b.x === 35 && b.y === 19)));
+  await tile(guest.page, 20);
+  await guest.page.locator(".relocate").click();
+  await guest.page.locator('[data-cell="19"]').click();
+  await until(() => both.every(c => buildings(c)[0].x === 29 && c.snapshot.dorms[0].lightning > 0));
+  pass();
+
+  step = "房主按序开前三盒，双方看到同一奖励和照妖镜";
+  const open = async count => {
+    await host.page.locator(".night-box:enabled").click({ timeout: 39000 });
+    await until(() => both.every(c => night(c).seats[host.seat].boxes === count));
+    check(night(host).seats[host.seat].prize === night(guest).seats[host.seat].prize);
+  };
+  for (const n of [1, 2, 3]) await open(n);
+  check(both.every(c => night(c).mirror === 1 && !night(c).seats[guest.seat].boxes));
+  await capture(guest.page, "box");
+  pass();
+
+  step = "搭档点击照妖镜，梅花树生效，双方同步扣血和冷却";
+  await guest.page.locator(".night-mirror:enabled").click();
+  await until(() => both.every(c => night(c).treeUntil > c.elapsed && night(c).caster === guest.seat &&
+    c.snapshot.ghosts[0].hp < c.snapshot.ghosts[0].maxHp));
+  await capture(guest.page, "mirror");
+  await capture(host.page, "mirror-desktop");
+  check(both.every(c => night(c).readyAt === night(host).readyAt));
+  pass();
+
+  step = "另建炮台、搬到门前，第四盒改造共享火力";
+  await tile(guest.page, 12);
+  await guest.page.locator(".build-option-turret:enabled").click();
+  await until(() => both.every(c => buildings(c).length === 2));
+  await tile(guest.page, 12);
+  await guest.page.locator(".relocate").click();
+  await guest.page.locator('[data-cell="1"]').click();
+  await until(() => both.every(c => buildings(c)[1].x === 31 && buildings(c)[1].y === 16));
+  await open(4);
+  check(night(host).mods.length === 1 && night(host).mods[0] === night(guest).mods[0]);
+  await capture(guest.page, "mod");
+  pass();
+
+  await pickBoon(host, guest);
+  step = "共享镜子只进化一次，刷新保留装备、炮台和 AI 支援";
+  await guest.page.locator(".night-evolve:enabled").click();
+  await until(() => both.every(c => night(c).mirror > 1 && night(c).helperDamage > 0));
+  const welcome = guest.welcomes;
+  await guest.page.reload();
+  await guest.canvas.waitFor();
+  await until(() => guest.welcomes > welcome && guest.inDorm);
+  check(night(guest).mirror === night(host).mirror && night(guest).seats[host.seat].boxes === 4 &&
+    night(guest).helperDamage > 0 && buildings(guest).length === 2 && both.every(c => !c.errors));
+  await guest.page.locator(".journal-toggle").click();
+  await guest.page.locator(".night-record").waitFor();
+  await capture(guest.page, "equipment");
+  await guest.page.locator(".journal-toggle").click();
+  pass();
+  if (checkRescue) await rescueAndFinish(host, guest);
+}
+
+// 停止建造，自然等待破门、倒下与床毁，全程只用公开快照和 UI。
 async function rescueAndFinish(host, guest) {
   const both = [host, guest];
   step = "房门从有耐久到自然破门，双端进入 8 秒危机期并显示床减伤 75%";
@@ -301,7 +381,8 @@ async function defend(host, guest) {
       await until(() => both.every(p => p.bedLevel === before + 1));
       return;
     }
-    await page.locator(".duo-slots button").nth(order.slot - 1).click();
+    await page.locator(".night-layout").click();
+    await page.locator('[data-cell="' + order.slot + '"]').click();
     if (order.level === 1) await page.locator(".build-option-" + order.kind).click();
     else {
       await page.locator(".upgrade-building").click();
@@ -435,13 +516,14 @@ async function run(browser, origin) {
 
   if (checkNight) return defend(host, guest);
 
-  step = "双人自动同床，房主升级后窄屏搭档看到秒收入从 2 跳至 4";
+  step = "双人拾取选床，房主升级后窄屏搭档看到秒收入从 2 跳至 4";
   await host.page.locator(".upgrade-bed").click();
   await until(() => host.bedLevel === 2 && guest.bedLevel === 2);
   await guest.page.locator(".duo-bed-up").filter({ hasText: /2.*4/ }).waitFor();
   check(guest.team.bedUp?.seat === host.seat && guest.team.bedUp.from === 2 && guest.team.bedUp.to === 4);
   pass();
 
+  if (checkLoot) return lootGame(host, guest);
   await cooperate(host, guest);
   step = "刷新恢复原玩家、技能分配和合击冷却";
   const previous = { id: guest.selfId, welcomes: guest.welcomes, room: guest.room, team: guest.team };

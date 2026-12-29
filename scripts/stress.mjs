@@ -24,8 +24,8 @@ export async function probe(page) {
   });
 }
 
-async function stress({page, state, mobile}) {
-  const result = await page.evaluate(async base => {
+async function stress({page, state, mobile}, rush) {
+  const result = await page.evaluate(async ({base, rush}) => {
     const scene = window.boards.at(-1).deref();
     const stage = scene.duoStage;
     const ws = window.roomSocket;
@@ -42,6 +42,12 @@ async function stress({page, state, mobile}) {
       ...d.buildings[0], id: "tower" + i, kind: ["turret", "frost", "laser", "turret"][i % 4],
       level: 5, x: [31, 33, 30, 34][i % 4], y: 16 + (i >> 2),
     }));
+    if (rush) {
+      Object.assign(s.duo.night, { mods: ["chase","speed","power","side"], mirror: 3, treeUntil: 400 });
+      for (const x of [29, 35]) for (const y of [16, 17]) {
+        d.buildings.push({ ...d.buildings[0], x, y, id: "tower" + d.buildings.length });
+      }
+    }
     s.ghosts = Array.from({length: 12}, (_, i) => ({
       ...s.ghosts[0], id: "enemy" + i, path: "shade", level: 8, evolution: 6,
       x: 32, y: 14 - i % 3, hp: 5000, maxHp: 5000, mode: "attack",
@@ -65,6 +71,7 @@ async function stress({page, state, mobile}) {
         ticks++;
         s.elapsed++;
         d.doorHp -= 5;
+        if (rush && !(ticks % 3)) s.duo.night.helper = { target: "enemy1", at: s.elapsed, amount: 4 };
         s.players.forEach((p, i) => { p.coins += 32; s.duo.team.stats[i].income += 32; });
         s.ghosts.forEach(g => { g.hp -= 26; });
         emit();
@@ -95,15 +102,15 @@ async function stress({page, state, mobile}) {
       rafPerSecond: +(frames.length * 1000 / elapsed).toFixed(1), p95FrameMs: p95(frames),
       framesOver50Ms: frames.filter(x => x > 50).length, drawsPerSecond: +(draws.length * 1000 / elapsed).toFixed(1),
       drawP95Ms: p95(draws.slice(1).map((t,i) => t - draws[i])), visible: !document.hidden };
-  }, state);
-  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== 8 || !result.peak) {
+  }, { base: state, rush });
+  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== (rush ? 12 : 8) || result.rebuilds || !result.peak || result.peak > (mobile ? 32 : 64)) {
     throw Error("invalid stress sample");
   }
   return { device: mobile ? "mobile" : "desktop", ...result };
 }
 
-export async function runStress(clients, enter, screenshots) {
-  const samples = await Promise.all(clients.map(stress));
+export async function runStress(clients, enter, screenshots, rush) {
+  const samples = await Promise.all(clients.map(c => stress(c, rush)));
   console.log(JSON.stringify({ stress: samples }));
   if (screenshots) for (const c of clients) await c.page.screenshot({
     path: ".wrangler/screenshots/stress-" + (c.mobile ? "mobile" : "desktop") + ".png",

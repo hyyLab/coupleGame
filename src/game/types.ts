@@ -199,6 +199,8 @@ export interface DuoTeam {
 
 /** 仅双人守夜存档携带。没有此字段的六宿舍和早期单间存档仍走原迁移逻辑。 */
 export interface DuoState {
+  /** 两端都支持 P6 才创建。旧对局无此字段。 */
+  night?: DuoNight;
   team: DuoTeam;
   endless: boolean;
   waveStartedAt: number;
@@ -254,19 +256,46 @@ export type PublicMatchState = Omit<MatchState, "rngState" | "players"> & {
   matched: boolean;
 };
 
+export type NightRoom = "nook" | "loft";
+export type Mod = "power" | "speed" | "side" | "chase";
+export interface NightSeat {
+  side?: DuoSeat;
+  pickups: number;
+  boxes: number;
+  nextBoxAt?: number;
+  prize?: string;
+}
+export interface DuoNight {
+  room?: NightRoom;
+  seats: [NightSeat, NightSeat];
+  gear: { console: number; ice: number; ore: number };
+  mods: Mod[];
+  mirror: 0 | 1 | 2 | 3;
+  readyAt: number;
+  treeUntil: number;
+  caster?: DuoSeat;
+  helper?: { at: number; target?: string; amount: number };
+  helperDamage: number;
+  helperRepair: number;
+}
+
 export type ClientAction =
+  | { type: "check-in"; room: NightRoom; side: DuoSeat }
+  | { type: "night-box"; expected: number }
+  | { type: "mirror" | "evolve-mirror" }
+  | { type: "relocate"; id: string; x: number; y: number; fromX: number; fromY: number }
   | { type: "skill"; skill: DuoSkill }
   | { type: "swap-skill" }
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "signal"; kind: DuoSignal }
   | { type: "ready" }
-  | { type: "start" }
+  | { type: "start"; night?: boolean }
   | { type: "spectate"; dormId: string | null }
   // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。
   | { type: "upgrade-bed"; expectedLevel?: number }
   | { type: "upgrade-door"; expectedLevel?: number }
-  | { type: "upgrade-building"; x: number; y: number; expectedLevel?: number }
+  | { type: "upgrade-building"; x: number; y: number; expectedLevel?: number; expectedId?: string }
   | { type: "endless" }
   | { type: "build"; kind: BuildingKind; x: number; y: number }
   | { type: "sell"; x: number; y: number; dormId?: string }

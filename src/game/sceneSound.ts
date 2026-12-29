@@ -1,7 +1,7 @@
 // Effects only. Use the running Phaser mixer so global mute and focus changes apply too.
 import type Phaser from "phaser";
 
-type Cue = "coin" | "build" | "door" | "shot" | "laser" | "ghost" | "charge" | "cast" | "combo" | "revive";
+type Cue = "reward" | "pickup" | "mirror" | "coin" | "build" | "door" | "shot" | "laser" | "ghost" | "charge" | "cast" | "combo" | "revive";
 type Setting = "sound" | "motion" | "vibration";
 
 const pref = "coupleGame.scene.";
@@ -145,6 +145,18 @@ export class SceneSound {
     };
     const size = Math.min(5, level);
     switch (cue) {
+      case "pickup":
+        sweep("triangle", 480, 1660, 0.14, 0.12);
+        break;
+      case "reward":
+        burst(0.08, 0.14);
+        sweep("triangle", 290, 1780, 0.23, 0.18);
+        sweep("sine", 1220, 2100, 0.26, 0.07, 0.14);
+        break;
+      case "mirror":
+        sweep("sine", 1560, 320, 0.38, 0.16);
+        sweep("triangle", 280, 1700, 0.46, 0.14, 0.1);
+        break;
       case "coin":
         sweep("sine", 1310, 1740, 0.09, 0.064);
         sweep("sine", 2130, 2170, 0.12, 0.032, 0.033);

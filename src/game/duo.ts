@@ -1,5 +1,5 @@
-import { buildRoomLayout, buildingInfo, MapView } from "./catalog";
-import type { DormState, DuoBoon, DuoSignal, DuoSkill, DuoState, GhostPath } from "./types";
+import { buildRoomLayout, buildingInfo, buildingStats, MapView } from "./catalog";
+import type { DormState, DuoBoon, DuoSignal, DuoSkill, DuoState, GhostPath, NightRoom, Mod } from "./types";
 
 export const DUO_DAWN = 420;
 export const DUO_WAVES = [8, 48, 90, 135, 180, 225, 270, 315] as const;
@@ -17,6 +17,45 @@ export const DUO_LAYOUT = buildRoomLayout({
 DUO_LAYOUT.slots = [16, 17].flatMap(y => [31, 33, 30, 34].map(x => ({ x, y })));
 export const DUO_MAP = new MapView([], [DUO_LAYOUT], (x, y) => x >= 30 && x <= 34 && y >= 3 && y <= 14);
 
+export const ROOMS = {
+  nook: { name: "暖灯阁", width: 2, limit: 9, shield: 250 },
+  loft: { name: "星空厅", width: 3, limit: 12, shield: 0 },
+} as const;
+export const PICK_SECONDS = 20;
+export const PICK_LIMIT = 2;
+export const MIRRORS = ["未获得", "照妖镜", "玉米镜", "玉米炮"];
+export const MIRROR_DURATION = [0, 5, 7, 8];
+export const MIRROR_CD = 35;
+export const BOX_RECOVERY = 20;
+export const BOXES = [
+  { name: "福袋", cost: 10, bolt: 0, desc: "随机装备或照妖镜" },
+  { name: "电光盒", cost: 40, bolt: 5, desc: "随机装备或照妖镜" },
+  { name: "奇物盒", cost: 90, bolt: 8, desc: "随机道具，首轮另送照妖镜" },
+  { name: "改造盒", cost: 150, bolt: 12, desc: "随机改造全队炮塔" },
+];
+export const MODS: Record<Mod, string> = {
+  power: "重弹 +25% 伤害", speed: "速射 每3秒多一轮", side: "副炮 追加40%单伤", chase: "追踪 全路锁敌",
+};
+
+// 两翼均是连续地板。保留门到床的中线和床两侧的床头柜，编号兼容原门前八格。
+function floor(room: NightRoom) {
+  const cells = [];
+  for (let y = 16; y <= 19; y++) {
+    for (let offset = y < 18 ? 1 : 2; offset <= ROOMS[room].width; offset++) {
+      for (const x of [32 - offset, 32 + offset]) cells.push({ x, y });
+    }
+  }
+  return cells.sort((a, b) => Number(Math.abs(a.x - 32) === 3) - Number(Math.abs(b.x - 32) === 3));
+}
+export const floors = { nook: floor("nook"), loft: floor("loft") };
+export function duoFloor(duo?: DuoState) {
+  return duo?.night?.room ? floors[duo.night.room] : DUO_LAYOUT.slots;
+}
+export function boltRate(d: DormState, duo?: DuoState) {
+  return d.buildings.reduce((n, b) => n + (b.kind === "console" ? buildingStats("console", b.level).lightning! : 0),
+    duo?.night?.gear.console ?? 0);
+}
+
 export const DUO_START_COINS = 80;
 export const DUO_BEDS = [
   { name: "破旧木床", income: 2, cost: 80 },
@@ -27,12 +66,14 @@ export const DUO_BEDS = [
   { name: "星空睡舱", income: 32, cost: 2000 },
 ] as const;
 
-export type DuoKind = "turret" | "frost" | "laser" | "repair" | "generator";
-export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; desc: string }> = {
+export type DuoKind = "turret" | "frost" | "laser" | "repair" | "generator" | "console" | "mine";
+export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; bolt?: number; desc: string }> = {
   turret: { ...buildingInfo.turret, name: "连发炮塔" },
   frost: buildingInfo.frost,
   laser: { name: "激光炮", cost: buildingInfo.laser.cost, desc: "远程单体高伤害，Lv3 抗冻，Lv5 对主猛鬼增伤" },
   repair: { name: "维修站", cost: buildingInfo.repair.cost, desc: "自动维修未被撞破的房门，Lv5 在门耐久低于 30% 时修复翻倍" },
+  console: { name: "游戏机", cost: 200, desc: "每秒产生共享闪电，开盒或造矿石机" },
+  mine: { name: "矿石机", cost: 0, bolt: 20, desc: "消耗共享闪电，增加两人金币收入" },
   generator: { name: "梦境工厂", cost: buildingInfo.generator.cost, desc: "每秒为每位躺下的玩家增加金币" },
 };
 
@@ -72,6 +113,7 @@ export function duoFactoryIncome(level: number): number {
 
 export function duoIncome(dorm: DormState, duo?: DuoState): number {
   const extra = dorm.buildings.reduce((sum, b) => b.kind === "generator"
-    ? sum + duoFactoryIncome(b.level) : sum, 0);
-  return Math.round((extra + duoBedIncome(dorm.bedLevel, duo)) * 10) / 10;
+    ? sum + duoFactoryIncome(b.level) : b.kind === "mine" ? sum + buildingStats("mine", b.level).coins! : sum, 0);
+  const bonus = duo?.night?.gear.ore ?? 0;
+  return Math.round((extra + bonus + duoBedIncome(dorm.bedLevel, duo)) * 10) / 10;
 }

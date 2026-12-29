@@ -5,6 +5,7 @@ import { expireBoons, offerBoons, pickBoon } from "./duo-boons";
 import { castSkill, revive, sendSignal, swapSkill } from "./duo-team";
 import { comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
 import { awardDuo, produceDuo, spendDuo } from "./duo-economy";
+import { finishHall, hallAction, useNight } from "./duo-night";
 import { nextRand, pushLog } from "./shared";
 
 const ROUTES: GhostPath[] = ["brute", "frost", "corrosive", "shade"];
@@ -66,6 +67,10 @@ export function continueEndless(s: MatchState): void {
 
 /** 普通模式按整局时钟发波。无尽模式由击退触发下一波，不再受天亮时间影响。 */
 export function tickDuo(s: MatchState): void {
+  if (s.duo!.night && s.pickLeft > 0) {
+    if (--s.pickLeft === 0) finishHall(s);
+    return;
+  }
   if (lost(s)) return;
   const duo = s.duo!;
   expireBoons(s);
@@ -97,7 +102,11 @@ export function tickDuo(s: MatchState): void {
 
 export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
   if (s.status !== "playing" || p.duoSeat === undefined || p.connected === false) throw new Error("请先进入对局");
+  if (s.duo!.night && s.pickLeft > 0) return hallAction(s, p, a);
   switch (a.type) {
+    case "night-box":
+    case "mirror":
+    case "evolve-mirror": return useNight(s, p, a);
     case "signal": return sendSignal(s, p, a.kind);
     case "revive": return revive(s, p);
     case "pick-boon": return pickBoon(s, p, a.wave, a.boon);

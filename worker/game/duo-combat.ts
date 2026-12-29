@@ -72,7 +72,10 @@ function damageGhost(s: MatchState, g: GhostState, amount: number, share = 0.5) 
 function fire(s: MatchState) {
   const buildings = s.dorms[0].buildings;
   const targets = s.ghosts.filter(g => g.mode === "attack" && g.hp > 0);
+  const night = s.duo!.night;
+  const mods = night?.mods;
   const chill = new Map<GhostState, number>();
+  if (night?.gear.ice) for (const g of targets) chill.set(g, night.gear.ice / 100);
   const brittle = new Set<GhostState>();
   const hits = new Map<GhostState, { damage: number; first: number }>();
   function aim(b: Building, g: GhostState, damage: number) {
@@ -84,7 +87,8 @@ function fire(s: MatchState) {
   for (const b of buildings) {
     if (b.kind !== "frost" && b.kind !== "turret" && b.kind !== "laser") continue;
     const stats = buildingStats(b.kind, b.level);
-    const near = targets.filter(g => distance(b, g) <= stats.range!);
+    const near = mods?.includes("chase") && b.kind !== "frost"
+      ? targets.slice() : targets.filter(g => distance(b, g) <= stats.range!);
     if (b.kind === "frost") {
       for (const g of near) {
         chill.set(g, Math.max(chill.get(g) ?? 0, stats.slow!));
@@ -100,6 +104,12 @@ function fire(s: MatchState) {
       damage *= 0.5;
     }
     let shots = s.duo!.team.rapidUntil > 0 && s.duo!.team.rapidUntil >= s.elapsed ? 2 : 1;
+    if (mods?.includes("power")) damage *= 1.25;
+    if (mods?.includes("speed") && s.elapsed % 3 === 0) shots++;
+    if (mods?.includes("side") && near.length) {
+      const closest = near.reduce((a, c) => distance(b, a) <= distance(b, c) ? a : c);
+      aim(b, closest, damage * 0.4);
+    }
     if (near.length && hasBoon(s.duo, "double")) {
       const base = shots;
       for (let i = 0; i < base; i++) if (nextRand(s) < 0.3) shots++;
@@ -123,7 +133,32 @@ function fire(s: MatchState) {
     const ice = chill.has(g) && hasBoon(s.duo, "ice") ? 1.35 : 1;
     damageGhost(s, g, damage * ice * (brittle.has(g) ? 1.15 : 1), first / damage);
   }
+  if (night?.treeUntil && night.treeUntil >= s.elapsed) {
+    for (const g of targets) {
+      damageGhost(s, g, Math.ceil(g.maxHp * 0.03) + (night.mirror === 3 ? 24 : 6), night.caster === 0 ? 1 : 0);
+    }
+  }
   return chill;
+}
+
+// 小栗不占床、建筑格或钱包。先救急，否则仅能补刀已被玩家打伤的召唤物。
+function assist(s: MatchState, d: DormState) {
+  const night = s.duo!.night;
+  if (!night || s.elapsed % 6 !== 0) return;
+  if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6) {
+    const amount = Math.min(12, d.doorMaxHp - d.doorHp);
+    d.doorHp += amount;
+    night.helperRepair += amount;
+    night.helper = { at: s.elapsed, amount };
+    return;
+  }
+  const target = s.ghosts.filter(g => g.summonKind && g.mode === "attack" && g.hp > 0 && g.hp < g.maxHp)
+    .sort((a, b) => a.hp - b.hp)[0];
+  if (!target) return;
+  const amount = Math.min(4, target.hp);
+  target.hp -= amount;
+  night.helperDamage += amount;
+  night.helper = { at: s.elapsed, amount, target: target.id };
 }
 
 function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
@@ -234,6 +269,7 @@ export function comboStrike(s: MatchState) {
 export function fightDuo(s: MatchState): void {
   const d = s.dorms[0];
   const chill = fire(s);
+  assist(s, d);
   removeSlain(s);
   const boss = s.ghosts.find(g => !g.summonKind);
   if (boss && !boss.hp && s.wave >= DUO_FINAL_WAVE) return;
@@ -258,7 +294,7 @@ export function fightDuo(s: MatchState): void {
       }
       if (charging(s, g, d)) continue;
     }
-    // 出生点、门外、床铺在同一条直线上，八处建筑位全部避开这条通道。
+    // 出生点、门外、床铺在同一条直线上，所有建筑避开这条通道。
     const target = d.doorHp > 0 ? ENTRY : BED;
     if (g.y < target) {
       g.y = Math.min(target, g.y + g.speed * (1 - (chill.get(g) ?? 0)));

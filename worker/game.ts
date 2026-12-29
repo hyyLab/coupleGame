@@ -82,6 +82,7 @@ import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/
 import { DUO_LAYOUT, DUO_MAP, DUO_WAVES } from "../src/game/duo";
 import { newTeam } from "./game/duo-team";
 import { actDuo, continueEndless, tickDuo, vacateDuo } from "./game/duo";
+import { beginNight } from "./game/duo-night";
 import { seatDuo } from "./game/duo-economy";
 import { MAX_LOG, nextRand, pushLog } from "./game/shared";
 export { nextRand, pushLog };
@@ -2116,7 +2117,7 @@ function aiAct(s: MatchState, dorm: DormState): void {
 /* ------------------------------------------------------------------ */
 export function tick(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
-  s.elapsed++;
+  if (!(s.duo?.night && s.pickLeft > 0)) s.elapsed++;
   if (s.duo) return tickDuo(s);
 
   // 0) 玩家移动积分：按真实经过时间推进（上床/阵亡/失守/无方向不移动）
@@ -2655,6 +2656,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.
     if (s.duo) {
       for (const h of humans) seatDuo(s, h);
       s.status = "playing";
+      if (a.night) return beginNight(s);
       s.interLeft = DUO_WAVES[0];
       pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
     } else startMatch(s);
