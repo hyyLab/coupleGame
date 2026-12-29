@@ -10,7 +10,9 @@
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "test:two": "node scripts/two_client_test.mjs",
+    "measure": "node scripts/measure_performance.mjs"
   },
   "dependencies": {
     "phaser": "3.90.0",
@@ -22,6 +24,7 @@
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.7",
     "@vitejs/plugin-react": "4.7.0",
+    "playwright-core": "1.56.1",
     "typescript": "5.8.3",
     "vite": "6.3.5",
     "vitest": "3.2.4",
