@@ -147,5 +147,3 @@ export function paintGhost(
     stamp(16, y + 11, "hhhhhhh");
   }
 }
-
-\n
