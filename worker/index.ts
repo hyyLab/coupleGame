@@ -64,7 +64,13 @@ export default {
     // 其余路径交给静态资源（Workers Assets），本地/未配置时返回 404
     if (env.ASSETS) {
       try {
-        return await env.ASSETS.fetch(request);
+        const res = await env.ASSETS.fetch(request);
+        // 缺失的 /assets/* 不能回退成首页 HTML：部署传播窗口内若把 200 HTML 缓存在资源 URL 上，
+        // 浏览器会拿到 HTML 当 JS 解析导致白屏。资源路径一律按真实文件返回，缺失给 404。
+        if (url.pathname.startsWith("/assets/") && (res.headers.get("content-type") || "").includes("text/html")) {
+          return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        }
+        return res;
       } catch {
         return json({ error: "Assets unavailable" }, 404);
       }
