@@ -27,7 +27,7 @@ import {
   type DormLayout,
   type MapView,
 } from "./catalog";
-import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, MatchState, PlayerState } from "./types";
+import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, PublicMatchState, PlayerState } from "./types";
 
 /** 地图选中目标（React 注入）：preview 为建造按钮悬停时的射程预览 */
 export interface SceneSelection {
@@ -119,7 +119,7 @@ interface PlayerVisual {
 }
 
 export class GameScene extends Phaser.Scene {
-  private snapshot?: MatchState;
+  private snapshot?: PublicMatchState;
   private viewDormId?: string;
   /** 静态地图层：背景、走廊、围墙、房间地板与标签，只绘制一次 */
   private bgLayer?: Phaser.GameObjects.Container;
@@ -239,7 +239,7 @@ export class GameScene extends Phaser.Scene {
     return this.add.text(x, y, text, { resolution: this.renderScale, ...style });
   }
 
-  setState(s: MatchState, viewDormId: string, selection?: SceneSelection | null): void {
+  setState(s: PublicMatchState, viewDormId: string, selection?: SceneSelection | null): void {
     // 检测猛鬼掉血用于受击闪白
     for (const g of s.ghosts) {
       const prev = this.ghostPrevHp.get(g.id);
@@ -269,7 +269,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 计算不包含玩家瞬时坐标的状态签名（位置变化不触发重绘） */
-  private computeStaticSig(s: MatchState, viewDormId: string, selection: SceneSelection | null): string {
+  private computeStaticSig(s: PublicMatchState, viewDormId: string, selection: SceneSelection | null): string {
     const players = s.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -308,7 +308,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 仅位置变化时：把每个玩家角色的插值起点设为当前渲染位置，终点设为最新权威坐标 */
-  private syncPlayerTargets(s: MatchState): void {
+  private syncPlayerTargets(s: PublicMatchState): void {
     const now = this.time.now;
     for (const p of s.players) {
       const v = this.playerVisuals.get(p.id);
@@ -707,7 +707,7 @@ export class GameScene extends Phaser.Scene {
    * 射程圈：点击已有的炮塔 / 激光炮 / 寒冰装置时显示当前作用范围（实线）与升级后的范围（虚环）；
    * 在空地板上悬停建造按钮时预览该建筑 Lv1 的范围。
    */
-  private paintRangeOverlay(s: MatchState): void {
+  private paintRangeOverlay(s: PublicMatchState): void {
     const sel = this.selection;
     if (!this.layer || !sel || sel.kind !== "slot" || sel.x === undefined || sel.y === undefined) return;
     let kind: BuildingKind | null = null;
@@ -1265,7 +1265,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 对比相邻快照，为建筑被毁 / 奖励被拾取 / 猛鬼被击退、出现、召唤、成长生成轻量矢量特效与飘字 */
-  private emitStateFx(s: MatchState): void {
+  private emitStateFx(s: PublicMatchState): void {
     const nextBuildings = new Map<string, { x: number; y: number }>();
     const nextLoot = new Map<string, { x: number; y: number; claimed: boolean; color: number }>();
     for (const dorm of s.dorms) {
@@ -1399,7 +1399,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private paintGhost(
-    ghost: MatchState["ghosts"][number],
+    ghost: PublicMatchState["ghosts"][number],
     previousPosition?: { x: number; y: number },
     flash = false,
   ): void {

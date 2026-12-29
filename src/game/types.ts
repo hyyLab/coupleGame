@@ -192,6 +192,14 @@ export interface MatchState {
 /** 兼容别名：根状态已升级为 MatchState，旧代码仍可用 GameState 名称引用。 */
 export type GameState = MatchState;
 
+/** 客户端只接收公开快照，玩家本人由单播 welcome 标识。 */
+export type PublicMatchState = Omit<MatchState, "rngState" | "players"> & {
+  players: Omit<PlayerState, "token" | "lastSeen">[];
+  /** 0 表示未倒计时，3/2/1 由服务器下发。 */
+  countdown: number;
+  matched: boolean;
+};
+
 export type ClientAction =
   | { type: "ready" }
   | { type: "start" }

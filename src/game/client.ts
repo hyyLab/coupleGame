@@ -1,200 +1,149 @@
-import type { ClientAction, GameState } from "./types";
-
-type Listener = (s: GameState) => void;
-type StatusListener = (status: ConnState, detail?: string) => void;
+import type { ClientAction, PublicMatchState } from "./types";
+import { checkRoom, remember, socket, type Session } from "./session";
 
 export type ConnState = "connecting" | "connected" | "reconnecting" | "closed";
+const BACKOFF = [1000, 2000, 3000, 5000, 8000, 10000];
 
-export interface RoomInfo {
-  roomId: string;
-  status: string;
-  wave: number;
-  highestWave: number;
-  players: { name: string; connected: boolean; isAI: boolean; alive: boolean; dormId: string | null }[];
-}
-
-/** 查询房间概要：用于加入前校验房间是否存在、以及握手失败后判断是否满员 */
-export async function fetchRoomInfo(room: string): Promise<RoomInfo | null> {
-  try {
-    const base = (import.meta.env.VITE_API_BASE || location.origin).replace(/\/$/, "");
-    const r = await fetch(new URL(`/api/rooms/${encodeURIComponent(room)}`, base));
-    if (!r.ok) return null;
-    return (await r.json()) as RoomInfo;
-  } catch {
-    return null;
+/** 取消后忽略在途结果，避免旧匹配覆盖下一次邀请或排队。 */
+export function queueMatch(seat: string, waiting: (until: number) => void,
+  done: (room: string | null, error?: string) => void): () => void {
+  const ws = socket("/api/match", seat);
+  let active = true;
+  let timer = window.setTimeout(() => finish(null, "连接匹配队列超时，请重试"), 10000);
+  function finish(room: string | null, error?: string) {
+    if (!active) return;
+    active = false;
+    clearTimeout(timer);
+    ws.close();
+    done(room, error);
   }
-}
-
-const BACKOFF = [1_000, 2_000, 3_000, 5_000, 8_000, 10_000];
-
-function loadToken(room: string): string {
-  try {
-    const key = `cg_token_${room}`;
-    let t = localStorage.getItem(key);
-    if (!t) {
-      t = crypto.randomUUID();
-      localStorage.setItem(key, t);
+  ws.onmessage = ({ data }) => {
+    if (!active) return;
+    const packet = JSON.parse(String(data));
+    switch (packet.type) {
+      case "waiting":
+        clearTimeout(timer);
+        timer = window.setTimeout(() => finish(null, "匹配超时，可以重新匹配或邀请好友"), 65000);
+        waiting(packet.expiresAt);
+        break;
+      case "matched":
+        finish(packet.roomId);
+        break;
+      case "timeout":
+        finish(null, "暂时没找到搭档，可以重新匹配或邀请好友");
+        break;
+      case "error":
+        finish(null, packet.message);
     }
-    return t;
-  } catch {
-    return crypto.randomUUID();
-  }
+  };
+  ws.onclose = () => finish(null, "匹配连接中断，请重试");
+  return () => {
+    if (!active) return;
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "cancel" }));
+    finish(null);
+  };
+}
+
+interface RoomEvents {
+  state: (state: PublicMatchState, selfId: string) => void;
+  status: (status: ConnState, detail?: string) => void;
+  error: (message: string) => void;
+  failed: (message: string) => void;
 }
 
 export class RoomClient {
   private ws?: WebSocket;
-  private listeners = new Set<Listener>();
-  private statusListeners = new Set<StatusListener>();
-  private room = "";
-  private name = "玩家";
-  private token = "";
-  private manualClose = false;
-  private openedOnce = false;
   private retry = 0;
-  private pingTimer?: number;
-  private reconnectTimer?: number;
-  private openResolver?: (s: GameState) => void;
-  private openRejecter?: (e: Error) => void;
-  private onError?: (msg: string) => void;
+  private retryUntil = 0;
+  private timer?: number;
+  private heartbeat?: number;
+  private selfId?: string;
+  private stopped = false;
 
-  connect(room: string, name: string, onError: (s: string) => void): Promise<GameState> {
-    this.room = room;
-    this.name = name;
-    this.onError = onError;
-    this.manualClose = false;
-    this.openedOnce = false;
-    this.retry = 0;
-    this.token = loadToken(room);
-    this.setStatus("connecting");
-    return new Promise<GameState>((resolve, reject) => {
-      this.openResolver = resolve;
-      this.openRejecter = reject;
-      this.open();
-      const timer = setTimeout(() => {
-        if (this.openRejecter) {
-          this.openRejecter(Error("连接超时，请检查 Worker 地址"));
-          this.openRejecter = undefined;
-          this.openResolver = undefined;
+  constructor(private session: Session, private events: RoomEvents) {}
+
+  connect(resume = false) {
+    if (this.stopped) return;
+    if (!this.retry) this.events.status(resume ? "reconnecting" : "connecting");
+    const { room, name, seat } = this.session;
+    const query = new URLSearchParams({ name });
+    if (resume) query.set("resume", "1");
+    const ws = this.ws = socket("/api/rooms/" + room + "/ws", seat, query);
+    let welcome: string | undefined;
+    let live = false;
+    let lastPacket = Date.now();
+    this.timer = window.setTimeout(() => ws.close(), 10000);
+    ws.onmessage = ({ data }) => {
+      if (this.stopped || this.ws !== ws) return;
+      lastPacket = Date.now();
+      if (data === "pong") return;
+      const msg = JSON.parse(String(data));
+      if (msg.type === "welcome") welcome = msg.selfId;
+      if (msg.type === "error") this.events.error(msg.message);
+      if (msg.type !== "state" || !welcome) return;
+      const state: PublicMatchState = msg.state;
+      if (!live) {
+        if (state.roomId !== room || !state.players.some(p => !p.isAI && p.id === welcome) ||
+            (this.selfId && this.selfId !== welcome)) {
+          this.fail("无法恢复原来的席位，请重新加入");
+          return;
         }
-      }, 10_000);
-      this.ws?.addEventListener("open", () => clearTimeout(timer), { once: true });
-    });
-  }
-
-  private open(): void {
-    const base = (import.meta.env.VITE_API_BASE || location.origin).replace(/\/$/, "");
-    const u = new URL(`/api/rooms/${encodeURIComponent(this.room)}/ws`, base);
-    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    u.searchParams.set("name", this.name);
-    u.searchParams.set("token", this.token);
-    const ws = new WebSocket(u);
-    this.ws = ws;
-
-    ws.onopen = () => {
-      this.openedOnce = true;
-      this.retry = 0;
-      this.setStatus("connected");
-      this.startPing();
+        live = true;
+        this.selfId = welcome;
+        this.retry = this.retryUntil = 0;
+        clearTimeout(this.timer);
+        remember(this.session);
+        this.events.status("connected");
+        this.heartbeat = window.setInterval(() => {
+          if (Date.now() - lastPacket > 30000) ws.close();
+          else if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+        }, 12000);
+      }
+      this.events.state(state, welcome);
     };
-    ws.onmessage = (e) => {
-      let m: { type: string; state?: GameState; message?: string };
-      try {
-        m = JSON.parse(String(e.data));
-      } catch {
+    ws.onclose = ({ code }) => {
+      if (this.stopped || this.ws !== ws) return;
+      this.clearTimers();
+      if (code === 4001) return this.fail("该席位已在另一页面恢复");
+      if (!live && !resume) {
+        // 浏览器不暴露升级失败的 HTTP 状态，补查一次以提示满员或过期。
+        void checkRoom(room).then(
+          () => this.fail("连接失败，请重试"),
+          e => this.fail(e.message),
+        );
         return;
       }
-      if (m.type === "state" && m.state) {
-        this.listeners.forEach((fn) => fn(m.state as GameState));
-        if (this.openResolver) {
-          this.openResolver(m.state);
-          this.openResolver = undefined;
-          this.openRejecter = undefined;
-        }
-      }
-      if (m.type === "error" && m.message) {
-        this.onError?.(m.message);
-      }
-    };
-    ws.onerror = () => {
-      if (this.openRejecter) {
-        this.openRejecter(Error("无法连接游戏服务器"));
-        this.openRejecter = undefined;
-        this.openResolver = undefined;
-      }
-    };
-    ws.onclose = () => {
-      this.stopPing();
-      if (this.manualClose) {
-        this.setStatus("closed");
-        return;
-      }
-      if (!this.openedOnce) {
-        // 首次握手就被服务端拒绝（如房间已满 409）：直接失败，不要无限重连刷请求
-        this.setStatus("closed");
-        if (this.openRejecter) {
-          this.openRejecter(Error("无法连接游戏服务器"));
-          this.openRejecter = undefined;
-          this.openResolver = undefined;
-        }
-        return;
-      }
-      const delay = BACKOFF[Math.min(this.retry, BACKOFF.length - 1)];
-      this.retry++;
-      this.setStatus("reconnecting", `${Math.round(delay / 1000)} 秒后重试`);
-      this.reconnectTimer = window.setTimeout(() => this.open(), delay);
+      if (!this.retryUntil) this.retryUntil = Date.now() + 60000;
+      const delay = BACKOFF[Math.min(this.retry++, BACKOFF.length - 1)];
+      if (Date.now() + delay > this.retryUntil) return this.fail("重连超时，请重新加入房间");
+      this.events.status("reconnecting", Math.round(delay / 1000) + " 秒后重试");
+      this.timer = window.setTimeout(() => this.connect(true), delay);
     };
   }
 
-  private startPing(): void {
-    this.stopPing();
-    this.pingTimer = window.setInterval(() => {
-      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('{"type":"ping"}');
-    }, 25_000);
+  send(action: ClientAction | { type: "continue" | "leave" }) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(action));
   }
 
-  private stopPing(): void {
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = undefined;
-    }
+  private clearTimers() {
+    clearTimeout(this.timer);
+    clearInterval(this.heartbeat);
   }
 
-  private setStatus(status: ConnState, detail?: string): void {
-    this.statusListeners.forEach((fn) => fn(status, detail));
+  private fail(message: string) {
+    if (this.stopped) return;
+    this.close();
+    remember(null);
+    this.events.failed(message);
   }
 
-  subscribe(fn: Listener): () => void {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  }
-
-  onStatus(fn: StatusListener): () => void {
-    this.statusListeners.add(fn);
-    return () => this.statusListeners.delete(fn);
-  }
-
-  send(a: ClientAction): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(a));
-  }
-
-  close(): void {
-    this.manualClose = true;
-    this.stopPing();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
+  close(leave = false) {
+    this.stopped = true;
+    this.clearTimers();
+    if (leave) {
+      this.send({ type: "leave" });
+      remember(null);
     }
     this.ws?.close();
-    this.listeners.clear();
-    this.statusListeners.clear();
-  }
-}
-
-declare global {
-  interface ImportMetaEnv {
-    readonly VITE_API_BASE?: string;
-  }
-  interface ImportMeta {
-    readonly env: ImportMetaEnv;
   }
 }

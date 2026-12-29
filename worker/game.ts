@@ -151,7 +151,7 @@ export function createMatch(roomId: string): MatchState {
     dropSeq: 0,
     lastDrops: [],
     boxesOpened: 0,
-    log: ["六间宿舍已生成，等待两位真人玩家准备开局。"],
+    log: ["六间宿舍已生成，等待搭档加入。"],
   };
 }
 
@@ -160,7 +160,7 @@ export function createGame(roomId: string): MatchState {
   return createMatch(roomId);
 }
 
-function pushLog(s: MatchState, msg: string): void {
+export function pushLog(s: MatchState, msg: string): void {
   s.log.unshift(msg);
   if (s.log.length > MAX_LOG) s.log.length = MAX_LOG;
 }
@@ -1450,13 +1450,15 @@ export function checkMatchEnd(s: MatchState): void {
   pushLog(s, `所有真人玩家阵亡，守夜结束（最高到达第 ${s.highestWave} 关）`);
 }
 
-/** 清理超过重连宽限期的离线席位（仅真人）；宿舍无人后自动失守。 */
-export function releaseExpiredSeats(s: MatchState, ids: Set<string>): void {
+/** 主动离开和宽限期结束都要释放真人席位，并检查其宿舍是否失守。 */
+export function releaseSeats(s: MatchState, ids: Set<string>, reason: "leave" | "expired"): void {
   const removed = s.players.filter((p) => ids.has(p.id) && !p.isAI);
   if (removed.length === 0) return;
   const affected = new Set(removed.map((p) => p.dormId).filter((id): id is string => Boolean(id)));
   s.players = s.players.filter((p) => p.isAI || !ids.has(p.id));
-  for (const p of removed) pushLog(s, `${p.name} 超过重连宽限期，席位已释放`);
+  for (const p of removed) {
+    pushLog(s, reason === "leave" ? `${p.name} 离开了房间` : `${p.name} 超过重连宽限期，席位已释放`);
+  }
   for (const dorm of s.dorms) {
     if (dorm.status !== "active" || !affected.has(dorm.id)) continue;
     if (!s.players.some((p) => p.dormId === dorm.id && p.alive)) failDorm(s, dorm, "abandoned");
@@ -1587,7 +1589,7 @@ export function spawnWave(s: MatchState): void {
 
 /**
  * 击退本关全部猛鬼：不自动进入下一关，而是所有人回到大厅重生（状态回到 lobby），
- * 双方重新准备后由房主开始下一关；每关开局都会重新经历 30 秒准备阶段。
+ * 两人在线后可发起下一关倒计时；每关开局都会重新经历 30 秒准备阶段。
  */
 function onWaveCleared(s: MatchState): void {
   if (s.status !== "playing") return;
@@ -1629,7 +1631,7 @@ function onWaveCleared(s: MatchState): void {
   s.lastDrops = [];
   s.status = "lobby";
   s.endReason = null;
-  pushLog(s, `第 ${clearedWave} 关猛鬼已全部击退！所有角色回到大厅重生，双方准备后由房主开始第 ${s.wave} 关`);
+  pushLog(s, `第 ${clearedWave} 关猛鬼已全部击退！所有角色回到大厅重生，点击继续即可开始第 ${s.wave} 关`);
   pushLog(s, `击退奖励：每间宿舍团队能量 +1、深渊碎片 +1；宿舍局内资源与建筑已重置，第 ${s.wave} 关开局有 ${DORM_PICK_SECONDS} 秒准备时间`);
 }
 
@@ -2605,7 +2607,7 @@ function resetMatch(s: MatchState): void {
   const keep = { collection: s.collection, pity: s.pity, rngState: s.rngState, boxesOpened: s.boxesOpened };
   const fresh = createMatch(s.roomId);
   Object.assign(s, fresh, keep, { players: humans });
-  s.log.unshift("宿舍已重置，请双方准备后开始守夜（每关开局有 30 秒准备时间）");
+  s.log.unshift("宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2630,7 +2632,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction): void {
     if (s.status !== "lobby") throw new Error("游戏已开始");
     const humans = s.players.filter((x) => !x.isAI);
     if (humans.length !== 2) throw new Error("需要两位真人玩家");
-    if (!humans.every((x) => x.ready)) throw new Error("等待双方都准备好");
+    if (!humans.every((x) => x.connected !== false && x.ready)) throw new Error("等待双方都准备好");
     startMatch(s);
     return;
   }

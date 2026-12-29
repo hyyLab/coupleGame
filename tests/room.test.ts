@@ -1,23 +1,26 @@
-import { describe, expect, it } from "vitest";
-import { GameRoom, GRACE_MS, LOGIC_TICK_MS, MOVE_SYNC_MS } from "../worker/game-room";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COUNTDOWN_MS, EMPTY_RESET_MS, GameRoom, GRACE_MS, LOGIC_TICK_MS, MOVE_SYNC_MS } from "../worker/game-room";
 import { failDorm, finishDormPick, respawnPlayer } from "../worker/game";
 import { DORM_PICK_SECONDS, dormLayout } from "../src/game/catalog";
-import type { GameState, MatchState } from "../src/game/types";
+import type { GameState, MatchState, PublicMatchState } from "../src/game/types";
 
 /* ---------- 运行时桩：在 Node 里模拟 Workers 的 WebSocket 升级 ---------- */
 class FakeSocket {
   sent: string[] = [];
-  attachment: { id: string; token: string } | null = null;
+  attachment: { id: string } | null = null;
   send(m: string): void {
     this.sent.push(m);
   }
-  close(): void {
-    /* noop */
+  readyState = 1;
+  closedWith?: number;
+  close(code?: number): void {
+    this.readyState = 3;
+    this.closedWith = code;
   }
-  serializeAttachment(a: { id: string; token: string }): void {
+  serializeAttachment(a: { id: string }): void {
     this.attachment = a;
   }
-  deserializeAttachment(): { id: string; token: string } | null {
+  deserializeAttachment(): { id: string } | null {
     return this.attachment;
   }
 }
@@ -28,8 +31,10 @@ class FakeStorage {
   async get<T>(key: string): Promise<T | undefined> {
     return this.map.get(key) as T | undefined;
   }
-  async put(key: string, value: unknown): Promise<void> {
-    this.map.set(key, JSON.parse(JSON.stringify(value)));
+  async put(key: string | Record<string, unknown>, value?: unknown): Promise<void> {
+    for (const [k, v] of Object.entries(typeof key === "string" ? { [key]: value } : key)) {
+      this.map.set(k, structuredClone(v));
+    }
   }
   async delete(key: string): Promise<void> {
     this.map.delete(key);
@@ -40,6 +45,9 @@ class FakeStorage {
   }
   async setAlarm(t: number): Promise<void> {
     this.alarm = t;
+  }
+  async deleteAlarm(): Promise<void> {
+    this.alarm = null;
   }
   async getAlarm(): Promise<number | null> {
     return this.alarm;
@@ -78,7 +86,9 @@ const RealResponse = globalThis.Response;
 class TestResponse {
   status: number;
   webSocket?: FakeSocket;
-  constructor(_body: unknown, init?: { status?: number; webSocket?: FakeSocket }) {
+  headers: Headers;
+  constructor(_body: unknown, init?: { status?: number; webSocket?: FakeSocket; headers?: HeadersInit }) {
+    this.headers = new Headers(init?.headers);
     this.status = init?.status ?? 200;
     this.webSocket = init?.webSocket;
   }
@@ -96,18 +106,28 @@ const UP = { Upgrade: "websocket" };
 /** dorm-1 的第一个建筑位 (7,2) */
 const DORM1_SLOT = { x: 7, y: 2 };
 
-function join(room: GameRoom, name: string, token?: string) {
-  const q = token ? `&token=${encodeURIComponent(token)}` : "";
-  const req = new Request(`https://room.internal/api/rooms/AB12/ws?name=${encodeURIComponent(name)}${q}`, {
-    headers: UP,
+function init(room: GameRoom, seats?: string[]) {
+  return room.fetch(new Request("https://room.internal/init?roomId=AB12", {
+    method: "POST", body: JSON.stringify({ seats }),
+  }));
+}
+
+function join(room: GameRoom, name: string, token: string = crypto.randomUUID(), resume = false) {
+  const req = new Request(`https://room.internal/api/rooms/AB12/ws?name=${encodeURIComponent(name)}${resume ? "&resume=1" : ""}`, {
+    headers: { ...UP, "Sec-WebSocket-Protocol": `cg-v2, seat.${token}` },
   });
   return room.fetch(req) as unknown as Promise<TestResponse>;
 }
 
-function lastState(ws: FakeSocket): MatchState {
+async function start(room: GameRoom) {
+  vi.advanceTimersByTime(COUNTDOWN_MS);
+  await room.alarm();
+}
+
+function lastState(ws: FakeSocket): PublicMatchState {
   for (let i = ws.sent.length - 1; i >= 0; i--) {
     try {
-      const m = JSON.parse(ws.sent[i]) as { type?: string; state?: MatchState };
+      const m = JSON.parse(ws.sent[i]) as { type?: string; state?: PublicMatchState };
       if (m.type === "state" && m.state) return m.state;
     } catch {
       /* 跳过非 JSON 消息 */
@@ -142,11 +162,14 @@ function putHumansInBed(room: GameRoom): void {
 }
 
 describe("Durable Object 房间生命周期", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it("创建房间并让两名玩家加入，双方收到一致状态", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
-    await room.fetch(new Request("https://room.internal/init?roomId=AB12"));
 
+    await init(room);
     const r1 = await join(room, "小明");
     const r2 = await join(room, "小红");
     expect(r1.status).toBe(101);
@@ -163,30 +186,258 @@ describe("Durable Object 房间生命周期", () => {
     void r2;
   });
 
+  it("未创建的房间返回 404，重复初始化返回 409，握手不接受 URL 身份或空身份", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    expect((await join(room, "A")).status).toBe(404);
+    expect((await room.fetch(new Request("https://room.internal/info"))).status).toBe(404);
+    expect((await init(room)).status).toBe(200);
+    expect((await init(room)).status).toBe(409);
+    for (const suffix of ["", "?token=legacy"]) {
+      const req = new Request("https://room.internal/api/rooms/AB12/ws" + suffix, { headers: UP });
+      expect((await room.fetch(req)).status).toBe(400);
+    }
+    expect(state.sockets).toHaveLength(0);
+  });
+
+  it("私发本人 ID，公开快照与房间概要都不含重连凭据、内部计时或随机数种子", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const keys = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const key of keys) {
+      const res = await join(room, "同名", key);
+      expect(res.headers.get("Sec-WebSocket-Protocol")).toBe("cg-v2");
+    }
+    const info = await (await room.fetch(new Request("https://room.internal/info"))).text();
+    const snapshot = lastState(state.sockets[0]);
+    expect(snapshot.matched).toBe(false);
+    expect(snapshot.players[0].id === snapshot.players[1].id).toBe(false);
+    state.sockets.forEach((socket, i) => {
+      const welcomes = socket.sent.map(m => JSON.parse(m)).filter(m => m.type === "welcome");
+      expect(welcomes.length).toBe(1);
+      expect(welcomes[0].selfId === snapshot.players[i].id).toBe(true);
+      const published = socket.sent.join("") + info;
+      expect(keys.some(key => published.includes(key))).toBe(false);
+      expect(/"(token|lastSeen|rngState|seats)":/.test(published)).toBe(false);
+    });
+  });
+
+  it("双方在线后用持久化的服务端时间倒计时，不能通过准备或开始提前开局", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    await join(room, "A");
+    const [a] = state.sockets;
+    expect(lastState(a).countdown).toBe(0);
+    await join(room, "B");
+    expect(lastState(a).countdown).toBe(3);
+    expect(state.storage.alarm).toBe(Date.now() + 1000);
+    await send(room, a, { type: "ready" });
+    await send(room, a, { type: "start" });
+    expect(a.sent.filter(m => m.includes('"error"'))).toHaveLength(2);
+    vi.advanceTimersByTime(1000);
+    await room.alarm();
+    expect(lastState(a).countdown).toBe(2);
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    vi.advanceTimersByTime(1000);
+    await restored.alarm();
+    expect(lastState(a).countdown).toBe(1);
+    vi.advanceTimersByTime(999);
+    await restored.alarm();
+    expect(lastState(a).status).toBe("lobby");
+    vi.advanceTimersByTime(1);
+    await restored.alarm();
+    expect(lastState(a).countdown).toBe(0);
+    expect(lastState(a).status).toBe("playing");
+  });
+
+  it("准备期间断线会撤销倒计时，原席位重连后重新倒数完整 3 秒", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const key = crypto.randomUUID();
+    await join(room, "A");
+    await join(room, "B", key);
+    const [a, b] = state.sockets;
+    const original = lastState(b).players[1].id;
+    vi.advanceTimersByTime(2500);
+    await room.webSocketClose(b as unknown as WebSocket);
+    expect(b.closedWith).toBe(1000);
+    state.closeSocket(b);
+    expect(lastState(a).countdown).toBe(0);
+    await send(room, a, { type: "continue" });
+    await start(room);
+    expect(lastState(a).status).toBe("lobby");
+    expect((await join(room, "C")).status).toBe(409);
+    expect((await join(room, "B", key, true)).status).toBe(101);
+    expect(lastState(a).players[1].id === original).toBe(true);
+    expect(lastState(a).countdown).toBe(3);
+    await start(room);
+    expect(lastState(a).status).toBe("playing");
+  });
+
+  it("倒计时届满前若底层连接已关闭，即使未收到 close 事件也不会开局", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    await join(room, "A");
+    await join(room, "B");
+    const [a, b] = state.sockets;
+    b.close();
+    await start(room);
+    expect(lastState(a).status).toBe("lobby");
+    expect(lastState(a).countdown).toBe(0);
+    expect(lastState(a).players[1].connected).toBe(false);
+  });
+
+  it("新页面先连上时替换旧连接，旧连接晚到的退出或掉线不影响本人", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const key = crypto.randomUUID();
+    await join(room, "A", key);
+    await join(room, "B");
+    const [original, b] = state.sockets;
+    const before = original.sent.length;
+    await join(room, "A", key, true);
+    expect(original.closedWith).toBe(4001);
+    await send(room, original, { type: "leave" });
+    await room.webSocketClose(original as unknown as WebSocket);
+    await start(room);
+    expect(lastState(b).players[0].connected).toBe(true);
+    expect(lastState(b).status).toBe("playing");
+    expect(original.sent.length).toBe(before);
+  });
+
+  it("旧连接先从运行时移除，延迟派发的 close 也不影响新连接", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const key = crypto.randomUUID();
+    await join(room, "A", key);
+    await join(room, "B");
+    const [old, b] = state.sockets;
+    state.closeSocket(old);
+    await join(room, "A", key, true);
+    await room.webSocketClose(old as unknown as WebSocket);
+    expect(lastState(b).players[0].connected).toBe(true);
+    await start(room);
+    expect(lastState(b).status).toBe("playing");
+  });
+
+  it("主动退出立即释放，撤销倒计时，离开的连接不收后续广播也无法恢复", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const key = crypto.randomUUID();
+    await join(room, "A");
+    await join(room, "B", key);
+    const [a, b] = state.sockets;
+    const before = b.sent.length;
+    await send(room, b, { type: "leave" });
+    expect(b.closedWith).toBe(1000);
+    expect(lastState(a).players).toHaveLength(1);
+    expect(lastState(a).countdown).toBe(0);
+    expect(lastState(a).log[0]).toContain("离开了房间");
+    expect((await join(room, "B", key, true)).status).toBe(410);
+    expect((await join(room, "C")).status).toBe(101);
+    expect(lastState(a).countdown).toBe(3);
+    expect(b.sent.length).toBe(before);
+  });
+
+  it("匹配房的预留席位跨重建保留，不允许第三方在两人接入前或主动离开后加入", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    const keys = [crypto.randomUUID(), crypto.randomUUID()];
+    await init(room, keys);
+    expect((await join(room, "C")).status).toBe(403);
+    expect((await join(room, "A", keys[0])).status).toBe(101);
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    expect((await join(restored, "C")).status).toBe(403);
+    expect((await join(restored, "B", keys[1])).status).toBe(101);
+    const [a, b] = state.sockets;
+    expect(lastState(a).matched).toBe(true);
+    await start(restored);
+    expect(lastState(a).status).toBe("playing");
+    await send(restored, b, { type: "leave" });
+    expect(lastState(a).players.filter(p => !p.isAI)).toHaveLength(1);
+    expect((await join(restored, "C")).status).toBe(403);
+    expect((await join(restored, "B", keys[1])).status).toBe(403);
+  });
+
+  it("到达 60 秒时释放离线席位，恢复请求不会误创建新玩家", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const key = crypto.randomUUID();
+    await join(room, "A", key);
+    const [a] = state.sockets;
+    state.closeSocket(a);
+    await room.webSocketClose(a as unknown as WebSocket);
+    expect(state.storage.alarm).toBe(Date.now() + GRACE_MS);
+    vi.advanceTimersByTime(GRACE_MS);
+    expect((await join(room, "A", key, true)).status).toBe(410);
+    const info = await room.fetch(new Request("https://room.internal/info"));
+    expect((await info.json<{ players: unknown[] }>()).players).toHaveLength(0);
+  });
+
+  it("空房创建后无人接入仍会清理，清理后可以重新创建", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    expect(state.storage.alarm).toBe(Date.now() + EMPTY_RESET_MS);
+    vi.advanceTimersByTime(EMPTY_RESET_MS);
+    await room.alarm();
+    expect((await join(room, "A")).status).toBe(404);
+    expect((await init(room)).status).toBe(200);
+    expect((await join(room, "A")).status).toBe(101);
+  });
+
+  it("重开后回大厅，任一在线真人可一键继续倒计时", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    await join(room, "A");
+    await join(room, "B");
+    const [a, b] = state.sockets;
+    await start(room);
+    settlePick(room);
+    const runtime = room as unknown as { game: MatchState };
+    failDorm(runtime.game, runtime.game.dorms[0], "bed");
+    await send(room, a, { type: "restart" });
+    expect(lastState(b).status).toBe("lobby");
+    expect(lastState(b).countdown).toBe(0);
+    await send(room, b, { type: "continue" });
+    expect(lastState(a).countdown).toBe(3);
+    await start(room);
+    expect(lastState(a).status).toBe("playing");
+  });
+
   it("第三名玩家被拒绝（409）", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const res = await join(room, "C");
     expect(res.status).toBe(409);
   });
 
-  it("大厅不选房：准备后开局全员走廊出生，进入 30 秒选房并补足 4 名 AI", async () => {
+  it("大厅不选房：倒计时后开局全员走廊出生，进入 30 秒选房并补足 4 名 AI", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
-    const [sa, sb] = state.sockets;
+    const [sa] = state.sockets;
 
     // 大厅不再有选房指令：未开局时发送选房会被拒绝
     const lobbyErrBefore = sa.sent.filter((m) => m.includes('"error"')).length;
     await send(room, sa, { type: "choose-dorm", dormId: "dorm-3" });
     expect(sa.sent.filter((m) => m.includes('"error"')).length).toBe(lobbyErrBefore + 1);
 
-    await send(room, sa, { type: "ready" });
-    await send(room, sb, { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
     const started = lastState(sa);
     expect(started.status).toBe("playing");
     expect(started.pickLeft).toBe(DORM_PICK_SECONDS);
@@ -223,12 +474,11 @@ describe("Durable Object 房间生命周期", () => {
   it("游戏内操作后所有连接收到同一份权威状态；非法操作只回执给发送者", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, sb, { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
     // 结束准备：两名真人都入住 dorm-1
     settlePick(room);
     await send(room, sa, { type: "move", dx: 0, dy: 0 });
@@ -255,6 +505,7 @@ describe("Durable Object 房间生命周期", () => {
   it("断线超过 60 秒后席位释放，新玩家可以加入", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
@@ -276,12 +527,11 @@ describe("Durable Object 房间生命周期", () => {
   it("断线后席位保留，同一 token 重连恢复身份与所选宿舍", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
-    const [sa, sb] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, sb, { type: "ready" });
-    await send(room, sa, { type: "start" });
+    const [sa] = state.sockets;
+    await start(room);
     // 选房阶段 A 走进 dorm-2（右侧宿舍）
     const runtime = room as unknown as { game: MatchState };
     const pa = runtime.game.players.find((p) => p.name === "A")!;
@@ -289,21 +539,21 @@ describe("Durable Object 房间生命周期", () => {
     pa.x = l2.ox + 0.5;
     pa.y = l2.oy + 0.5;
     await send(room, sa, { type: "move", dx: 0, dy: 0 });
-    const tokenA = lastState(sa).players.find((p) => p.name === "A")!.token!;
+    const tokenA = pa.token!;
     expect(lastState(sa).players.find((p) => p.name === "A")!.dormId).toBe("dorm-2");
 
     // 断线
     await room.webSocketClose(sa as unknown as WebSocket);
     state.closeSocket(sa);
     const mid = lastState(state.sockets[0]);
-    expect(mid.players.find((p) => p.token === tokenA)!.connected).toBe(false);
+    expect(mid.players.find((p) => p.id === pa.id)!.connected).toBe(false);
     expect(mid.players).toHaveLength(6);
 
     // 用相同 token 重连
     const re = await join(room, "A", tokenA);
     expect(re.status).toBe(101);
     const after = lastState(state.sockets[state.sockets.length - 1]);
-    const me = after.players.find((p) => p.token === tokenA)!;
+    const me = after.players.find((p) => p.id === pa.id)!;
     expect(me.connected).toBe(true);
     expect(me.dormId).toBe("dorm-2");
     expect(after.players).toHaveLength(6);
@@ -312,14 +562,13 @@ describe("Durable Object 房间生命周期", () => {
   it("AI 假人不占用真人席位：用未知 token 连接仍按新真人校验（满员返回 409）", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, state.sockets[1], { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
     // AI 没有 token，任何未知 token 都不能命中 AI 席位
-    const res = await join(room, "闯入者", "not-an-ai-token");
+    const res = await join(room, "闯入者", crypto.randomUUID());
     expect(res.status).toBe(409);
     expect(lastState(sa).players.filter((p) => !p.isAI)).toHaveLength(2);
   });
@@ -327,12 +576,11 @@ describe("Durable Object 房间生命周期", () => {
   it("游戏进行中 alarm 每 200ms 唤醒：逻辑每秒推进一次，其间只同步位置；全员断线后暂停，重连恢复", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, sb, { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
 
     const runtime = room as unknown as { game: MatchState; lastLogicAt: number };
     // 第一次 alarm 立即执行一次逻辑 tick（选房倒计时 30 → 29）
@@ -367,7 +615,7 @@ describe("Durable Object 房间生命周期", () => {
     await room.webSocketClose(sb as unknown as WebSocket);
     state.closeSocket(sa);
     state.closeSocket(sb);
-    await room.alarm(); // 原本 +200ms 的闹钟触发：不再走秒，改约 +30s
+    await room.alarm(); // 原本 +200ms 的闹钟触发：不再走秒，改约席位到期时间
     expect(state.storage.alarm).toBeGreaterThan(Date.now() + 20_000);
 
     const stored = (await state.storage.get<GameState>("game"))!;
@@ -388,12 +636,11 @@ describe("Durable Object 房间生命周期", () => {
   it("阵亡真人可以切换观战宿舍，状态同步给所有连接", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, sb, { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
     settlePick(room);
     const runtime = room as unknown as { game: MatchState };
     // 模拟 dorm-1 床铺被摧毁：宿舍失守，A、B 阵亡，整局结束
@@ -410,12 +657,11 @@ describe("Durable Object 房间生命周期", () => {
   it("房间状态持久化：模拟 DO 重建后恢复完整六宿舍对局", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa] = state.sockets;
-    await send(room, sa, { type: "ready" });
-    await send(room, state.sockets[1], { type: "ready" });
-    await send(room, sa, { type: "start" });
+    await start(room);
     settlePick(room);
     await send(room, sa, { type: "move", dx: 0, dy: 0 });
     putHumansInBed(room);
@@ -504,6 +750,7 @@ describe("Durable Object 房间生命周期", () => {
   it("大厅长时间无人后自动清理房间（模拟实例重建后触发）", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
     await join(room, "A");
     await join(room, "B");
     const [sa, sb] = state.sockets;
@@ -513,16 +760,11 @@ describe("Durable Object 房间生命周期", () => {
     state.closeSocket(sb);
 
     // 模拟闲置超时 + 实例被驱逐后重建（内存丢失，从存储恢复）
-    const stored = (await state.storage.get<GameState>("game"))!;
-    const past = Date.now() - 11 * 60_000;
-    stored.players = stored.players.map((p) => ({ ...p, lastSeen: past }));
-    await state.storage.put("game", stored);
+    vi.advanceTimersByTime(EMPTY_RESET_MS);
 
     const room2 = new GameRoom(state as unknown as DurableObjectState);
     await room2.alarm();
-    const after = (await state.storage.get<GameState>("game"))!;
-    expect(after.players).toHaveLength(0);
-    expect(after.status).toBe("lobby");
-    expect(after.log[0]).toContain("自动清理");
+    expect(state.storage.map.size).toBe(0);
+    expect((await room2.fetch(new Request("https://room.internal/info"))).status).toBe(404);
   });
 });

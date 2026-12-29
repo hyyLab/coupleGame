@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import Phaser from "phaser";
 import { GameScene } from "./game/GameScene";
-import { RoomClient, fetchRoomInfo, type ConnState } from "./game/client";
+import { RoomClient, queueMatch, type ConnState } from "./game/client";
+import { checkRoom, createRoom, newSeat, restoredSession, type Session } from "./game/session";
+import { Entrance, Lobby, type EntryAction } from "./components/Lobby";
 import {
   BED_REACH,
   BUILDING_PERKS,
@@ -38,7 +40,7 @@ import type {
   DormState,
   GhostPath,
   Loot,
-  MatchState,
+  PublicMatchState,
   Rarity,
 } from "./game/types";
 
@@ -141,12 +143,13 @@ export default function App() {
   const sendMoveRef = useRef<(dx: number, dy: number) => void>(() => {});
   const canMoveRef = useRef(false);
 
-  const [s, setS] = useState<MatchState | null>(null);
+  const [s, setS] = useState<PublicMatchState | null>(null);
   const [conn, setConn] = useState<ConnState>("closed");
   const [connDetail, setConnDetail] = useState("");
-  const [room, setRoom] = useState("");
-  const [name, setName] = useState("玩家");
+  const [selfId, setSelfId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [queueUntil, setQueueUntil] = useState<number | null>(null);
+  const cancelQueue = useRef<(() => void) | null>(null);
   const [lobbyError, setLobbyError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
   /** 建造按钮悬停时的射程预览（只影响地图上的射程圈） */
@@ -222,19 +225,10 @@ export default function App() {
   }, [inGame, renderScale]);
 
   // 派生身份与视角（在渲染阶段计算，供 effect 与事件处理共用）
-  const myToken = s
-    ? (() => {
-        try {
-          return localStorage.getItem(`cg_token_${s.roomId}`);
-        } catch {
-          return null;
-        }
-      })()
-    : null;
   const humans = s ? s.players.filter((p) => !p.isAI) : [];
   /** 本关地图：六间固定宿舍 + 本关随机生成的扩建房间 */
   const view = mapView(s?.extraRooms);
-  const me = humans.find((p) => p.token === myToken) ?? humans[0];
+  const me = humans.find((p) => p.id === selfId);
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
   const inPickPhase = Boolean(s && s.status === "playing" && (s.pickLeft ?? 0) > 0);
@@ -312,7 +306,14 @@ export default function App() {
     return () => cancelAnimationFrame(id);
   }, [selection]);
 
-  useEffect(() => () => clientRef.current?.close(), []);
+  useEffect(() => {
+    const saved = restoredSession();
+    if (saved) attach(saved, true);
+    return () => {
+      cancelQueue.current?.();
+      clientRef.current?.close();
+    };
+  }, []);
 
   // 移动输入：仅在方向变化时发送；保持方向期间由定时器重发，断线重连/丢包后仍能继续移动
   const sendMove = (dx: number, dy: number) => {
@@ -421,58 +422,67 @@ export default function App() {
 
   const act = (a: ClientAction) => clientRef.current?.send(a);
 
-  async function connect(create: boolean) {
+  function attach(session: Session, resume = false) {
+    setBusy(true);
+    const client = new RoomClient(session, {
+      state: (snapshot, id) => {
+        setSelfId(id);
+        setS(snapshot);
+        setBusy(false);
+      },
+      status: (status, detail) => {
+        setConn(status);
+        setConnDetail(detail ?? "");
+      },
+      error: pushToast,
+      failed: message => {
+        leave();
+        setLobbyError(message);
+      },
+    });
+    clientRef.current = client;
+    client.connect(resume);
+  }
+
+  async function enter(action: EntryAction, name: string, code: string) {
+    if (busy) return;
     setBusy(true);
     setLobbyError("");
     try {
-      let id = room.trim().toUpperCase();
-      if (create) {
-        const base = (import.meta.env.VITE_API_BASE || location.origin).replace(/\/$/, "");
-        const r = await fetch(new URL("/api/rooms", base), { method: "POST" });
-        if (!r.ok) throw new Error("创建房间失败：请确认 Worker 已部署");
-        id = ((await r.json()) as { roomId: string }).roomId;
-        setRoom(id);
+      const seat = newSeat();
+      if (action === "match") {
+        setQueueUntil(0);
+        cancelQueue.current = queueMatch(seat, setQueueUntil, (room, error) => {
+          cancelQueue.current = null;
+          setQueueUntil(null);
+          if (room) attach({ room, name, seat });
+          else {
+            setBusy(false);
+            setLobbyError(error ?? "");
+          }
+        });
+        return;
       }
-      if (!/^[A-Z0-9]{4,8}$/.test(id)) throw new Error("房间号应为 4–8 位字母或数字");
-      if (!create) {
-        // 加入前先查房间：从未创建过的房间号（roomId 仍是占位 ROOM）直接提示，避免两人各进各的空房间
-        const info = await fetchRoomInfo(id);
-        if (info && info.roomId === "ROOM") {
-          throw new Error(`房间 #${id} 不存在：请核对房主分享的 5 位房间号，或由其中一人先点击「创建双人房间」`);
-        }
-      }
-      const c = new RoomClient();
-      clientRef.current = c;
-      c.subscribe((st) => setS(st));
-      c.onStatus((st, detail) => {
-        setConn(st);
-        setConnDetail(detail ?? "");
-      });
-      try {
-        const first = await c.connect(id, name.trim() || "玩家", pushToast);
-        setS(first);
-      } catch (e) {
-        c.close();
-        clientRef.current = null;
-        // 握手被拒时浏览器读不到 409 正文，这里补查一次房间概要给出明确原因
-        const info = await fetchRoomInfo(id);
-        const humans = info?.players.filter((p) => !p.isAI) ?? [];
-        if (humans.length >= 2) {
-          throw new Error(`房间 #${id} 已满：已有两位真人玩家（若有人刚关闭页面，约 1 分钟后席位才会释放；也可以让房主新建一个房间）`);
-        }
-        throw e;
-      }
+      if (action === "join") await checkRoom(code);
+      const room = action === "create" ? await createRoom() : code;
+      attach({ room, name, seat });
     } catch (e) {
-      setLobbyError(e instanceof Error ? e.message : "连接失败");
-    } finally {
+      setQueueUntil(null);
       setBusy(false);
+      setLobbyError(e instanceof Error && !(e instanceof TypeError || e instanceof DOMException)
+        ? e.message : "连接失败，请检查网络后重试");
     }
   }
 
   function leave() {
     moveDirRef.current = { dx: 0, dy: 0 };
-    clientRef.current?.close();
+    clientRef.current?.close(true);
     clientRef.current = null;
+    setBusy(false);
+    setSelfId("");
+    setLobbyError("");
+    setDrop(null);
+    setToasts([]);
     setS(null);
     setConn("closed");
     seenLogs.current = new Set();
@@ -579,37 +589,15 @@ export default function App() {
             <span className="emblem-orbit orbit-one" /><span className="emblem-orbit orbit-two" /><span className="emblem-core"><span className="emblem-glyph">守</span></span>
           </div>
         </section>
-        <section className="connect panel connect-card">
-          <label>
-            玩家昵称
-            <input value={name} maxLength={12} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label>
-            房间号
-            <input
-              value={room}
-              maxLength={8}
-              placeholder="填入队友分享的 5 位房间号"
-              onChange={(e) => setRoom(e.target.value.toUpperCase())}
-            />
-          </label>
-          <button disabled={busy} onClick={() => connect(true)}>
-            创建双人房间（AI 伙伴补位）
-          </button>
-          <button className="secondary" disabled={busy} onClick={() => connect(false)}>
-            加入房间
-          </button>
-          {lobbyError && <p className="error">{lobbyError}</p>}
-          <div className="lobby-guide">
-            <b>第一次玩？按这三步来</b>
-            <ol>
-              <li>一人点击「创建双人房间」，把生成的 5 位房间号发给队友。</li>
-              <li>另一人输入房间号，点击「加入房间」。看到两位真人都在线才算会合成功。</li>
-              <li>双方准备后由一人点击「开始守夜」：所有角色从走廊出生，30 秒准备时间内点击地图（手机触屏）或 WASD/方向键（电脑）移动，走进想住的宿舍并走到床边点击「上床休息」；奖励开局即刷新在走廊，走到奖励旁点击奖励拾取。</li>
-            </ol>
-            <small>大厅不再选宿舍；六间宿舍大小与形状各不相同（L 形 / T 形等异形房间，各自被围墙围起且只开一扇门），每间最多住 2 人，四名 AI 伙伴也会从走廊出发各自找宿舍并上床入住。地图更大、镜头跟随角色移动。过关后所有人回到大厅重生，双方再准备开始下一关。</small>
-          </div>
-        </section>
+        {conn === "reconnecting" ? (
+          <section className="panel queue-panel">
+            <h2>正在恢复原对局</h2>
+            <button className="secondary" onClick={leave}>取消重连</button>
+          </section>
+        ) : (
+          <Entrance busy={busy} error={lobbyError} queueUntil={queueUntil}
+            cancel={() => cancelQueue.current?.()} enter={enter} />
+        )}
         <footer>双人躺平：猛鬼进化 · 六宿舍守夜 · 服务端权威结算 · 不含任何付费抽奖</footer>
       </main>
     );
@@ -630,9 +618,6 @@ export default function App() {
   );
   const pityEpicLeft = Math.max(0, 10 - s.pity.epic);
   const pityLegendaryLeft = Math.max(0, 30 - s.pity.legendary);
-  const readyCount = humans.filter((p) => p.ready).length;
-  const connectedCount = humans.filter((p) => p.connected).length;
-  const bothReady = humans.length === 2 && humans.every((p) => p.ready);
   const boxRes = myDorm ?? { coins: 0, tech: 0, teamEnergy: 0, abyssShards: 0, lightning: 0 };
   const summonCount = s.ghosts.filter((g) => g.summonKind).length;
   const ghostCount = s.ghosts.length - summonCount;
@@ -663,48 +648,7 @@ export default function App() {
 
       {s.status === "lobby" ? (
         <section className="panel lobby-panel lobby-screen">
-          <div className="game-title lobby-title">
-            <div>
-              <h2>
-                {s.wave > 1 ? `第 ${s.wave} 关准备 · 房间 #${s.roomId}` : `准备守夜 · 房间 #${s.roomId}`}
-              </h2>
-              <span>
-                {s.wave > 1
-                  ? `第 ${s.wave - 1} 关已击退：所有人已回到大厅重生，所有宿舍已重置。双方准备后由房主开始第 ${s.wave} 关；开局预留 30 秒准备（走进宿舍 → 走到床边点击上床），奖励开局即刷新。`
-                  : "大厅不再选宿舍：开局后所有角色（含 AI）都出生在走廊，30 秒内走进想住的宿舍并走到床边点击「上床休息」才算入住；走廊奖励开局即刷新，走到奖励旁点击奖励拾取（不会自动拾取）。"}
-              </span>
-            </div>
-            <span className="tag lobby">{s.wave > 1 ? `第 ${s.wave} 关待开始` : "等待开局"}</span>
-          </div>
-          <div className="players">
-            {s.players.map((p) => (
-              <span key={p.id} className={p.connected ? "p-on" : "p-off"}>
-                ● {p.name} · {p.connected ? "在线" : "掉线"} · {p.ready ? "已准备" : "未准备"}
-              </span>
-            ))}
-          </div>
-          <div className="actions">
-            <button onClick={() => act({ type: "ready" })}>准备 / 取消准备</button>
-            <button
-              disabled={!bothReady}
-              title={bothReady ? "双方已准备，可以开始" : "需要两位真人都加入并准备"}
-              onClick={() => act({ type: "start" })}
-            >
-              {bothReady
-                ? s.wave > 1
-                  ? `开始第 ${s.wave} 关`
-                  : "开始守夜"
-                : `等待准备 ${readyCount}/2`}
-            </button>
-            <p className="ready-help">
-              当前在线 {connectedCount}/2 · 已准备 {readyCount}/2。
-              {humans.length < 2
-                ? "还差一位队友加入；请把房间号分享给对方。"
-                : readyCount < 2
-                  ? "请双方都点击「准备 / 取消准备」，开始按钮随后自动解锁。"
-                  : `双方已就绪，可以开始${s.wave > 1 ? `第 ${s.wave} 关` : "守夜"}！`}
-            </p>
-          </div>
+          <Lobby state={s} selfId={selfId} proceed={() => clientRef.current?.send({ type: "continue" })} />
           <div className="how-to-play">
             <b>六宿舍守夜怎么玩？</b>
             <ol>
@@ -715,7 +659,7 @@ export default function App() {
               <li>房门升级增加耐久上限并回满，Lv{DOOR_BUFF_LEVEL} 解锁铁壁（减伤 15%）、Lv{DOOR_BUFF_LEVEL + 2} 强化为减伤 30%；床耐久低，主要靠房门与防御塔抵挡。猛鬼在门外走廊撞门，门破后闯入拆建筑；残血会撤回出生点回血（有冷却）。</li>
               <li>每关还会随机开放 2~4 间扩建房间（房间形状、大小和房门位置每关都不一样）。有人走进房间才会铺床；准备结束还没人住的房间会收回床铺，猛鬼只会攻击有人的宿舍。</li>
               <li>建筑升级按曲线成长：炮塔 Lv1→Lv5 每秒伤害 12→100、射程 3.5→5.5 格，Lv3 / Lv5 各解锁一个特效。上床后点击建筑可看到射程圈（虚线是升级后的范围）和「当前 → 下一级」的属性对比。</li>
-              <li>上床后点击自己宿舍的房门、双人床或任意非床地板格可升级 / 建造 / 拆除；也可以点击已无人存活（失守）宿舍的建筑拆除，返还归自己宿舍。击退全部猛鬼后所有人回到大厅重生，双方再准备开始下一关。</li>
+              <li>上床后点击自己宿舍的房门、双人床或任意非床地板格可升级 / 建造 / 拆除；也可以点击已无人存活（失守）宿舍的建筑拆除，返还归自己宿舍。击退全部猛鬼后所有人回到大厅重生，任一人点击「一起守夜」即可进入下一关倒计时。</li>
             </ol>
             <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色回到大厅重生，并发放击退奖励。</small>
           </div>
@@ -1179,7 +1123,7 @@ export default function App() {
                 const cls = !p.alive ? "p-dead" : p.connected || p.isAI ? "p-on" : "p-off";
                 return (
                   <span key={p.id} className={cls}>
-                    ● {p.name} · {dorm ? dorm.name : "走廊"} · {p.isAI ? "AI 伙伴" : p.connected ? "在线" : "掉线"} ·{" "}
+                    ● {p.name}{p.id === selfId ? "（你）" : ""} · {dorm ? dorm.name : "走廊"} · {p.isAI ? "AI 伙伴" : p.connected ? "在线" : "掉线"} ·{" "}
                     {p.alive ? (p.inBed ? "已上床" : "存活") : "阵亡"}
                   </span>
                 );

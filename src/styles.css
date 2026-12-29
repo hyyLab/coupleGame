@@ -1122,3 +1122,27 @@ header p{margin:5px 0 0;color:#94abc4;font-size:13px}
 .building-stats .perk{font-size:12px;color:#8193a8;border:1px dashed rgba(126,166,210,.28);border-radius:8px;padding:4px 8px}
 .building-stats .perk.on{color:#ffe08a;border-style:solid;border-color:rgba(255,211,106,.5);background:rgba(80,62,20,.35)}
 .building-stats .perk.next{color:#c9f6ff;border-color:rgba(127,231,255,.5)}
+
+/* P1 邀请与匹配。沿用大厅配色和对局布局。 */
+.entry-options { grid-template-columns: minmax(150px, 1fr) minmax(0, 2fr); align-items: center; }
+.entry-options h2, .queue-panel { grid-column: 1 / -1; text-align: center; }
+.entry-options h2 { margin: 0; }
+.entry-buttons, .invite-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.entry-buttons button, .invite-actions button, .queue-panel button { min-height: 46px; }
+.entry-buttons button { flex: 1 0 auto; }
+.entry-options .entry-link { background: transparent; border-color: transparent; color: #adceeb; box-shadow: none; }
+.entry-options input, .invite-share input { min-width: 0; width: 100%; min-height: 46px; font-size: 16px; }
+.invite-share { display: grid; gap: 24px; align-items: center; grid-template-columns: auto minmax(0, 1fr);
+  padding: 20px; margin: 18px 0; background: #0c192a; border: 1px solid #30445e; border-radius: 14px; }
+.invite-share h3 { margin: 0 0 12px; }
+.invite-share svg { border-radius: 8px; }
+.invite-actions { margin: 10px 0; color: #86eab3; }
+.countdown { text-align: center; font-size: 20px; padding: 20px; color: #ffdb93; }
+.countdown strong { margin-left: 12px; font-size: 42px; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .entry-options, .invite-share { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .entry-buttons { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .invite-share { padding: 14px; }
+  .invite-share svg { justify-self: center; }
+  .invite-share h3 { font-size: 16px; }
+}

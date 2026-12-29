@@ -12,10 +12,12 @@
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "test:two": "node scripts/two_client_test.mjs",
-    "measure": "node scripts/measure_performance.mjs"
+    "measure": "node scripts/measure_performance.mjs",
+    "test:lobby": "node scripts/lobby_test.mjs"
   },
   "dependencies": {
     "phaser": "3.90.0",
+    "qrcode.react": "4.2.0",
     "react": "19.1.0",
     "react-dom": "19.1.0"
   },

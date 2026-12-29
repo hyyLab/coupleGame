@@ -43,11 +43,12 @@ async function client(browser, origin, mobile) {
     if (payload === "pong") return;
     let packet;
     try { packet = JSON.parse(payload.toString()); } catch { return; }
+    if (packet.type === "welcome") c.selfId = packet.selfId;
     if (packet.type !== "state" || !packet.state) return;
     c.states++;
     c.bytes += Buffer.byteLength(payload);
     const { roomId, players, dorms, status, pickLeft, ghosts } = packet.state;
-    const player = players[mobile ? 1 : 0];
+    const player = players.find(p => p.id === c.selfId);
     c.room = roomId;
     c.x = player?.x;
     c.y = player?.y;
@@ -74,13 +75,13 @@ async function client(browser, origin, mobile) {
 
 // Keep lobby actions separate so the same scene can be compared across UI changes.
 async function enterMatch([host, guest]) {
-  await host.page.locator(".connect-card button").first().click();
+  await host.page.getByRole("button", { name: "邀请搭档一起玩" }).click();
   await until(() => host.room);
-  await guest.page.locator(".connect-card input").last().fill(host.room);
-  await guest.page.locator(".connect-card button").last().click();
-  const actions = (c) => c.page.locator(".lobby-screen .actions button");
-  await Promise.all([host, guest].map((c) => actions(c).first().click()));
-  await actions(host).last().click();
+  // 房号备用入口与邀请链接走相同握手。保留 guest 的首次导航以对比首屏。
+  await guest.page.getByRole("button", { name: "输入房间号" }).click();
+  await guest.page.getByLabel("房间号", { exact: true }).fill(host.room);
+  await guest.page.getByRole("button", { name: "一起守夜" }).click();
+  await until(() => guest.selfId && guest.selfId !== host.selfId && guest.room === host.room);
 }
 
 async function chooseCell(c, x, y) {

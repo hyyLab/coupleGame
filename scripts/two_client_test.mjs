@@ -1,12 +1,11 @@
 /**
  * Node 22+。只对本地 Worker 执行，真实创建临时房间和 WebSocket 连接。
  * 规则基线 v1：从走廊走进 302 宿舍，领取公共奖励，在床边上床再建造。
- * CG_PROTOCOL=2 使用私有席位协议，不改变游戏规则。
+ * 私有席位协议 cg-v2，服务器在第二位真人加入时自动开始倒计时。
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const v2 = process.env.CG_PROTOCOL === "2";
 const connections = new Set();
 let passed = 0;
 let step = "校验本地地址";
@@ -44,8 +43,7 @@ function join(name, seat) {
   const url = new URL("/api/rooms/" + room + "/ws", base);
   url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("name", name);
-  if (!v2) url.searchParams.set("token", seat);
-  const ws = v2 ? new WebSocket(url, ["cg-v2", "seat." + seat]) : new WebSocket(url);
+  const ws = new WebSocket(url, ["cg-v2", "seat." + seat]);
   connections.add(ws);
   const client = {
     ws, name, errors: [], state: null, selfId: null, failed: false, opened: false,
@@ -101,21 +99,28 @@ async function run() {
   await verify("双端加入同一大厅，状态一致", () => equal() && humans(a.state).length === 2);
   const idA = a.me.id, idB = b.me.id;
   await verify("双人席位独立", () => idA && idB && idA !== idB);
-  if (v2) {
-    await verify("私发身份，广播不含重连凭据", () =>
-      a.selfId === idA && b.selfId === idB && both(s => s.players.every(p => !("token" in p))));
-  }
+  await verify("私发身份，广播不含重连凭据或内部随机数", () =>
+    a.selfId === idA && b.selfId === idB && both(s => !("rngState" in s) &&
+      s.players.every(p => !("token" in p) && !("lastSeen" in p))));
+  await verify("第二位真人加入即启动 3 秒倒计时", () => both(s => s.countdown === 3));
   const third = join("C", randomUUID());
   await verify("房满拒绝第三个连接", () => third.failed && !third.opened && !third.state);
-  await rejected(a, { type: "start" }, /准备/, "未准备时不可开局");
-  a.send({ type: "ready" });
-  b.send({ type: "ready" });
-  await verify("两人均已准备", () => both(s => humans(s).every(p => p.ready)));
-  a.send({ type: "start" });
+  await rejected(a, { type: "start" }, /倒计时/, "无法直接跳过倒计时");
+  a.ws.close();
+  await verify("倒计时掉线时取消开局", () => b.state.countdown === 0 &&
+    !b.state.players.find(p => p.id === idA).connected);
+  await sleep(3200);
+  await verify("掉线超过原定开局时间仍在大厅", () => b.state.status === "lobby" && b.state.countdown === 0);
+  const rejoinedAt = performance.now();
+  a = join("A", seatA);
+  await verify("重连后重新倒计时，保留原有席位", () =>
+    a.selfId === idA && both(s => s.countdown === 3));
   await verify("双端进入走廊准备阶段", () => both(s =>
     s.status === "playing" && s.pickLeft > 0 && s.ghosts.length === 0 &&
     humans(s).length === 2 && s.players.filter(p => p.isAI).length === 4 &&
     humans(s).every(p => !p.dormId && !p.inBed && p.y >= 46 && p.x >= 30 && p.x < 32)));
+  const startDelay = performance.now() - rejoinedAt;
+  await verify("新的倒计时满 3 秒才自动开局", () => startDelay >= 3000, 0);
   await verify("宿舍耐久、随机扩建和走廊奖励正常初始化", () => both(s =>
     s.dorms.length >= 8 && s.dorms.every(d => d.bedHp === 120 && d.doorHp === 1000) &&
     s.groundLoot.length > 0));
@@ -193,7 +198,7 @@ async function run() {
   a = join("A", seatA);
   await verify("宽限期内重连保留身份、床位和建筑", () =>
     a.me?.id === idA && a.me.connected && a.me.inBed && a.me.dormId === "dorm-6" &&
-    (!v2 || a.selfId === idA) && tower(a.state)?.level === 1 && dorm(a.state).bedLevel === 2);
+    a.selfId === idA && tower(a.state)?.level === 1 && dorm(a.state).bedLevel === 2);
   await verify("重连后双端状态一致", equal);
 
   a.ws.close();
@@ -213,6 +218,15 @@ async function run() {
   await verify("全离线后可恢复同一对局", () => reconnect.me?.id === idB && reconnect.me.inBed && tower(reconnect.state)?.level === 1);
   const resumed = reconnect.state.elapsed;
   await verify("重连后 alarm 恢复推进", () => reconnect.state.elapsed > resumed);
+  const again = join("A", seatA);
+  await verify("两名真人均已恢复", () => again.selfId === idA && humans(reconnect.state).every(p => p.connected));
+  again.send({ type: "leave" });
+  await verify("主动退出立即释放席位", () => humans(reconnect.state).length === 1);
+  const replacement = join("C", randomUUID());
+  await verify("原房间可立即补入新搭档", () => replacement.me?.connected &&
+    replacement.selfId !== idA && humans(reconnect.state).length === 2);
+  replacement.send({ type: "leave" });
+  reconnect.send({ type: "leave" });
 }
 
 try {

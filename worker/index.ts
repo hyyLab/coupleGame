@@ -1,9 +1,11 @@
-import { GameRoom } from "./game-room";
+import { createRoom } from "./create-room";
 
-export { GameRoom };
+export { GameRoom } from "./game-room";
+export { Matchmaker } from "./matchmaker";
 
 interface Env {
   ROOMS: DurableObjectNamespace;
+  MATCHMAKER: DurableObjectNamespace;
   ASSETS?: Fetcher;
 }
 
@@ -16,38 +18,33 @@ const CORS = {
 const json = (x: unknown, status = 200) =>
   Response.json(x, { status, headers: CORS });
 
-/** 房间码：去掉易混淆字符（I/L/O/0/1）的 5 位编码 */
-const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-
-function genRoomCode(): string {
-  const buf = new Uint8Array(5);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => ALPHABET[n % ALPHABET.length]).join("");
-}
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === "OPTIONS") return json({}, 204);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
     if (url.pathname === "/api/health") {
       return json({ ok: true, service: "couplegame-worker", time: Date.now() });
     }
 
-    // 创建房间：生成房间码并初始化对应的 Durable Object
+    // 私人房间只发放房间码，不向公开队列登记。
     if (url.pathname === "/api/rooms" && request.method === "POST") {
-      const roomId = genRoomCode();
-      const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
-      await stub.fetch(`https://room.internal/init?roomId=${roomId}`);
-      return json({ roomId });
+      try {
+        return json({ roomId: await createRoom(env.ROOMS) });
+      } catch {
+        return json({ error: "暂时无法创建房间，请重试" }, 503);
+      }
+    }
+
+    if (url.pathname === "/api/match") {
+      return env.MATCHMAKER.get(env.MATCHMAKER.idFromName("public")).fetch(request);
     }
 
     const wsMatch = url.pathname.match(/^\/api\/rooms\/([A-Za-z0-9]{4,8})\/ws$/);
     if (wsMatch) {
       const roomId = wsMatch[1].toUpperCase();
       const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
-      // 透传原始查询参数（name、token）
       return stub.fetch(request);
     }
 
@@ -57,7 +54,7 @@ export default {
       const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
       const res = await stub.fetch(`https://room.internal/info?roomId=${roomId}`);
       const body = (await res.json()) as unknown;
-      return json(body);
+      return json(body, res.status);
     }
 
     if (url.pathname.startsWith("/api/")) {

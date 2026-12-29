@@ -3,63 +3,103 @@ import {
   autoAssignDorm,
   createMatch,
   normalizeMatchState,
-  releaseExpiredSeats,
+  pushLog,
+  releaseSeats,
   syncMovement,
   tick,
 } from "./game";
-import type { MatchState } from "../src/game/types";
+import { getSeat } from "./protocol";
+import type { ClientAction, MatchState, PlayerState, PublicMatchState } from "../src/game/types";
 
-/** 重连宽限期：断线后该玩家席位保留的时长 */
 export const GRACE_MS = 60_000;
-/** 大厅/已结束且无人在线，超过该时长后清空房间 */
 export const EMPTY_RESET_MS = 10 * 60_000;
-/** 游戏中但全员离线，暂停走秒前的检查间隔 */
-const PAUSE_CHECK_MS = 30_000;
-/** 位置同步与广播间隔（毫秒）：更高频的位置广播让客户端移动插值更顺滑 */
 export const MOVE_SYNC_MS = 200;
-/** 逻辑 tick 间隔（毫秒）：经济、猛鬼、倒计时等每秒结算一次 */
 export const LOGIC_TICK_MS = 1_000;
+export const COUNTDOWN_MS = 3_000;
 
-interface Attachment {
-  id: string;
-  token: string;
+/** 只持久化在 DO 内，不能拼入公开快照。匹配房仅接受队列指定的两人。 */
+interface RoomMeta {
+  seats?: string[];
+  startAt: number;
+  waitForContinue: boolean;
+  emptySince: number | null;
+}
+
+function newMeta(): RoomMeta {
+  return { startAt: 0, waitForContinue: false, emptySince: Date.now() };
+}
+
+function socketId(ws: WebSocket): string | undefined {
+  return (ws.deserializeAttachment() as { id: string } | null)?.id;
 }
 
 export class GameRoom {
-  private state: DurableObjectState;
-  private game: MatchState;
+  private game = createMatch("");
+  private meta = newMeta();
   private ready: Promise<void>;
-  /** 移动消息频率较高：位置持久化节流到约每 1 秒一次（逻辑 tick 每秒也会持久化） */
   private lastMovePersist = 0;
-  /** 上次逻辑 tick 的时间（毫秒）；0 表示下一轮闹钟立即执行一次逻辑 tick */
   private lastLogicAt = 0;
 
-  constructor(state: DurableObjectState) {
-    this.state = state;
-    // 先放一个占位对象，blockConcurrencyWhile 内完成恢复（含旧版单宿舍状态迁移）
-    this.game = createMatch("ROOM");
+  constructor(private state: DurableObjectState) {
     this.ready = state.blockConcurrencyWhile(async () => {
-      const stored = await state.storage.get<unknown>("game");
-      this.game = normalizeMatchState(stored) ?? createMatch("ROOM");
+      const stored = normalizeMatchState(await state.storage.get("game"));
+      if (!stored) return;
+      this.game = stored;
+      const meta = await state.storage.get<RoomMeta>("meta");
+      if (meta) this.meta = meta;
+      else if (this.humans().some(p => p.connected)) this.meta.emptySince = null;
+      // 休眠连接仍由运行时持有。进程重启等情况可能只剩存档，不应凭 connected 开局。
+      const changed = this.syncConnections(Date.now());
+      if (changed || !meta) {
+        await this.persist();
+        if (changed) this.broadcast();
+        await this.schedule();
+      }
     });
   }
 
-  /** 由 Worker 转发的 HTTP 入口：/init 建房、/info 查询、其余视为 WebSocket 升级 */
+  private humans() {
+    return this.game.players.filter(p => !p.isAI);
+  }
+
+  private async init(request: Request, url: URL): Promise<Response> {
+    const roomId = url.searchParams.get("roomId");
+    if (!roomId || !/^[A-Z0-9]{4,8}$/.test(roomId)) return new Response(null, { status: 400 });
+    let seats: string[] | undefined;
+    if (request.body) {
+      const payload = await request.json<{ seats?: string[] }>().catch(() => null);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) return new Response(null, { status: 400 });
+      seats = payload.seats;
+      if (seats !== undefined && (!Array.isArray(seats) || seats.length !== 2 || seats[0] === seats[1]
+        || !seats.every(s => typeof s === "string" && s.length === 36))) {
+        return new Response(null, { status: 400 });
+      }
+    }
+    if (this.game.roomId) return new Response(null, { status: 409 });
+    this.game = createMatch(roomId);
+    this.meta = { ...newMeta(), seats };
+    await this.persist();
+    await this.schedule();
+    return Response.json({ ok: true, roomId });
+  }
+
   async fetch(request: Request): Promise<Response> {
     await this.ready;
     const url = new URL(request.url);
+    if (url.pathname === "/init") return this.init(request, url);
+    if (!this.game.roomId) return Response.json({ error: "房间不存在" }, { status: 404 });
 
-    if (url.pathname.endsWith("/init")) {
-      const roomId = url.searchParams.get("roomId");
-      if (roomId && !this.game.players.length) this.game.roomId = roomId;
+    const now = Date.now();
+    if (this.syncConnections(now)) {
       await this.persist();
-      return Response.json({ ok: true, roomId: this.game.roomId });
+      this.broadcast();
+      await this.schedule();
     }
-
-    if (url.pathname.endsWith("/info")) {
+    if (url.pathname === "/info") {
       return Response.json({
         roomId: this.game.roomId,
         status: this.game.status,
+        matched: Boolean(this.meta.seats),
         wave: this.game.wave,
         highestWave: this.game.highestWave,
         players: this.game.players.map((p) => ({
@@ -75,260 +115,252 @@ export class GameRoom {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
+    const token = getSeat(request);
+    if (!token || url.searchParams.has("token")) return new Response(null, { status: 400 });
+    if (this.meta.seats && !this.meta.seats.includes(token)) return new Response(null, { status: 403 });
 
-    this.expireDisconnectedPlayers(Date.now());
-    const name = (url.searchParams.get("name") || "玩家").slice(0, 12);
-    const token = url.searchParams.get("token") || "";
-
-    // 重连：按 token 找回原有真人席位（断线宽限期内身份保留；AI 没有 token，不会占用真人席位）
-    let player = token ? this.game.players.find((p) => !p.isAI && p.token === token) : undefined;
+    const humans = this.humans();
+    let player = humans.find(p => p.token === token);
     if (!player) {
-      const humanCount = this.game.players.filter((p) => !p.isAI).length;
-      if (humanCount >= 2) {
-        return new Response("房间已满：已有两位真人玩家", { status: 409 });
-      }
+      if (url.searchParams.get("resume") === "1") return new Response(null, { status: 410 });
+      if (humans.length >= 2) return new Response("房间已满", { status: 409 });
       player = {
         id: crypto.randomUUID(),
-        name,
+        name: (url.searchParams.get("name") || "玩家").slice(0, 12),
         ready: false,
         alive: true,
-        token: token || crypto.randomUUID(),
-        connected: false,
-        lastSeen: Date.now(),
+        token,
         dormId: null,
         pickupsThisWave: 0,
         spectatingDormId: null,
-        x: 0,
-        y: 0,
-        inBed: false,
-        moveDx: 0,
-        moveDy: 0,
-        moveAt: Date.now(),
+        x: 0, y: 0, inBed: false, moveDx: 0, moveDy: 0, moveAt: now,
       };
       this.game.players.push(player);
-      // 对局进行中新加入的真人自动安排宿舍（从走廊出生后自行走进宿舍）
       if (this.game.status === "playing") autoAssignDorm(this.game, player);
-      this.game.log.unshift(`${player.name} 加入了房间`);
+      pushLog(this.game, `${player.name} 加入了房间`);
+    } else {
+      // 刷新页面时，新连接可能先于旧连接的 close 到达。先撤销旧连接，避免晚到的动作或 close 影响新连接。
+      for (const socket of this.state.getWebSockets()) {
+        if (socketId(socket) === player.id) this.retire(socket, 4001);
+      }
     }
-
     player.connected = true;
-    player.lastSeen = Date.now();
-
-    const pair = new WebSocketPair();
-    const client = pair[0];
-    const server = pair[1];
-    server.serializeAttachment({ id: player.id, token: player.token ?? "" } satisfies Attachment);
+    player.lastSeen = now;
+    this.meta.emptySince = null;
+    const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
+    server.serializeAttachment({ id: player.id });
+    server.send(JSON.stringify({ type: "welcome", selfId: player.id }));
+    if (!this.meta.waitForContinue) this.beginCountdown(now);
     await this.persist();
     this.broadcast();
-    // 有人上线即恢复走秒（游戏中）
-    await this.scheduleTick();
-    return new Response(null, { status: 101, webSocket: client });
+    await this.schedule();
+    return new Response(null, {
+      status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "cg-v2" },
+    });
+  }
+
+  private beginCountdown(now: number): void {
+    const humans = this.humans();
+    if (this.game.status !== "lobby" || this.meta.startAt || humans.length !== 2 || !humans.every(p => p.connected)) return;
+    this.meta.startAt = now + COUNTDOWN_MS;
+    this.meta.waitForContinue = false;
+  }
+
+  private retire(ws: WebSocket, code: number): void {
+    ws.serializeAttachment(null);
+    try { ws.close(code); } catch { /* 已关闭 */ }
+  }
+
+  private release(players: PlayerState[], reason: "leave" | "expired", now: number): void {
+    this.meta.startAt = 0;
+    if (this.meta.seats) this.meta.seats = this.meta.seats.filter(t => !players.some(p => p.token === t));
+    releaseSeats(this.game, new Set(players.map(p => p.id)), reason);
+    if (!this.humans().some(p => p.connected)) this.meta.emptySince ??= now;
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     await this.ready;
-    const attachment = ws.deserializeAttachment() as Attachment | null;
-    if (!attachment?.id) return;
-    const player = this.game.players.find((p) => p.id === attachment.id);
+    const id = socketId(ws);
+    const player = this.humans().find(p => p.id === id && p.connected);
     if (!player) return;
-    player.lastSeen = Date.now();
-
-    let text: string;
-    try {
-      text = typeof message === "string" ? message : new TextDecoder().decode(message);
-    } catch {
-      return;
-    }
+    const now = Date.now();
+    player.lastSeen = now;
+    const text = typeof message === "string" ? message : new TextDecoder().decode(message);
     if (text === "ping" || text === '{"type":"ping"}') {
-      try {
-        ws.send("pong");
-      } catch {
-        /* ignore */
-      }
+      ws.send("pong");
       return;
     }
-
-    let action: unknown;
+    let action: ClientAction | { type: "continue" } | { type: "leave" };
     try {
       action = JSON.parse(text);
+      if (!action || typeof action.type !== "string") throw new Error();
     } catch {
       this.whisper(ws, "指令格式错误");
       return;
     }
-    try {
-      applyAction(this.game, attachment.id, action as never);
-      const isMove = Boolean(action && typeof action === "object" && (action as { type?: string }).type === "move");
-      const now = Date.now();
-      if (!isMove || now - this.lastMovePersist >= 1000) {
-        await this.persist();
-        if (isMove) this.lastMovePersist = now;
+    if (action.type === "leave") {
+      this.retire(ws, 1000);
+      this.release([player], "leave", now);
+    } else if (action.type === "continue") {
+      this.beginCountdown(now);
+      if (!this.meta.startAt) return this.whisper(ws, "需要两位真人在线才能继续");
+    } else if (action.type === "ready" || action.type === "start") {
+      return this.whisper(ws, "请等待双方在线后自动倒计时开局");
+    } else {
+      try {
+        applyAction(this.game, player.id, action);
+        // 道具击退最后一只鬼也会直接回大厅。
+        if (this.game.status === "lobby") this.meta.waitForContinue = true;
+      } catch (error) {
+        return this.whisper(ws, error instanceof Error ? error.message : "操作失败");
       }
-      this.broadcast();
-      await this.scheduleTick();
-    } catch (error) {
-      this.whisper(ws, error instanceof Error ? error.message : "操作失败");
     }
+    if (action.type !== "move" || now - this.lastMovePersist >= LOGIC_TICK_MS) {
+      await this.persist();
+      if (action.type === "move") this.lastMovePersist = now;
+    }
+    this.broadcast();
+    await this.schedule();
+  }
+
+  private disconnect(player: PlayerState, now: number): void {
+    player.connected = false;
+    player.lastSeen = now;
+    player.ready = false;
+    player.moveDx = 0;
+    player.moveDy = 0;
+    player.moveTarget = null;
+    this.meta.startAt = 0;
+    if (!this.humans().some(p => p.connected)) this.meta.emptySince = now;
+    pushLog(this.game, `${player.name} 掉线了（${GRACE_MS / 1000} 秒内可重连）`);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.ready;
-    const attachment = ws.deserializeAttachment() as Attachment | null;
-    if (attachment?.id) {
-      const player = this.game.players.find((p) => p.id === attachment.id);
-      if (player) {
-        // 同一玩家可能还有别的标签页连接
-        const others = this.state.getWebSockets().filter((other) => other !== ws);
-        const stillConnected = others.some((other) => {
-          try {
-            return (other.deserializeAttachment() as Attachment)?.id === player.id;
-          } catch {
-            return false;
-          }
-        });
-        if (!stillConnected) {
-          player.connected = false;
-          player.lastSeen = Date.now();
-          // 掉线立即停止移动，避免保持最后方向一直滑行
-          player.moveDx = 0;
-          player.moveDy = 0;
-          this.game.log.unshift(`${player.name} 掉线了（${Math.round(GRACE_MS / 1000)} 秒内可重连）`);
-        }
-      }
-    }
+    const id = socketId(ws);
+    // Hibernation WebSocket 需要回复关闭帧，否则对端可能一直等到 TCP 超时才触发重连。
+    try { ws.close(1000); } catch { /* 连接已关闭 */ }
+    const player = this.humans().find(p => p.id === id && p.connected);
+    if (!player) return;
+    // 旧 socket 可能已从运行时列表移除，但 close 事件晚于重连才派发。
+    if (this.state.getWebSockets().some(other => other !== ws && other.readyState === 1 && socketId(other) === id)) return;
+    this.disconnect(player, Date.now());
     await this.persist();
     this.broadcast();
-    await this.scheduleHousekeeping();
+    await this.schedule();
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
     await this.webSocketClose(ws);
   }
 
-  /**
-   * alarm 驱动的主循环（每 200ms 唤醒一次）：
-   * - 游戏中且有人在线：每秒执行一次完整逻辑 tick；其间每次唤醒只做位置同步（syncMovement）并广播，让移动更顺滑
-   * - 游戏中全员离线：宽限期内暂停走秒，超时后保持暂停（重连即恢复）
-   * - 大厅/已结束且无人在线：超时后清空房间释放资源
-   */
+  /** 对照仍存活的连接，并在到期时释放离线席位，包括仅剩一人在线的大厅。 */
+  private syncConnections(now: number): boolean {
+    const live = new Set(this.state.getWebSockets().filter(ws => ws.readyState === 1).map(socketId));
+    let changed = false;
+    const humans = this.humans();
+    for (const player of humans) {
+      if (player.connected && !live.has(player.id)) {
+        this.disconnect(player, now);
+        changed = true;
+      }
+    }
+    const expired = humans.filter(p => !p.connected && now - (p.lastSeen ?? 0) >= GRACE_MS);
+    if (expired.length) this.release(expired, "expired", now);
+    return changed || expired.length > 0;
+  }
+
   async alarm(): Promise<void> {
     await this.ready;
+    if (!this.game.roomId) return;
     const now = Date.now();
-    const sockets = this.state.getWebSockets();
-
-    const expiredSeats = this.expireDisconnectedPlayers(now);
-
-    if (this.game.status === "playing") {
-      if (sockets.length > 0) {
-        const shouldTick = this.lastLogicAt === 0 || now - this.lastLogicAt >= LOGIC_TICK_MS - 50;
-        if (shouldTick) {
-          this.lastLogicAt = now;
-          tick(this.game, now);
-          await this.persist();
-          this.lastMovePersist = now;
-        } else {
-          syncMovement(this.game, now);
-          if (now - this.lastMovePersist >= LOGIC_TICK_MS) {
-            await this.persist();
-            this.lastMovePersist = now;
-          }
-        }
-        this.broadcast();
-        if (this.game.status === "playing") {
-          await this.state.storage.setAlarm(now + MOVE_SYNC_MS);
-        } else {
-          this.lastLogicAt = 0;
-        }
-      } else {
-        // 全员离线：暂停走秒；如有过期席位则先持久化释放结果。
-        if (expiredSeats) {
-          await this.persist();
-          this.broadcast();
-        }
-        await this.state.storage.setAlarm(now + PAUSE_CHECK_MS);
-      }
+    const changed = this.syncConnections(now);
+    if (this.meta.emptySince !== null && now - this.meta.emptySince >= EMPTY_RESET_MS) {
+      this.game = createMatch("");
+      this.meta = newMeta();
+      await this.state.storage.deleteAll();
       return;
     }
-
-    this.lastLogicAt = 0;
-    // 非游戏中：无人在线时安排清理
-    if (sockets.length === 0) {
-      const lastSeen = Math.max(0, ...this.game.players.map((p) => p.lastSeen ?? 0));
-      const idleFor = now - lastSeen;
-      if (this.game.players.length === 0 || idleFor > EMPTY_RESET_MS) {
-        const roomId = this.game.roomId;
-        this.game = createMatch(roomId);
-        this.game.log.unshift("房间长时间无人，已自动清理");
-        await this.state.storage.deleteAll();
+    if (this.meta.startAt) {
+      if (now >= this.meta.startAt) {
+        this.meta.startAt = 0;
+        const humans = this.humans();
+        if (humans.length === 2 && humans.every(p => p.connected)) {
+          for (const p of humans) p.ready = true;
+          applyAction(this.game, humans[0].id, { type: "start" });
+          this.lastLogicAt = 0;
+        }
         await this.persist();
-        return;
       }
-      await this.state.storage.setAlarm(now + Math.min(EMPTY_RESET_MS - idleFor, 5 * 60_000));
-    }
-    if (expiredSeats) {
+      this.broadcast();
+    } else if (this.game.status === "playing" && this.humans().some(p => p.connected)) {
+      const shouldTick = this.lastLogicAt === 0 || now - this.lastLogicAt >= LOGIC_TICK_MS - 50;
+      if (shouldTick) {
+        this.lastLogicAt = now;
+        tick(this.game, now);
+        if (this.game.status !== "playing") this.meta.waitForContinue = true;
+      } else {
+        syncMovement(this.game, now);
+      }
+      if (shouldTick || changed || now - this.lastMovePersist >= LOGIC_TICK_MS) {
+        await this.persist();
+        this.lastMovePersist = now;
+      }
+      this.broadcast();
+    } else if (changed) {
       await this.persist();
       this.broadcast();
     }
+    await this.schedule(true);
   }
 
-  /** 清除超过 60 秒重连宽限期的离线真人席位（AI 不参与），允许新的队友加入。 */
-  private expireDisconnectedPlayers(now: number): boolean {
-    const expired = this.game.players.filter(
-      (player) =>
-        !player.isAI &&
-        player.connected === false &&
-        typeof player.lastSeen === "number" &&
-        now - player.lastSeen > GRACE_MS,
-    );
-    if (expired.length === 0) return false;
-    releaseExpiredSeats(this.game, new Set(expired.map((player) => player.id)));
-    return true;
-  }
-
-  private async scheduleTick(): Promise<void> {
-    if (this.game.status !== "playing") return;
-    if (this.state.getWebSockets().length === 0) return;
-    const current = await this.state.storage.getAlarm();
+  /** 共用一个 DO alarm，优先唤醒最近的倒计时、走秒、席位释放或空房清理。 */
+  private async schedule(fromAlarm = false): Promise<void> {
     const now = Date.now();
-    if (current === null || current > now + MOVE_SYNC_MS) {
-      await this.state.storage.setAlarm(now + MOVE_SYNC_MS);
+    const humans = this.humans();
+    let next = Infinity;
+    if (this.meta.startAt) {
+      next = this.meta.startAt - (this.countdown(now) - 1) * 1000;
+    }
+    if (this.game.status === "playing" && humans.some(p => p.connected)) next = now + MOVE_SYNC_MS;
+    for (const player of humans) {
+      if (!player.connected) next = Math.min(next, (player.lastSeen ?? now) + GRACE_MS);
+    }
+    if (this.meta.emptySince !== null) next = Math.min(next, this.meta.emptySince + EMPTY_RESET_MS);
+    const current = await this.state.storage.getAlarm();
+    if (next === Infinity) {
+      if (current !== null) await this.state.storage.deleteAlarm();
+    } else if (fromAlarm || current === null || current > next) {
+      await this.state.storage.setAlarm(Math.max(now + 1, next));
     }
   }
 
-  private async scheduleHousekeeping(): Promise<void> {
-    if (this.state.getWebSockets().length > 0) return;
-    if (this.game.status === "playing") {
-      // 游戏中断线：给宽限期，之后 alarm 走暂停逻辑
-      const current = await this.state.storage.getAlarm();
-      const target = Date.now() + PAUSE_CHECK_MS;
-      if (current === null || current > target) await this.state.storage.setAlarm(target);
-      return;
-    }
-    const target = Date.now() + GRACE_MS;
-    const current = await this.state.storage.getAlarm();
-    if (current === null || current > target) await this.state.storage.setAlarm(target);
+  private countdown(now: number): number {
+    return this.meta.startAt ? Math.max(1, Math.ceil((this.meta.startAt - now) / 1000)) : 0;
   }
 
   private whisper(ws: WebSocket, message: string): void {
-    try {
-      ws.send(JSON.stringify({ type: "error", message }));
-    } catch {
-      /* 连接已关闭 */
-    }
+    try { ws.send(JSON.stringify({ type: "error", message })); } catch { /* 已关闭 */ }
   }
 
   private async persist(): Promise<void> {
-    await this.state.storage.put("game", this.game);
+    await this.state.storage.put({ game: this.game, meta: this.meta });
   }
 
   private broadcast(): void {
-    const message = JSON.stringify({ type: "state", state: this.game });
-    for (const socket of this.state.getWebSockets()) {
-      try {
-        socket.send(message);
-      } catch {
-        /* 已关闭的连接 */
-      }
+    const { rngState, players, ...game } = this.game;
+    const state: PublicMatchState = {
+      ...game,
+      players: players.map(({ token, lastSeen, ...player }) => player),
+      countdown: this.countdown(Date.now()),
+      matched: Boolean(this.meta.seats),
+    };
+    const message = JSON.stringify({ type: "state", state });
+    for (const ws of this.state.getWebSockets()) {
+      const id = socketId(ws);
+      if (!state.players.some(p => p.id === id && p.connected)) continue;
+      try { ws.send(message); } catch { /* 已关闭 */ }
     }
   }
 }
