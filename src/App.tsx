@@ -1,3 +1,6 @@
+import "./styles.css";
+import { useFirstNight } from "./components/useFirstNight";
+import { MoonRoom } from "./components/MoonRoom";
 import { useEffect, useRef, useState } from "react";
 import Phaser from "phaser";
 import { GameScene } from "./game/GameScene";
@@ -233,6 +236,7 @@ export default function App() {
   const myDorm: DormState | undefined = s && me?.dormId ? s.dorms.find((d) => d.id === me.dormId) : undefined;
   const alive = Boolean(me?.alive);
   const inPickPhase = Boolean(s && s.status === "playing" && (s.pickLeft ?? 0) > 0);
+  const classicGuide = useFirstNight("classic", !!s && !s.duo && s.status === "playing" && s.wave === 1);
   const canAct = Boolean(s && s.status === "playing" && alive && myDorm?.status === "active");
   /** 是否已上床：上床后本关内不可自由移动（仍可建造/升级/使用道具），过关后恢复 */
   const myInBed = Boolean(me?.inBed);
@@ -275,9 +279,12 @@ export default function App() {
       scene.selfId = me?.id;
       scene.setState(s, viewDormId, selection ? { ...selection, preview: previewKind } : null);
     }
-    const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
-    fresh.forEach((l) => seenLogs.current.add(l));
-    fresh.slice(-3).forEach((l) => pushToast(l));
+    // 双人 HUD 自带最新事件和守夜记录，避免弹层遮住耐久和技能。
+    if (!s.duo) {
+      const fresh = s.log.filter((l) => !seenLogs.current.has(l)).reverse();
+      fresh.forEach((l) => seenLogs.current.add(l));
+      fresh.slice(-3).forEach((l) => pushToast(l));
+    }
     if (s.dropSeq !== lastDropSeq.current && s.lastDrops.length > 0) {
       lastDropSeq.current = s.dropSeq;
       setDrop({ seq: s.dropSeq, drops: s.lastDrops });
@@ -576,20 +583,7 @@ export default function App() {
   if (!s) {
     return (
       <main className="shell entry-shell">
-        <Header conn={conn} detail={connDetail} />
-        <section className="entry-hero">
-          <div className="entry-copy">
-            <span className="entry-kicker"><i /> CO-OP NIGHT DEFENSE</span>
-            <h2>把夜晚守到天亮</h2>
-            <p>和队友住进同一间宿舍，分配资源、搭建防线，一起迎接不断进化的猛鬼。</p>
-            <div className="entry-features">
-              <span><b>02</b> 真人协作</span><span><b>01</b> 双人宿舍</span><span><b>∞</b> 无尽挑战</span>
-            </div>
-          </div>
-          <div className="entry-emblem" aria-hidden="true">
-            <span className="emblem-orbit orbit-one" /><span className="emblem-orbit orbit-two" /><span className="emblem-core"><span className="emblem-glyph">守</span></span>
-          </div>
-        </section>
+        <MoonRoom />
         {conn === "reconnecting" ? (
           <section className="panel queue-panel">
             <h2>正在恢复原对局</h2>
@@ -599,7 +593,6 @@ export default function App() {
           <Entrance busy={busy} error={lobbyError} queueUntil={queueUntil}
             cancel={() => cancelQueue.current?.()} enter={enter} />
         )}
-        <footer>双人躺平：猛鬼进化 · 双人守夜 · 服务端权威结算</footer>
       </main>
     );
   }
@@ -643,40 +636,20 @@ export default function App() {
   const doorUpgradeBlocked = !myDorm || myDorm.doorHp <= 0 || myDorm.coins < doorUpgradeCost(myDorm.doorLevel);
   const bedUpgradeBlocked = !myDorm || myDorm.coins < bedUpgradeCost(myDorm.bedLevel);
 
+  const duoBattle = s.duo && s.status !== "lobby";
+  const shell = s.status === "lobby" ? "shell match-shell lobby-shell" : "shell match-shell";
   return (
-    <main className={`shell match-shell${s.duo && s.status !== "lobby" ? " duo-match" : ""}`}>
-      <Header conn={conn} detail={connDetail} onLeave={leave} room={s.roomId} />
+    <main className={duoBattle ? "duo-match" : shell}>
+      {!duoBattle && <Header conn={conn} detail={connDetail} onLeave={leave} room={s.roomId} />}
 
       {s.status === "lobby" ? (
         <section className="panel lobby-panel lobby-screen">
           <Lobby state={s} selfId={selfId} proceed={() => clientRef.current?.send({ type: "continue" })} />
-          {s.duo ? (
-            <div className="how-to-play">
-              <b>两个人，一间宿舍，守到天亮</b>
-              <p>金币各自花，床、门和建筑一起用。开局试试一人升床，一人点门边的空位建连发炮塔。</p>
-              <small>两人在 3 秒内先后释放技能可触发合击。倒下后仍能支援搭档，守住双人床就有机会翻盘。</small>
-            </div>
-          ) : (
-          <div className="how-to-play">
-            <b>六宿舍守夜怎么玩？</b>
-            <ol>
-              <li>六间宿舍大小与形状各不相同（L 形 / T 形等异形房间），每间都由围墙完整围起且只开一扇门——门就是猛鬼进攻的位置；围墙围起来的每一格（双人床两格除外）都能建造任意建筑，围墙与房门不可建造；每间宿舍各自拥有独立的金币、闪电、科技、房门、床铺与建筑，同宿舍的两个人共享全部资源。地图更大，镜头会跟随你的角色移动。</li>
-              <li>每关开局（含第一关）预留 30 秒准备：所有角色出生在走廊，点击地图任意位置（手机触屏）或用 WASD / 方向键（电脑）移动，走进想住的宿舍并走到床边点击「上床休息」才算入住；只有上床后才能建造 / 升级 / 拆除，上床前只能移动和拾取奖励。</li>
-              <li>开局瞬间走廊就会刷新本关奖励（金币 / 闪电 / 维修 / 科技 / 防御塔 / 道具），走到奖励旁点击奖励拾取并计入你所在宿舍（不会自动拾取）；每人每关有拾取额度，AI 伙伴也会竞争。</li>
-              <li>经济循环：床每秒产出基础金币，升级床只提高每秒金币；用金币购买游戏机产出闪电，闪电满 20 可购买矿石机，矿石机产出金币并可升级；激光炮等高等级武器还需要科技点。</li>
-              <li>房门升级增加耐久上限并回满，Lv{DOOR_BUFF_LEVEL} 解锁铁壁（减伤 15%）、Lv{DOOR_BUFF_LEVEL + 2} 强化为减伤 30%；床耐久低，主要靠房门与防御塔抵挡。猛鬼在门外走廊撞门，门破后闯入拆建筑；残血会撤回出生点回血（有冷却）。</li>
-              <li>每关还会随机开放 2~4 间扩建房间（房间形状、大小和房门位置每关都不一样）。有人走进房间才会铺床；准备结束还没人住的房间会收回床铺，猛鬼只会攻击有人的宿舍。</li>
-              <li>建筑升级按曲线成长：炮塔 Lv1→Lv5 每秒伤害 12→100、射程 3.5→5.5 格，Lv3 / Lv5 各解锁一个特效。上床后点击建筑可看到射程圈（虚线是升级后的范围）和「当前 → 下一级」的属性对比。</li>
-              <li>上床后点击自己宿舍的房门、双人床或任意非床地板格可升级 / 建造 / 拆除；也可以点击已无人存活（失守）宿舍的建筑拆除，返还归自己宿舍。击退全部猛鬼后所有人回到大厅重生，任一人点击「一起守夜」即可进入下一关倒计时。</li>
-            </ol>
-            <small>每关结束（击退全部猛鬼）后，所有宿舍的局内资源、建筑、床铺与房门等级、背包重置，所有角色回到大厅重生，并发放击退奖励。</small>
-          </div>
-          )}
         </section>
       ) : s.duo ? (
         <DuoMatch
           state={s} selfId={selfId} connected={conn === "connected"} canBuild={canBuild && conn === "connected"}
-          mountRef={mountRef} selection={selection} setPreview={setPreviewKind}
+          mountRef={mountRef} onLeave={leave} selection={selection} setPreview={setPreviewKind}
           selectCell={handleCellClick} clear={() => setSelection(null)} act={act}
         />
       ) : (
@@ -769,15 +742,7 @@ export default function App() {
                   {viewDorm ? `${viewDorm.name} · 房间 #${s.roomId}` : `走廊 · 房间 #${s.roomId}`}
                 </h2>
                 <span>
-                  {inPickPhase
-                    ? `准备阶段 ${s.pickLeft} 秒：走进想住的宿舍并走到床边点击上床${
-                        myDorm
-                          ? `（已进入 ${myDorm.name}${myInBed ? " · 已上床" : "，走到床边点击上床"}）`
-                          : "（当前在走廊）"
-                      }`
-                    : myDorm
-                      ? `同宿舍共享资源 · 建筑 ${myDorm.buildings.length}/${MAX_BUILDINGS} · 本宿舍被 ${s.ghosts.filter((g) => g.targetDormId === myDorm.id && g.hp > 0).length} 只猛鬼锁定`
-                      : "你尚未入住宿舍，请走进你的宿舍并走到床边点击上床"}
+                  {myDorm ? `建筑 ${myDorm.buildings.length}/${MAX_BUILDINGS} · 同宿舍共享资源` : "选择一间宿舍"}
                 </span>
               </div>
               <span className={`tag ${s.status}`}>
@@ -794,35 +759,19 @@ export default function App() {
                     : "等待开局"}
               </span>
             </div>
-            {inPickPhase && (
-              <div className="pick-banner" role="status">
-                <b>准备阶段 {s.pickLeft} 秒</b>
-                <span>
-                  {myInBed
-                    ? `你已在 ${myDorm?.name ?? "宿舍"} 上床，准备结束后猛鬼来袭`
-                    : myDorm
-                      ? `你已进入 ${myDorm.name}：走到床边点击「上床休息」才算入住、才能建造；${isTouch ? "点击地图" : "WASD / 方向键或点击地图"}走出房门可换房`
-                      : `${isTouch ? "点击地图" : "用 WASD / 方向键或点击地图"} 从走廊走进任意一间宿舍，再走到床边点击上床；走到走廊奖励旁点击奖励拾取`}
-                </span>
-              </div>
-            )}
             <div className="canvas" ref={mountRef} />
             {s.status === "playing" && alive && (
               <div className={`move-bar ${myInBed ? "locked" : ""}`}>
                 {myInBed ? (
                   <span className="bed-lock">
-                    已上床 · 本关内不可自由移动；点击自己宿舍的房门 / 双人床 / 任意非床地板格建造或升级，也可点击已失守宿舍的建筑拆除（过关后回大厅重生）
+                    已上床{classicGuide && !selection && " · 点门或床升级，点空地建造"}
                   </span>
                 ) : (
                   <>
                     <div className="move-text">
                       <span className="move-hint">
-                        {isTouch ? "点击地图任意位置移动" : "WASD / 方向键 或 点击地图移动"}
-                        {inPickPhase
-                          ? " · 走进想住的宿舍 → 走到床边点击上床（上床前只能移动；走到奖励旁点击奖励拾取）"
-                          : !myDorm
-                            ? " · 走进你的宿舍并走到床边点击上床"
-                            : " · 走到床边点击「上床休息」后才能建造；走到走廊奖励旁点击奖励拾取"}
+                        {isTouch ? "轻点地图移动" : "点击地图或用方向键 / WASD"}
+                        {classicGuide && (!myDorm ? " · 走进宿舍" : nearBed ? " · 上床后即可建造，本关将不能移动" : " · 先走到床边")}
                       </span>
                       {myDorm && (
                         <button
@@ -1069,21 +1018,13 @@ export default function App() {
                 {summonCount > 0 ? ` · 召唤物 ${summonCount} 只` : ""}
                 {inPickPhase ? "（准备结束后来袭）" : ""}
               </span>
-              <span>击退全部猛鬼：所有人回到大厅重生，双方再准备开始下一关；团队能量 +1、深渊碎片 +1（跨关累计、全队共享），并重置局内资源；下一关扩建房间重新随机</span>
             </div>
-            <p className="map-hint">
-              {alive
-                ? myInBed
-                  ? "你已上床：点击自己宿舍的房门 / 双人床 / 任意非床地板格可升级或建造；点击已无人存活（失守）宿舍的建筑可拆除，返还归自己宿舍。"
-                  : `${isTouch ? "点击地图任意位置" : "WASD / 方向键 或 点击地图"}移动${inPickPhase ? "，走进想住的宿舍并走到床边点击上床" : "，走到床边点击上床"}；走到走廊奖励旁点击奖励拾取（不会自动拾取，每人每关 ${myQuota} 件）。`
-                : "你已阵亡，点击地图上任意宿舍（或下方总览卡片）可切换观战视角。"}
-            </p>
 
             <section className="ground-loot panel">
               <div className="game-title">
                 <h3>走廊公共奖励</h3>
                 <small>
-                  每关开局瞬间刷新在房间外走廊，先到先得；走到奖励旁<strong>点击奖励</strong>拾取并计入你所在宿舍（需先走进宿舍，不会自动拾取）。每人每关最多 {myQuota} 件（每 3 关 +1），AI 伙伴也会竞争。
+                  {myInBed ? "上床后无法拾取" : "入住宿舍后，靠近奖励并点击拾取"} · 每人限 {myQuota} 件
                 </small>
               </div>
               <div className="loot-legend">
@@ -1483,7 +1424,7 @@ export default function App() {
         ))}
       </div>
 
-      <footer>服务端权威结算 · {s.duo ? "双人宿舍 · 连续守夜" : "六宿舍 · 多鬼 · 双真人 + 四 AI"} · Cloudflare Workers + Durable Objects · 不含真实付费</footer>
+      {!s.duo && s.status !== "lobby" && <footer>六宿舍 · 双真人 + 四 AI · 不含真实付费</footer>}
     </main>
   );
 }
@@ -1502,11 +1443,9 @@ function Header({
   return (
     <header>
       <div>
-        <div className="eyebrow">CO-OP SURVIVAL · PIXEL DEFENSE</div>
         <h1>
           双人躺平 <span>· 猛鬼进化</span>
         </h1>
-        <p>同床共建，双人守夜，一起抵御不断进化的猛鬼。</p>
       </div>
       <div className="head-right">
         <div className={conn === "connected" ? "online" : "offline"}>

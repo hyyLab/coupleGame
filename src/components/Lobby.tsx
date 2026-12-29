@@ -1,3 +1,4 @@
+import { Pixel } from "./MoonRoom";
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { invitationLink, invitationRoom } from "../game/session";
@@ -43,20 +44,29 @@ export function Entrance({ busy, error, queueUntil, cancel, enter }: EntrancePro
             <input disabled={busy} value={name} maxLength={12} onChange={e => setName(e.target.value)} />
           </label>
           {mode === "home" ? (
-            <div className="entry-buttons">
-              <button disabled={busy} onClick={() => go("create")}>邀请搭档一起玩</button>
-              <button disabled={busy} className="secondary" onClick={() => go("match")}>快速匹配</button>
-              <button disabled={busy} className="entry-link" onClick={() => setMode("manual")}>输入房间号</button>
+            <div className="entry-buttons" role="group" aria-label="选择进入方式">
+              <button data-entry="invite" disabled={busy} onClick={() => go("create")}>
+                <Pixel name="invite" />
+                <span>邀请搭档一起玩</span><small>创建房间 · 分享二维码</small>
+              </button>
+              <button data-entry="match" disabled={busy} className="secondary" onClick={() => go("match")}>
+                <Pixel name="match" />
+                <span>快速匹配</span><small>寻找在线真人搭档</small>
+              </button>
+              <button data-entry="code" disabled={busy} className="entry-link" onClick={() => setMode("manual")}>
+                <Pixel name="code" />
+                <span>输入房间号</span><small>已有邀请 · 5 位房号</small>
+              </button>
             </div>
           ) : (
             <form className="entry-buttons" onSubmit={e => { e.preventDefault(); go("join"); }}>
               {mode === "manual" && (
                 <label>房间号
-                  <input required autoFocus value={code} maxLength={5} placeholder="输入 5 位房间号"
+                  <input required autoFocus disabled={busy} autoCapitalize="characters" spellCheck={false} pattern="[A-Z0-9]{5}" title="请输入 5 位字母或数字" value={code} maxLength={5} placeholder="输入 5 位房间号"
                     onChange={e => setCode(e.target.value.trim().toUpperCase())} />
                 </label>
               )}
-              <button type="submit" disabled={busy}>一起守夜</button>
+              <button type="submit" disabled={busy || code.length !== 5}>一起守夜</button>
               <button type="button" className="entry-link" disabled={busy} onClick={() => {
                 history.replaceState(null, "", location.pathname);
                 setCode("");
@@ -122,9 +132,9 @@ export function Lobby({ state, selfId, proceed }: {
     <>
       <div className="game-title lobby-title">
         <div>
-          <h2>{title} · 房间 #{state.roomId}</h2>
+          <h2>{title} <mark>#{state.roomId}</mark></h2>
           <span>{state.duo
-            ? "两人到齐后倒计时 3 秒，自动上床。每人有 80 金币，一起升级宿舍。"
+            ? "两人到齐后倒计时 3 秒，自动入住双人宿舍。"
             : <>第 {state.wave} 关 · 两人到齐后倒计时 3 秒。开局后有 30 秒走进宿舍，到床边点击「上床休息」。</>}
           </span>
         </div>

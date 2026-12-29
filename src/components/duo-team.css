@@ -1,144 +1,302 @@
-/* 双人模式沿用大厅色板。协作与强化在战场外，不截获画布点按。 */
-.duo-match .duo-team, .duo-match .duo-boons {
+/* 主画面始终分为顶栏、资源栏、战场和操作区。仅主动打开的记录允许内滚。 */
+.duo-match {
+  --gap: clamp(8px, 1.4vh, 16px);
+  --pad: clamp(10px, 1.6vh, 18px);
+  --row: minmax(0, 1fr);
   display: grid;
-  gap: 8px;
-  color: #b5cbe0;
-  font-size: 12px;
-  line-height: 1.45;
+  height: 100vh;
+  height: 100dvh;
+  max-width: 1800px;
+  margin: auto;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right))
+    max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
+  grid-template-columns: minmax(0, 1fr) clamp(360px, 30vw, 480px);
+  grid-template-rows: 50px auto var(--row);
+  grid-template-areas: "bar bar" "hud dock" "stage dock";
+  gap: var(--gap);
+  font-size: 14px;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
-.duo-team-head {
+.duo-match :is(button, [tabindex]):focus-visible { outline: 2px solid var(--coin); outline-offset: 1px; }
+.duo-match button { font-size: 14px; }
+.duo-match small { display: block; color: var(--dim); font-weight: 550; font-size: 12px; }
+.duo-match button small { color: inherit; font-size: 12px; margin-top: 2px; }
+.duo-match :is(.duo-line, .duo-bar, .duo-threat, .duo-crisis, .duo-message) {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
+  gap: 8px;
 }
-.duo-team-head strong { font-size: 14px; color: var(--night-blue); }
-.duo-team-head .is-linked, .duo-boons strong, .duo-boon-choice b { color: var(--night-gold); }
-.duo-team button, .duo-boons button, .duo-results button, .duo-slots .loot-legend button {
-  min-height: 44px;
+.duo-bar { grid-area: bar; flex-wrap: nowrap; padding: 0; border: 0; justify-content: start; }
+.duo-match .duo-bar h1 { margin: 0 auto 0 0; color: var(--coin); font-size: 22px; letter-spacing: .04em; }
+.duo-match .duo-bar small { display: inline; }
+.duo-bar b, .duo-bar time { font-size: 16px; font-weight: 800; white-space: nowrap; }
+.duo-bar time { color: var(--coin); margin-inline: 12px; }
+.duo-bar strong { color: var(--warning); }
+.duo-match .duo-bar button { padding: 3px 12px; }
+.duo-match button.leave-duo { color: #ffbfbd; }
+.duo-hud, .duo-dock, .duo-match .game-stage, .duo-team, .duo-build, .duo-boons, .duo-results {
   min-width: 0;
-  padding: 6px 5px;
-  font-size: 12px;
-  line-height: 1.4;
+  min-height: 0;
+  display: grid;
 }
-.duo-skill-row, .duo-signals {
+.duo-hud, .duo-match .game-stage, .duo-team, .duo-build, .duo-boons, .duo-results {
+  background: var(--plum);
+  border: 1px solid var(--rim);
+  border-radius: var(--round);
+  box-shadow: var(--shelf);
+}
+.duo-hud { grid-area: hud; grid-template-columns: .92fr 1fr 1fr 1.08fr; padding: 10px 0; }
+.duo-hud > div {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-width: 0;
+  gap: 2px;
+  padding: 0 6%;
+  border-right: 1px solid #594062;
+}
+.duo-hud b { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(14px, 1.5vw, 21px); }
+.duo-hud .partner { border-right: 0; }
+.duo-hud .wallet :is(b, small) { color: var(--coin); }
+.duo-hud .wallet b { animation: coin-arrival .24s ease-out; }
+@keyframes coin-arrival { 40% { transform: translateY(-2px); color: white; } }
+.duo-hud .partner small:first-child, .duo-hud .wallet small:last-child { color: var(--mint); }
+.duo-hud .low :is(small:first-child, b) { color: var(--warning); }
+.duo-hud meter { display: block; border: none; width: 90%; height: 10px; background: #201631; border-radius: 4px; }
+.duo-hud meter::-webkit-meter-bar { height: 7px; border: 0; background: #201631; }
+.duo-hud meter::-webkit-meter-optimum-value { background: var(--meter, var(--mint)); }
+.duo-hud meter::-moz-meter-bar { background: var(--meter, var(--mint)); }
+.duo-hud .low { --meter: var(--warning); }
+
+/* 保持 Phaser 的原始比例，竖屏只裁两侧的空地。 */
+.duo-match .game-stage {
+  grid-area: stage;
+  padding: 0;
+  grid-template-rows: auto var(--row) auto;
+  background: #241a38;
+}
+.duo-match .game-stage:has(+ .duo-results) { grid-template-rows: var(--row); }
+.duo-match .duo-threat { padding: 10px 14px; background: #402c57; color: var(--moon); }
+.duo-threat b { color: var(--cream); }
+.duo-threat span, .duo-threat strong { margin-left: auto; }
+.duo-match .duo-threat.charging { color: #fff2d3; background: #913847; }
+.duo-frame {
+  position: relative;
+  container-type: size;
+  overflow: clip;
+  background: #100e20;
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+}
+.duo-match .canvas {
+  width: min(156cqw, calc(100cqh * 36 / 22));
+  max-width: none;
+  aspect-ratio: 36 / 22;
+  height: auto;
+  border: none;
+  border-radius: 0;
+  margin: 0;
+  box-shadow: none;
+}
+.duo-match .canvas canvas { margin: 0 !important; }
+.duo-message { padding: 3px 12px; min-height: 48px; justify-content: center; }
+.duo-message > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.night-guide, .history-picks b, .duo-message .duo-picks { color: var(--coin); }
+.duo-message .duo-picks { flex: none; }
+.latest-event { color: var(--dim); }
+.duo-match #night-log {
+  position: absolute;
+  inset: 0;
+  padding: 14px;
+  background: #211831f5;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#night-log h2 { margin: 0 0 10px; font-size: 15px; }
+#night-log .history-picks { display: grid; gap: 5px; }
+#night-log p { margin: 8px 0; color: var(--dim); }
+.duo-message:has(.duo-crisis) { background: #703042; }
+.duo-match .duo-crisis { width: 100%; justify-content: space-between; color: #ffe6d5; }
+.duo-crisis span { display: block; }
+.duo-match .duo-crisis button { background: var(--mint); box-shadow: none; border-color: #caffdf; }
+
+/* 同一格切换宿舍、建造、升级、三选一，避免操作面板切换时推开技能。 */
+.duo-dock { grid-area: dock; grid-template-rows: minmax(168px, 1fr) minmax(184px, 1.12fr); gap: var(--gap); }
+.duo-build, .duo-boons, .duo-team, .duo-results {
+  padding: var(--pad);
+  gap: var(--gap);
+}
+.duo-build, .duo-boons { grid-template-rows: minmax(48px, 1fr) minmax(94px, 2fr); background: var(--wood); border-color: var(--timber); }
+.duo-line { justify-content: space-between; }
+.duo-upgrades, .duo-slots, .duo-shop, .duo-skill-row, .duo-choices, .duo-signals, .duo-replay {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: var(--gap);
 }
-.duo-signals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.duo-skill-row button {
-  position: relative;
-  overflow: hidden;
-  min-height: 56px;
-  font-size: 14px;
+.duo-match .duo-dock button { padding: 4px; }
+.duo-match .duo-upgrades button[data-selected=true] { outline: 2px solid var(--coin); }
+.duo-slots { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.duo-match .duo-slots button {
+  border: 1px dashed #b67869;
+  background: #382333;
+  box-shadow: none;
+  color: #edc2ad;
+  font-size: 13px;
 }
-.duo-skill-row small { display: block; font-size: 11px; font-weight: 600; }
-.duo-team .duo-skill {
+.duo-slots b { color: var(--coin); }
+.duo-match .duo-slots .occupied { background: #884854; color: var(--cream); border: 1px solid #d78678; }
+.duo-shop, .duo-signals { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.duo-shop > small { place-self: center; text-align: center; }
+.duo-shop button::before { display: none; }
+.duo-shop em { color: #ffbaa0; font-style: normal; }
+.duo-inspect { grid-template-rows: auto 1fr auto; }
+.duo-build .duo-line { color: var(--coin); font-size: 16px; }
+.duo-match .duo-build button.back-to-room { padding-inline: 12px; }
+.duo-stats { align-self: center; font-size: 13px; }
+.duo-stats em { font-weight: 700; color: var(--mint); font-style: normal; }
+.duo-stats small { margin-top: 4px; color: #ffd3ba; }
+.duo-build.fallen { display: flex; flex-direction: column; justify-content: center; line-height: 1.65; }
+.duo-build.fallen strong { color: var(--warning); }
+.duo-boons { background: #452e47; border: 1px solid var(--coin); grid-template-rows: auto 1fr; }
+.duo-boons strong, .duo-boon-choice b { color: var(--coin); }
+.duo-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.duo-boon-choice span { display: block; margin-top: 7px; color: var(--cream); font-size: 12px; font-weight: 500; line-height: 1.45; }
+.duo-match .duo-boons button:disabled { opacity: .9; }
+@media (min-width: 901px) and (min-height: 660px) {
+  .duo-choices { grid-template-columns: 1fr; }
+  .duo-match .duo-choices button { display: grid; grid-template-columns: 85px 1fr; align-items: center; text-align: left; padding-inline: 12px; }
+  .duo-boon-choice span { margin: 0; }
+}
+
+/* 技能和消息各有固定位置，合击时高亮施法键。 */
+.duo-team { grid-template-rows: auto minmax(48px,1.25fr) auto minmax(44px,1fr) auto; }
+.duo-team-head { color: var(--dim); }
+.duo-team-head strong { color: var(--moon); font-size: 16px; }
+.duo-team-head .is-linked, .duo-signal-note { color: var(--coin); }
+.duo-skill-row button { position: relative; overflow: hidden; }
+.duo-match .duo-skill {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-color: #7bd9c6;
-  background: linear-gradient(135deg, #167068, #154359);
+  background: #255a57;
+  color: #ccffe5;
+  border-color: #8cdebb;
+  box-shadow: 0 3px #15393c;
 }
-.duo-team .is-rapid {
-  border-color: #e6af6b;
-  background: linear-gradient(135deg, #985733, #70383a);
+.duo-match .duo-skill.is-rapid { background: #933f46; border-color: #f28a66; color: #ffe8b5; box-shadow: 0 3px #511f32; }
+.duo-match .duo-skill-row .is-linked {
+  color: #3d2331;
+  background: var(--coin);
+  border-color: #fff8df;
+  animation: link-pulse .7s infinite alternate;
 }
-.duo-skill-row button.is-linked {
-  border-color: var(--night-gold);
-  color: #fff1bf;
-  background: linear-gradient(135deg, #7e5222, #533518);
-  box-shadow: inset 0 0 0 1px #ffcf74, 0 0 14px #efa93744;
-}
-.duo-skill-row button:disabled, .duo-boons button:disabled { opacity: .83; }
-.duo-skill i { position: absolute; bottom: 0; left: 0; height: 3px; background: #cdeaff; }
-.duo-skill-note, .duo-news, .duo-picks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: center;
-  font-size: 11.5px;
-}
-.duo-skill-note b, .duo-bed-up { color: var(--night-green); }
-.duo-news { min-height: 17px; color: var(--night-gold); }
-.duo-news:empty::before { content: "发送信号，提醒搭档配合"; color: var(--night-muted); }
-.duo-crisis {
-  display: grid;
-  gap: 6px;
-  padding: 9px;
-  border-radius: 9px;
-  color: #ffd5d7;
-  background: #652f395c;
-  border: 1px solid #f8778670;
-}
-.duo-crisis .duo-revive { border-color: #81d7b2; background: #195c4f; }
-.duo-match .duo-boons { border-color: #dba75688; }
-.duo-boons .duo-boon-choice {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  text-align: left;
-  padding: 7px 10px;
-  gap: 12px;
-}
-.duo-boon-choice b { font-size: 13px; }
-.duo-boon-choice span { font-weight: 500; }
-.duo-picks { margin-top: 9px; gap: 5px; color: #acc3d9; }
-.duo-picks span {
-  padding: 4px 7px;
-  border-radius: 7px;
-  background: #372b1d;
-  border: 1px solid #82633b;
-  overflow-wrap: anywhere;
-}
-.duo-picks b, .duo-contribution caption { color: var(--night-gold); }
-.duo-contribution {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.duo-contribution caption { padding: 7px; font-size: 15px; font-weight: 800; }
-.duo-contribution :is(th, td) {
-  border-bottom: 1px solid var(--night-line);
-  padding: 8px 6px;
-  overflow-wrap: anywhere;
-}
-.duo-contribution th:first-child { color: #acc3d9; white-space: nowrap; text-align: left; }
-.duo-contribution tr > :nth-child(2) { color: var(--night-blue); }
-.duo-contribution tr > :nth-child(3) { color: var(--night-green); }
-.duo-match .duo-upgrades .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.duo-slots .loot-legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.duo-match .duo-slots button { min-height: 44px; }
-.duo-match .toasts { bottom: auto; top: max(8px, env(safe-area-inset-top)); }
-.duo-match .toast { padding: 6px 10px; }
+@keyframes link-pulse { to { box-shadow: 0 0 14px #ffcc7688; } }
+.duo-match .duo-skill-row button:disabled { opacity: .9; }
+.duo-skill i { position: absolute; bottom: 0; left: 0; height: 4px; background: currentColor; }
+.duo-skill-note, .duo-news { font-size: 12px; color: var(--dim); min-height: 17px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.duo-skill-note b, .duo-bed-up { color: var(--mint); }
+.duo-news:empty::before { content: "轻点上方信号，提醒搭档配合"; }
+.duo-match button.duo-signal-bed { color: var(--coin); }
+.duo-match button.duo-signal-door { color: var(--mint); }
+.duo-match button.duo-signal-combo { color: #ffbfcc; }
 
-@media (max-width: 760px) {
-  .match-shell.duo-match { gap: 7px; padding-top: 7px; }
-  .duo-match .toasts { right: auto; left: 10px; max-width: calc(100vw - 125px); gap: 3px; }
-  .duo-match .toast { font-size: 11px; }
-  .duo-match .resource-hud > div { min-height: 42px; padding: 5px 7px; }
-  .duo-match .stage-players { padding-top: 5px; }
-  .duo-match .stage-hint { padding: 3px; margin-top: 5px; }
-  .duo-match .stage-hint span { white-space: normal; }
-  .duo-match .action-columns > .panel { padding: 9px; }
-  .duo-match .duo-team, .duo-match .duo-boons { gap: 5px; }
-  .duo-match .duo-skill-row button { min-height: 49px; font-size: 13px; }
-  .duo-match .duo-team-head { font-size: 11px; }
-  .duo-match .duo-team-head strong { font-size: 12px; }
-  .duo-match .duo-skill-note, .duo-match .duo-news { font-size: 11px; }
-  .duo-match .context-actions .actions button { min-height: 44px; }
-  .duo-match .duo-upgrades .actions button { padding: 6px; }
-  .duo-match .duo-upgrades .context-head > div {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 3px 8px;
+/* 结算 */
+.duo-results {
+  grid-area: dock;
+  align-self: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.duo-results h2, .duo-results p { margin: 0; }
+.duo-results h2 { color: var(--coin); }
+.duo-results p { color: var(--dim); }
+.duo-replay { grid-template-columns: repeat(auto-fit, minmax(120px,1fr)); }
+.duo-contribution { width: 100%; border-collapse: collapse; text-align: right; table-layout: fixed; }
+.duo-contribution caption { padding: 6px; color: var(--coin); font-weight: 800; }
+.duo-contribution :is(td, th) { padding: 8px 5px; border-bottom: 1px solid #564164; }
+.duo-contribution tr > :first-child { text-align: left; color: var(--dim); }
+.duo-contribution tr > :nth-child(2) { color: var(--moon); }
+.duo-contribution tr > :nth-child(3) { color: var(--mint); }
+.duo-match .toasts { bottom: auto; right: 50%; top: 26%; transform: translateX(50%); }
+
+@media (max-width: 900px), (max-height: 640px) {
+  .duo-match { --gap: 6px; --pad: 7px; font-size: 12px; grid-template-rows: 44px auto var(--row); }
+  .duo-match .duo-bar h1 { font-size: 17px; }
+  .duo-match .duo-bar { gap: 6px; }
+  .duo-bar b, .duo-bar time { font-size: 14px; }
+  .duo-match .duo-bar button { font-size: 12px; padding-inline: 6px; }
+  .duo-hud { padding: 5px 0; }
+  .duo-hud > div { gap: 0; padding: 0 3px; }
+  .duo-hud b { font-size: 14px; }
+  .duo-match small, .duo-match button small, .duo-skill-note, .duo-news { font-size: 11px; }
+  .duo-match button, .duo-match .duo-slots button { font-size: 12px; }
+  .duo-match .duo-dock button { padding: 2px; }
+  .duo-match .duo-slots button.occupied { font-size: 11px; }
+  .duo-match .duo-threat { padding: 6px 8px; gap: 5px; }
+  .duo-message { padding: 3px 7px; min-height: 34px; }
+  .duo-match .duo-crisis button { padding: 2px 8px; }
+  .duo-stats, .duo-boon-choice span { font-size: 11px; }
+  .duo-stats small { margin-top: 1px; }
+  .duo-inspect { gap: 3px; }
+  .duo-team { gap: 4px; }
+  .duo-team-head strong, .duo-build .duo-line, .duo-match .duo-skill-row button { font-size: 13px; }
+  .duo-contribution :is(td, th) { padding: 6px 4px; }
+}
+@media (max-width: 900px) and (orientation: portrait), (max-width: 680px) {
+  .duo-match {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-areas: "bar" "hud" "stage" "dock";
+    grid-template-rows: 44px auto minmax(145px, 1fr) auto;
+    max-width: 760px;
   }
-  .duo-match .duo-upgrades .context-head b { font-size: 12px; }
+  .duo-match .duo-bar h1 { display: none; }
+  .duo-match .duo-bar time { margin: 0 auto 0 2px; }
+  .duo-dock { grid-template-rows: clamp(166px,20dvh,210px) clamp(178px,22dvh,222px); }
+}
+@media (max-width: 370px), (max-width: 450px) and (max-height: 700px) {
+  .duo-bar time span { display: none; }
+  .duo-bar b, .duo-bar time { font-size: 12px; }
+  .duo-match .duo-bar { gap: 3px; }
+  .duo-hud b { font-size: 12px; }
+  .duo-match .duo-threat, .duo-match .duo-slots button.occupied { font-size: 10px; }
+  .duo-match .duo-crisis { font-size: 11px; }
+  .duo-match .duo-dock button { font-size: 11px; }
+  .duo-match button small { font-size: 10px; }
+}
+@media (orientation: landscape) and (min-width: 681px) and (max-height: 520px) {
+  .duo-match {
+    grid-template-areas: "bar dock" "hud dock" "stage dock";
+    grid-template-columns: minmax(0,1fr) 334px;
+    --gap: 4px;
+    --pad: 4px;
+  }
+  .duo-match .duo-bar h1 { display: none; }
+  .duo-match .duo-bar time { margin: 0 auto 0 0; }
+  .duo-dock { grid-template-rows: minmax(155px, 1fr) minmax(165px, 1fr); }
+  .duo-match button small { font-size: 10px; }
+}
+
+/* 小屏仍保留 8 个实体操作位和 3 个信号，提示与即时消息共用一行。 */
+@media (max-width: 680px) and (max-height: 710px),
+       (orientation: landscape) and (min-width: 681px) and (max-height: 400px) {
+  .duo-match { --gap: 4px; --pad: 4px; }
+  .duo-dock { grid-template-rows: 154px 148px; }
+  .duo-build:not(.duo-inspect) { grid-template-rows: 48px 92px; }
+  .duo-team { grid-template-rows: auto 48px auto 44px; gap: 3px; }
+  .duo-news:empty, .duo-team:has(.duo-news strong) .duo-skill-note:not(:has(b)) { display: none; }
+  .duo-team:has(.duo-skill-note b) .duo-news { display: none; }
+  .duo-news:not(:empty) { grid-row: 3; }
+  .duo-news, .duo-skill-note { font-size: 10px; gap: 4px; min-height: 14px; }
+  .duo-message { min-height: 26px; }
+  .duo-hud { padding: 3px 0; }
+  .duo-match .duo-threat { padding: 4px; }
+}
+@media (max-width: 680px) and (max-height: 710px) {
+  .duo-match { grid-template-rows: 44px auto minmax(104px, 1fr) auto; }
+  .duo-match .duo-bar:has(.boon-toggle) time span { display: none; }
 }
