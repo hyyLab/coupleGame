@@ -1,5 +1,5 @@
 import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, MapView } from "./catalog";
-import type { DormState, DuoBoon, DuoSignal, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Mod } from "./types";
+import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Mod } from "./types";
 
 export const DUO_DAWN = 420;
 export const DUO_WAVES = [8, 48, 90, 135, 180, 225, 270, 315] as const;
@@ -23,14 +23,14 @@ export const ROOMS = {
 } as const;
 export const PICK_SECONDS = 20;
 export const PICK_LIMIT = 2;
-export const MIRRORS = ["未获得", "照妖镜", "玉米镜", "玉米炮"];
+export const MIRRORS = ["未获得", "绯枝铃", "流萤花冠", "焰蕊星灯"];
 export const MIRROR_DURATION = [0, 5, 7, 8];
 export const MIRROR_CD = 35;
 export const BOX_RECOVERY = 20;
 export const BOXES = [
-  { name: "福袋", cost: 10, bolt: 0, desc: "随机装备或照妖镜" },
-  { name: "电光盒", cost: 40, bolt: 5, desc: "随机装备或照妖镜" },
-  { name: "奇物盒", cost: 90, bolt: 8, desc: "随机道具，首轮另送照妖镜" },
+  { name: "福袋", cost: 10, bolt: 0, desc: "随机装备或绯枝铃" },
+  { name: "电光盒", cost: 40, bolt: 5, desc: "随机装备或绯枝铃" },
+  { name: "奇物盒", cost: 90, bolt: 8, desc: "随机道具，首轮另送绯枝铃" },
   { name: "改造盒", cost: 150, bolt: 12, desc: "随机改造全队炮塔" },
 ];
 export const MODS: Record<Mod, string> = {
@@ -41,10 +41,17 @@ export const NEIGHBORS = [
   { name: "栗子巷", pair: "豆豆和阿米", hp: 48, interval: 12 },
   { name: "月牙湾", pair: "圆圆和小满", hp: 60, interval: 18 },
 ];
+export const ADVANCED_CHANCE = 0.2;
 export const HALL_COINS = 160;
 export const HALL_ITEMS: Record<HallItem, string> = {
   turret: "连发炮塔", console: "游戏机", mine: "矿石机", ice: "雪糕",
 };
+// 房门右侧墙上的补给龛，占用独立的墙格，不与地板格或门共用热区。
+export const SUPPLY = { x: 410, y: 135, width: 64, height: 56, cell: { x: 34, y: 15 } } as const;
+export function supplyHit(x: number, y: number) {
+  return Math.abs(x - SUPPLY.x) <= SUPPLY.width / 2 && Math.abs(y - SUPPLY.y) <= SUPPLY.height / 2;
+}
+
 export const HALL_GATES = { nook: { x: 30, y: 8 }, loft: { x: 34, y: 8 } };
 export function hallCell(x: number, y: number) {
   return Number.isInteger(x) && Number.isInteger(y) && x >= 28 && x <= 36 && y >= 9 && y <= 14;
@@ -63,10 +70,13 @@ function floor(width: number) {
 }
 const byWidth = [0, 1, 2, 3, 4, 5].map(floor);
 export const floors = { nook: byWidth[2], loft: byWidth[3] };
+const roomIncome = (width: number) => Math.max(0, 4 - width);
 export function roomPlan(n: DuoNight, key = n.room!) {
   const base = ROOMS[key];
   const width = n.widths?.[key] ?? base.width;
-  return { ...base, width, cells: byWidth[width], limit: width === 2 ? 9 : width * 4 };
+  const shield = n.blind ? (5 - width) * 100 : base.shield;
+  const income = n.blind ? roomIncome(width) : 0;
+  return { ...base, width, shield, income, cells: byWidth[width], limit: width === 2 ? 9 : width * 4 };
 }
 export function duoFloor(duo?: DuoState) {
   return duo?.night?.room ? roomPlan(duo.night).cells : DUO_LAYOUT.slots;
@@ -98,8 +108,8 @@ export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; bolt?:
 };
 
 // 床的增长已是指数曲线。扩建后的高阶建筑和反复修满门额外耗金，旧局沿用旧表。
+const steps = [0, 1, 2, 4, 7];
 export function duoUpgradeCost(kind: DuoKind, level: number, duo?: DuoState) {
-  const steps = [0, 1, 2, 4, 7];
   return duo?.night?.widths && level < steps.length
     ? buildingUpgradeCost(kind, 1) * steps[level] : buildingUpgradeCost(kind, level);
 }
@@ -107,14 +117,21 @@ export function duoDoorCost(level: number, duo?: DuoState) {
   return doorUpgradeCost(level) + (duo?.night?.widths ? 30 * Math.max(0, level - 3) ** 2 : 0);
 }
 
+// 同一份报价用于面板和 DO 的原子扣款。level 是升级前等级。
+export function upgradePrice(kind: DuoKind | "bed" | "door", level: number, duo?: DuoState) {
+  const modern = duo?.night?.blind;
+  if (modern && kind === "mine") return { cost: 0, bolt: 12 * (steps[level] ?? 0) };
+  const cost = kind === "door" ? duoDoorCost(level, duo) : kind === "bed"
+    ? DUO_BEDS[level - 1].cost : duoUpgradeCost(kind, level, duo);
+  const bolt = modern && kind !== "console" ? 8 * Math.max(0, level - 2) : 0;
+  return { cost, bolt };
+}
+
 export const SKILL_CD = 24;
 export const COMBO_CD = 40;
 export const DUO_SKILLS: Record<DuoSkill, { name: string; desc: string }> = {
   guard: { name: "紧急加固", desc: "修复 20% 门耐久，5 秒免伤。门破后改为护床 5 秒" },
   rapid: { name: "火力全开", desc: "连发炮塔和激光炮攻速翻倍，持续 6 秒" },
-};
-export const DUO_SIGNALS: Record<DuoSignal, string> = {
-  bed: "先升床", door: "帮我守门", combo: "一起放技能",
 };
 export const DUO_BOONS: Record<DuoBoon, { name: string; desc: string }> = {
   supply: { name: "补给到达", desc: "两人各得 500 金币" },
@@ -144,6 +161,7 @@ export function duoFactoryIncome(level: number): number {
 export function duoIncome(dorm: DormState, duo?: DuoState): number {
   const extra = dorm.buildings.reduce((sum, b) => b.kind === "generator"
     ? sum + duoFactoryIncome(b.level) : b.kind === "mine" ? sum + buildingStats("mine", b.level).coins! : sum, 0);
-  const bonus = duo?.night?.gear.ore ?? 0;
+  const n = duo?.night;
+  const bonus = (n?.gear.ore ?? 0) + (n?.blind && n.room ? roomIncome(n.widths?.[n.room] ?? ROOMS[n.room].width) : 0);
   return Math.round((extra + bonus + duoBedIncome(dorm.bedLevel, duo)) * 10) / 10;
 }

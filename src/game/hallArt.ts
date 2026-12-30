@@ -1,5 +1,6 @@
 import { HALL_GATES, HALL_ITEMS, ROOMS, hallCell } from "./duo";
 import { box, panel, gold, cream, ink, star, paintBarrel, paintTower } from "./defenseArt";
+import { paintChest } from "./nightArt";
 import { label } from "./sceneFeedback";
 import type { HallItem, NightRoom, PublicMatchState } from "./types";
 
@@ -22,7 +23,7 @@ export function hallHit(s: PublicMatchState, x: number, y: number) {
 }
 
 // 拱窗间两扇门和星纹跑毯。仅开局预绘一次，行走时只绘人物、道具和目的地。
-export function paintHall(c: Pen) {
+export function paintHall(c: Pen, blind = false) {
   box(c, 0, 0, 640, 360, "#1a152c");
   for (let y = 0; y < 360; y += 18) for (let x = -18; x < 640; x += 36) {
     panel(c, x + y % 36, y, 35, 17, y < 94 ? "#392e54" : "#302747");
@@ -55,7 +56,7 @@ export function paintHall(c: Pen) {
     for (let y = 122; y < 360; y += 36) star(c, x, y, 3, gold);
   }
   for (const key of gates) {
-    const x = px(HALL_GATES[key].x), warm = key === "nook";
+    const x = px(HALL_GATES[key].x), warm = !blind && key === "nook";
     panel(c, x - 54, 13, 108, 90, ink, 8);
     panel(c, x - 50, 17, 100, 82, warm ? "#a15342" : "#625298", 6);
     panel(c, x - 45, 21, 90, 74, warm ? "#713447" : "#403161", 5);
@@ -70,6 +71,12 @@ export function paintHall(c: Pen) {
       box(c, x + dx, 54, 5, 9, cream);
     }
     for (let j = 0; j < 3; j++) box(c, x - 31 - j * 4, 95 + j * 5, 62 + j * 8, 4, warm ? "#eea55a" : "#9aadf9");
+    if (blind) {
+      label(c, x, 31, key === "nook" ? "神秘门 Ⅰ" : "神秘门 Ⅱ", cream, 13);
+      panel(c, x - 14, 53, 28, 32, "#392b56", 5);
+      label(c, x, 69, "?", gold, 24);
+      continue;
+    }
     label(c, x, 31, ROOMS[key].name, cream, 14);
     for (const dx of [-1, 1]) for (let i = 0; i < 8; i++) box(c, x + dx * i, 60 + i, 3, 4, cream);
   }
@@ -155,17 +162,24 @@ export class HallActors {
     const n = s.duo!.night!;
     const icon = (key: HallItem) => frame("loot-" + key, 44, 44, pen => gear(pen, key));
     for (const l of s.groundLoot) {
-      if (l.claimedBy || !l.equipment) continue;
+      if (l.claimedBy) continue;
       const x = px(l.x), y = py(l.y);
       const bob = reduced ? 0 : Math.round(2 * Math.sin(now / 360 + x));
       panel(c, x - 24, y - 21, 48, 43, "#281b3baf", 6);
       star(c, x + 19, y - 14 + bob, 2, gold);
+      if (n.blind) {
+        c.drawImage(frame("chest", 36, 30, paintChest), x - 18, y - 19 + bob);
+        label(c, x, y + 16, "?", gold, 13);
+        continue;
+      }
+      if (!l.equipment) continue;
       c.drawImage(icon(l.equipment), x - 20, y - 26 + bob, 40, 40);
       label(c, x, y + 20, HALL_ITEMS[l.equipment], cream, 11);
     }
     if (n.room) {
-      const x = px(HALL_GATES[n.room].x);
-      label(c, x, 73, "入住", gold, 13);
+      const x = px(HALL_GATES[n.gate ?? n.room].x);
+      panel(c, x - 28, 51, 56, 34, ink, 4);
+      label(c, x, 68, ROOMS[n.room].name, gold, 13);
     }
     for (const p of s.players) {
       const a = this.walkers.get(p.id)!;
@@ -183,6 +197,10 @@ export class HallActors {
       const sprite = frame("walk" + seat + step + item, 46, 46, pen => walker(pen, seat, step, item && icon(item)));
       panel(c, x - 17, y, 34, 7, "#1b11259e", 3);
       c.drawImage(sprite, x - 23, y - 40 - Math.abs(step));
+      if (n.seats[seat].advanced) {
+        star(c, x + 19, y - 32, 5, gold);
+        star(c, x + 19, y - 32, 2, cream);
+      }
       label(c, x, y + 12, p.id === self ? "我" : "搭档", colors[seat], 11);
     }
   }

@@ -1,4 +1,5 @@
-import { BOXES, duoFloor, roomPlan, NEIGHBORS, DUO_BUILDINGS, boltRate, MIRRORS, MIRROR_DURATION, MODS, PICK_LIMIT, ROOMS, type DuoKind } from "../game/duo";
+import { useEffect, useRef } from "react";
+import { ADVANCED_CHANCE, BOXES, MIRROR_CD, duoFloor, roomPlan, NEIGHBORS, DUO_BUILDINGS, boltRate, MIRRORS, MIRROR_DURATION, MODS, PICK_LIMIT, ROOMS, type DuoKind } from "../game/duo";
 import type { Building, ClientAction, NightRoom, PublicMatchState } from "../game/types";
 import { Pixel } from "./MoonRoom";
 import "./night.css";
@@ -39,6 +40,23 @@ export function Hall({ state: s, selfId, connected, act }: Play) {
 export function Rooms({ state: s, selfId, connected, act }: Play) {
   const n = s.duo!.night!;
   const seat = seatOf(s, selfId);
+  if (n.blind) {
+    const room = n.room && roomPlan(n);
+    return <aside className="duo-dock hall-rooms blind-rooms">
+      {(["nook", "loft"] as const).map((key, i) => {
+        const chosen = n.gate === key && room;
+        return <section className="duo-build suite" key={key} data-closed={!!room && !chosen}>
+          <strong>{chosen ? chosen.name + " · " + chosen.cells.length + " 格" : "神秘门 " + (i ? "Ⅱ" : "Ⅰ")}</strong>
+          <small>{chosen ? roomBonus(chosen) : "小房有加成 · 大房多空位"}</small>
+          <button className={"check-in enter-" + key} disabled={!connected || !!n.room}
+            onClick={() => act({ type: "check-in", room: key })}>
+            {chosen ? "一起入住中…" : room ? "已关闭" : "抽房间 " + (i ? "Ⅱ" : "Ⅰ")}
+          </button>
+        </section>;
+      })}
+      <small className="hall-odds">每人可开一盒 · {ADVANCED_CHANCE * 100}% 高级装备 · 任一人抽房即可同住</small>
+    </aside>;
+  }
   return <aside className="duo-dock hall-rooms">
     {(Object.keys(ROOMS) as NightRoom[]).map(key => {
       const room = roomPlan(n, key);
@@ -71,41 +89,98 @@ export function Rooms({ state: s, selfId, connected, act }: Play) {
   </aside>;
 }
 
-export function NightActions({ state: s, selfId, connected, act, open }: Play & { open: () => void }) {
+function roomBonus(room: ReturnType<typeof roomPlan>) {
+  return room.shield ? "门 +" + room.shield + (room.income ? " · 每人 +" + room.income + " 金/秒" : "") : "可建 " + room.limit + " 座 · 无加成";
+}
+
+export function priceText({ cost, bolt }: { cost: number; bolt: number }) {
+  return [cost && cost + " 金", bolt && bolt + " 电"].filter(Boolean).join(" + ");
+}
+
+export function NightActions({ state: s, selfId, open, inspect, connected, act }: Play & { open: () => void; inspect: () => void }) {
   const n = s.duo!.night!;
   const d = s.dorms[0];
-  const coins = s.players.find(p => p.id === selfId)?.coins ?? 0;
-  const { boxes: count, nextBoxAt } = seatOf(s, selfId);
+  const { boxes, nextBoxAt } = seatOf(s, selfId);
   const rest = (nextBoxAt ?? 0) - s.elapsed;
-  const box = BOXES[count % BOXES.length];
+  const box = BOXES[boxes % BOXES.length];
   const cd = n.readyAt - s.elapsed;
   const active = n.treeUntil - s.elapsed;
-  const attack = s.ghosts.some(g => g.mode === "attack" && g.hp > 0);
   const bolt = boltRate(d, s.duo);
-  const ready = connected && rest <= 0 && coins >= box.cost && d.lightning >= box.bolt;
   return <div className="night-tools">
-    <button className="night-box" disabled={!ready} title={box.desc}
-      onClick={() => act({ type: "night-box", expected: count })}>
-      {rest > 0 ? "补货 · " + rest + "s" : "盲盒 " + (count % BOXES.length + 1) + " · " + box.name}
-      <small>{box.cost} 金{box.bolt ? " + " + box.bolt + " 电" : " · 随机装备"}</small>
-    </button>
-    <button className="secondary night-mirror" disabled={!connected || !n.mirror || cd > 0 || !attack}
-      onClick={() => act({ type: "mirror" })}>
-      {n.mirror ? MIRRORS[n.mirror] : "照妖镜 · 未获得"}
-      <small>{!n.mirror ? "第 3 盒保底" : active > 0 ? "开花 " + active + "s" : cd > 0 ? "冷却 " + cd + "s"
-        : attack ? "每秒 −3% · " + MIRROR_DURATION[n.mirror] + "s" : "等鬼出现"}</small>
+    {n.blind ? <div className="supply-hint">
+      <b>{rest > 0 ? "补货 " + rest + "s" : "点门右盲盒"}</b>
+      <small>{d.buildings.length >= roomPlan(n).limit ? "房间已满" : priceText(box)}</small>
+    </div> : <button className="legacy-box" disabled={!connected || rest > 0 ||
+      (s.players.find(p => p.id === selfId)?.coins ?? 0) < box.cost || d.lightning < box.bolt}
+      title={box.desc} onClick={() => act({ type: "night-box", expected: boxes })}>
+      {rest > 0 ? "补货 " + rest + "s" : box.name}<small>{priceText(box)}</small>
+    </button>}
+    <button className="secondary night-mirror" aria-haspopup="dialog" onClick={inspect}>
+      {MIRRORS[n.mirror || 1]}
+      <small>{!n.mirror ? "第 3 盒保底" : active > 0 ? "开花 " + active + "s" : cd > 0 ? "冷却 " + cd + "s" : "说明与使用"}</small>
     </button>
     <button className="secondary night-layout" onClick={open}>
       地板 · {d.buildings.length}/{roomPlan(n).limit}
-      <small>{d.name} · 点格建造</small>
+      <small>{d.name}</small>
     </button>
-    <button className="secondary night-evolve"
-      disabled={!connected || n.mirror !== 1 || active > 0 || coins < 120 || d.lightning < 10}
-      onClick={() => act({ type: "evolve-mirror" })}>
-      {d.lightning} 电 · +{bolt}/秒
-      <small>{n.mirror === 1 ? "进化镜 · 120金10电" : n.mirror > 1 ? "宝镜已进化" : bolt ? "共享闪电" : "建游戏机产电"}</small>
-    </button>
+    <div className="night-power">
+      <b>{d.lightning} 电</b>
+      <small>{bolt ? "+" + bolt + " 电/秒" : "建游戏机产电"}</small>
+    </div>
   </div>;
+}
+
+export function NightDialog({ state: s, selfId, connected, act, supply, close }: Play & {
+  supply: boolean; close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  const n = s.duo!.night!;
+  const d = s.dorms[0];
+  const me = s.players.find(p => p.id === selfId)!;
+  const coins = me.coins ?? 0;
+  const { boxes, nextBoxAt } = seatOf(s, selfId);
+  const rest = (nextBoxAt ?? 0) - s.elapsed;
+  const index = boxes % BOXES.length;
+  const box = BOXES[index];
+  const cd = n.readyAt - s.elapsed;
+  const active = n.treeUntil - s.elapsed;
+  const attack = s.ghosts.some(g => g.mode === "attack" && g.hp > 0);
+  const rank = n.mirror || 1;
+  const unavailable = !connected || !me.alive || !me.inBed;
+  const reason = d.buildings.length >= roomPlan(n).limit && n.blind ? "房间已满" : rest > 0 ? "补货 " + rest + "s"
+    : coins < box.cost ? "金币不足" : d.lightning < box.bolt ? "闪电不足" : "";
+  const send = (action: ClientAction) => { act(action); close(); };
+  return <dialog ref={dialog} className="night-dialog" aria-labelledby="item-title" onCancel={close}
+    onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <section>
+      <div className="duo-line">
+        <h2 id="item-title">{supply ? "补给盲盒 · " + (index + 1) + " / 4" : MIRRORS[rank]}</h2>
+        <button className="secondary dismiss" onClick={close}>关闭</button>
+      </div>
+      {supply ? <>
+        <p>连发炮塔和矿石机各 50%，自动放到最近的门前空位或后排。占一格，可搬迁。</p>
+        <p>{index === 3 ? "额外改造全队火力。改造集齐后获得 15 秒速射。" : !n.mirror && index === 2 ?
+          "本盒额外赠送绯枝铃。" : !n.mirror ? "前两盒各有 10% 机会额外获得绯枝铃，第三盒保底。" : "每人独立开盒。每四盒补货 20 秒。"}</p>
+        <small>我的金币 {coins} · 共享闪电 {d.lightning} · {d.buildings.length}/{roomPlan(n).limit} 座</small>
+        <button className="open-supply" disabled={unavailable || !!reason}
+          onClick={() => send({ type: "night-box", expected: boxes })}>{reason || "开启"} · {priceText(box)}</button>
+      </> : <>
+        <p>{n.mirror ? "全队共享" : "尚未获得 · 第三盒保底"}。启动后梅树开花 {MIRROR_DURATION[rank]} 秒，每秒灼烧所有进攻中的鬼，造成各自最大生命 3% 加 {rank === 3 ? 24 : 6} 点伤害。</p>
+        <p>每位在床的生还者每秒多得 3 金。全队冷却 {MIRROR_CD} 秒，进化不重置冷却。</p>
+        {rank === 1 && <p>可进化一次。65% 获得流萤花冠（7 秒），35% 获得焰蕊星灯（8 秒，每秒附加伤害提高到 24 点）。</p>}
+        {n.mirror > 0 && <button className="use-mirror" disabled={unavailable || cd > 0 || !attack}
+          onClick={() => send({ type: "mirror" })}>{cd > 0 ? "冷却 " + cd + "s" : attack ? "启动" + MIRRORS[rank] : "等待敌人来袭"}</button>}
+        {n.mirror === 1 && <button className="secondary night-evolve"
+          disabled={unavailable || active > 0 || coins < 120 || d.lightning < 10}
+          onClick={() => send({ type: "evolve-mirror" })}>{active > 0 ? "开花结束后可进化" : "进化 · 120 金 + 10 电"}</button>}
+      </>}
+    </section>
+  </dialog>;
 }
 
 export function FloorGrid({ state: s, moving, close, choose }: {
@@ -142,11 +217,15 @@ export function NightRecord({ state: s, selfId }: Play) {
       <p>{!room.hp ? "失守" : s.wave > 3 ? "休息" : "同床守夜"} · 门 {room.hp}/{NEIGHBORS[i].hp} · 小炮 {room.towers}/2 · 分担 {room.blocked} · 伤害 {room.damage}</p>
     </div>)}
     {n.widths && <p>前三波邻居会建小炮，分担部分小鬼攻击。拖动画面可看两翼和邻居，点「看床」回到床边。</p>}
+    {n.blind && n.room && <p>{s.dorms[0].name} · {roomPlan(n).cells.length} 格 · {roomBonus(roomPlan(n))}</p>}
     <b>共享装备 · 无需放置</b>
-    <p>游戏机 +{n.gear.console} 电/秒 · 矿石 +{n.gear.ore} 金/秒 · 雪糕减速 {n.gear.ice}%</p>
+    <p>{!n.blind && <>游戏机 +{n.gear.console} 电/秒 · 矿石 +{n.gear.ore} 金/秒 · </>}雪糕减速 {n.gear.ice}%</p>
     <p>炮塔和激光改造 · {n.mods.map(m => MODS[m]).join(" / ") || "待开启"}</p>
     <p>我的上次开奖 · {seatOf(s, selfId).prize ?? "尚未开盒"}</p>
-    <p>每人四盒循环，整轮开完等 20 秒补货。前两盒有 10% 机会出照妖镜，其余装备高低各半，重复换 8 电。第三盒随机道具，补齐镜子。第四盒随机改炮，全部改满后开出 15 秒速射。</p>
-    <p>照妖镜每秒伤害 3% 最大生命，开花时每人 +3 金/秒，冷却 35 秒。可进化一次，65% 玉米镜，35% 玉米炮。</p>
+    {n.blind ? <>
+      <p>点「看门」后点门右侧的宝箱。每盒必得连发炮塔或矿石机，各 50%。每人四盒循环，20 秒补货。前两盒各有 10% 机会另得绯枝铃，第三盒保底，第四盒另送改造。</p>
+      <p>门、床和一般建筑升到 Lv4 起加收闪电。矿石机只用电升级，游戏机只用金升级。</p>
+    </> : <p>每人四盒循环，整轮开完等 20 秒补货。前两盒有 10% 机会出绯枝铃，其余装备高低各半，重复换 8 电。第三盒随机道具，补齐绯枝铃。第四盒随机改炮，全部改满后开出 15 秒速射。</p>}
+    <p>绯枝铃每秒伤害 3% 最大生命，开花时每人 +3 金/秒，冷却 35 秒。可进化一次，65% 流萤花冠，35% 焰蕊星灯。</p>
   </div>;
 }

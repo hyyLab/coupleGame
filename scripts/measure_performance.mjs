@@ -124,7 +124,9 @@ async function touchRoom(guest) {
   await cdp.detach();
   await sleep(100);
   if (await page.locator(".back-to-room").count()) throw Error("drag selected a pad");
-  const width = guest.state.duo.night.widths.loft;
+  const night = guest.state.duo.night;
+  const width = night.widths[night.room];
+  if (!night.blind || width < 2 || width > 5) throw Error("invalid room");
   step = "tap outer west pad after drag";
   await tap(318 - width * 42, 319);
   await page.getByText((width * 8 - 5) + " 号位 · 选择建筑", { exact: true }).waitFor();
@@ -138,7 +140,46 @@ async function touchRoom(guest) {
   await sleep(100);
   await tap(size.width / 2, 304);
   await page.locator('.upgrade-bed[data-selected="true"]').waitFor();
+  step = "touch scene chest without consuming or resizing";
+  await tap(size.width / 2 + 90, 135);
+  const dialog = page.locator("dialog[open]");
+  await dialog.locator(".open-supply").waitFor();
+  if (JSON.stringify(rect) !== JSON.stringify(await canvas.boundingBox())) throw Error("canvas resized");
+  await dialog.locator(".dismiss").tap();
+  await dialog.waitFor({state:"hidden"});
+  if (guest.state.duo.night.seats.some(seat => seat.boxes)) throw Error("unexpected purchase");
+  console.log("mobile canvas", rect.width, rect.height, "logical", size.width, size.height, "room", width);
   await tap(size.width / 2 - 44, 187);
+}
+
+// 采样结束后再改变视口，以免影响首波数据。小屏必须能直接定位并触摸整只宝箱。
+async function touchSmallScreens(guest) {
+  const { page } = guest;
+  const canvas = page.locator(".game-stage canvas");
+  for (const [width, height] of [[320, 568], [375, 667]]) {
+    step = "touch gate chest at " + width;
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector(".game-stage canvas");
+      const rect = canvas.getBoundingClientRect();
+      return rect.width <= innerWidth && Math.abs(canvas.width / canvas.height - rect.width / rect.height) < .02;
+    });
+    await page.getByRole("button", { name: "看门" }).tap();
+    const rect = await canvas.boundingBox();
+    const point = await canvas.evaluate(c => {
+      const r = c.getBoundingClientRect();
+      if (c.height < 163 || c.width / 2 < 122) throw Error("clipped chest");
+      return { x: r.width * (.5 + 90 / c.width), y: r.height * 135 / c.height };
+    });
+    await canvas.tap({ position: point });
+    const dialog = page.locator("dialog[open]");
+    await dialog.locator(".open-supply:enabled").waitFor();
+    if (JSON.stringify(rect) !== JSON.stringify(await canvas.boundingBox())) throw Error("canvas resized");
+    await dialog.locator(".dismiss").tap();
+    await dialog.waitFor({ state: "hidden" });
+    if (guest.state.duo.night.seats.some(seat => seat.boxes) || guest.errors) throw Error("unexpected purchase or error");
+    console.log("gate chest touch", width, height, "canvas", rect.width, rect.height);
+  }
 }
 
 async function setupScene(clients) {
@@ -213,6 +254,7 @@ async function benchmark(browser, origin) {
     step = "sample " + phase;
     result[phase] = await Promise.all(clients.map((c) => sample(c, phase)));
   }
+  if (!quick) await touchSmallScreens(clients[1]);
   return result;
 }
 

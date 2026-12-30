@@ -2,7 +2,7 @@ import { ghostKillBounty } from "../../src/game/catalog";
 import { DUO_DAWN, DUO_FINAL_WAVE, DUO_WAVES } from "../../src/game/duo";
 import type { ClientAction, GhostPath, GhostState, MatchState, PlayerState } from "../../src/game/types";
 import { expireBoons, offerBoons, pickBoon } from "./duo-boons";
-import { castSkill, revive, sendSignal, swapSkill } from "./duo-team";
+import { castSkill, revive, swapSkill } from "./duo-team";
 import { comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
 import { awardDuo, produceDuo, spendDuo } from "./duo-economy";
 import { tickHall, hallAction, useNight } from "./duo-night";
@@ -29,7 +29,6 @@ function lost(s: MatchState): boolean {
 export function vacateDuo(s: MatchState, removed: PlayerState[]): void {
   if (s.status === "lobby") return;
   for (const p of removed) s.duo!.vacancies.push({ seat: p.duoSeat, alive: p.alive, coins: p.coins ?? 0 });
-  delete s.duo!.team.signal;
   delete s.duo!.team.bedUp;
   delete s.duo!.team.swap;
   delete s.duo!.team.lastCast;
@@ -107,7 +106,6 @@ export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: numb
     case "night-box":
     case "mirror":
     case "evolve-mirror": return useNight(s, p, a);
-    case "signal": return sendSignal(s, p, a.kind);
     case "revive": return revive(s, p);
     case "pick-boon": return pickBoon(s, p, a.wave, a.boon);
     case "swap-skill": return swapSkill(s, p);

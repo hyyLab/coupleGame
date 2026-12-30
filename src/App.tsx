@@ -3,7 +3,7 @@ import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameScene } from "./game/GameScene";
-import { DUO_MAP, duoFloor, DUO_LAYOUT, HALL_GATES } from "./game/duo";
+import { DUO_MAP, duoFloor, DUO_LAYOUT, HALL_GATES, SUPPLY } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
 import { checkRoom, createRoom, newSeat, restoredSession, type Session } from "./game/session";
@@ -58,7 +58,8 @@ const pathHex = (p: GhostPath) => `#${pathColor[p].toString(16).padStart(6, "0")
 type Selection =
   | { kind: "slot"; x: number; y: number; dormId?: string }
   | { kind: "door" }
-  | { kind: "bed" };
+  | { kind: "bed" }
+  | { kind: "supply" };
 
 /** 建造费用文案：金币 +（矿石机的）闪电 +（激光炮的）科技 */
 function buildCostText(kind: BuildingKind): string {
@@ -518,6 +519,9 @@ export default function App() {
       const loot = s.groundLoot.find(l => !l.claimedBy && l.x === x && l.y === y);
       if (loot && !n.seats[me.duoSeat!].carrying) return act({ type: "pickup-loot", lootId: loot.id });
       return act({ type: "move-to", x, y });
+    }
+    if (n?.blind && !inPickPhase && alive && myInBed && x === SUPPLY.cell.x && y === SUPPLY.cell.y) {
+      return setSelection({ kind: "supply" });
     }
     // 随机大房的最外列可以超出原固定宿舍的包围盒。
     const layout = n?.widths ? DUO_LAYOUT : view.dormAt(x, y);

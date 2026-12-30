@@ -21,6 +21,17 @@ const rapid = { type: "skill", skill: "rapid" } as const;
 const swap = { type: "swap-skill" } as const;
 
 describe("技能与合击", () => {
+  it("旧存档清理信号和占位冷却，保留未结束的技能与合击窗口", () => {
+    const s = pair();
+    applyAction(s, "a", guard, 100);
+    const legacy = structuredClone(s);
+    Object.assign(legacy.duo!.team, { signal: { seat: 0, kind: "combo", until: 3 }, signalReadyAt: [3, 0] });
+    const restored = normalizeMatchState(legacy)!;
+    expect(restored.duo!.team).toEqual(s.duo!.team);
+    applyAction(restored, "b", rapid, 3100);
+    expect(restored.duo!.team.comboAt).toBe(0);
+  });
+
   it("修门按上限截断，挡五次伤害，24 秒前拒绝重复释放", () => {
     const s = pair();
     run(s, 8);
@@ -262,19 +273,12 @@ describe("破门危机与救援", () => {
   });
 });
 
-describe("一键信号与贡献", () => {
-  it("同伴升床展示实际收益，信号仅限三种，双方限频独立", () => {
+describe("双人贡献", () => {
+  it("同伴升床展示实际收益，双方贡献分别累计", () => {
     const s = pair(), t = s.duo!.team;
     applyAction(s, "b", { type: "upgrade-bed", expectedLevel: 1 });
     expect(t.bedUp).toEqual({ seat: 1, from: 2, to: 4, until: 5 });
-    expect(() => applyAction(s, "a", { type: "signal", kind: "invalid" as "bed" })).toThrow("不支持");
-    applyAction(s, "a", { type: "signal", kind: "combo" });
-    expect(t.signal).toEqual({ seat: 0, kind: "combo", until: 5 });
-    expect(() => applyAction(s, "a", { type: "signal", kind: "bed" })).toThrow("冷却");
-    applyAction(s, "b", { type: "signal", kind: "door" });
     run(s, 3);
-    applyAction(s, "a", { type: "signal", kind: "bed" });
-    expect(t.signal?.kind).toBe("bed");
     expect(t.stats.map(x => x.income)).toEqual([12, 12]);
   });
   it("双塔按实际命中比例分摊尾刀，不重复记赏金或超杀，升级者可操作搭档建筑", () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { supplyHit } from "../src/game/duo";
 import { DuoCamera } from "../src/game/duoCamera";
 import { hallHit } from "../src/game/hallArt";
 import { padsFor } from "../src/game/sceneFeedback";
@@ -44,6 +45,17 @@ describe("拖动画布", () => {
     view.resize(h,w,false);
     expect(view.up(touch(100,100),rect)).toBeUndefined();
     expect(view.left + view.width / 2).toBe(320);
+  });
+  it("放大后的竖屏能看到门旁盲盒，热区不占门、第一排或音效按钮", () => {
+    const view = new DuoCamera();
+    view.resize(376, 450, false);
+    expect(view.height).toBeGreaterThan(238);
+    expect(view.top + 46).toBeLessThan(107);
+    expect(view.left + view.width).toBeGreaterThan(442);
+    expect(supplyHit(378, 107)).toBe(true);
+    expect(supplyHit(442, 163)).toBe(true);
+    expect(supplyHit(358, 136)).toBe(false);
+    expect(supplyHit(410, 165)).toBe(false);
   });
   it("走廊投影命中装备和门，地板缓存随房间宽度切换", () => {
     const s = createMatch("AB12","duo");

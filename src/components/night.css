@@ -130,3 +130,76 @@
   .walk-stage .duo-message { padding-block: 1px; gap: 4px; font-size: 11px; }
   .duo-match .center-room { padding-inline: 6px; }
 }
+
+/* 开局只给出门号，不使用房型的配色、宽度或名称。 */
+.duo-match .walk-stage + .blind-rooms {
+  grid-template: minmax(108px, 1fr) auto / repeat(2, minmax(0, 1fr));
+  align-self: center;
+}
+.duo-match .blind-rooms .suite {
+  grid-template-rows: auto 1fr minmax(44px, auto);
+  align-items: center;
+  color: var(--moon);
+  background: linear-gradient(155deg, #503d7a, #2e2347);
+  border-color: #9679b5;
+}
+.blind-rooms .hall-odds { grid-column: 1 / -1; text-align: center; }
+.duo-match .night-tools { grid-template: 1fr / repeat(4, minmax(0,1fr)); align-items: stretch; }
+.night-tools > div {
+  display: grid;
+  text-align: center;
+  align-content: center;
+  color: var(--coin);
+  font-size: 13px;
+}
+.night-tools > .night-power { color: #8afbf4; }
+.duo-match .night-tools small { font-size: 11px; color: inherit; }
+.duo-match .night-tools button { padding-inline: 0; font-size: 13px; }
+.duo-match .night-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(390px, calc(100vw - 24px));
+  max-height: min(85dvh, 580px);
+  margin: auto;
+  padding: 0;
+  border-radius: var(--round);
+  background: var(--plum);
+  color: var(--cream);
+  border: 2px solid #c795b8;
+  box-shadow: 0 6px #180f29, 0 20px 55px #0a071994;
+  font-size: 15px;
+  line-height: 1.55;
+  overscroll-behavior: contain;
+}
+.night-dialog::backdrop { background: #10092599; }
+.night-dialog section { padding: 16px; }
+.night-dialog h2 { margin: 0; color: var(--coin); font-size: 18px; }
+.night-dialog p { margin: 10px 0; }
+.duo-match .night-dialog button { min-height: 44px; font-size: 14px; }
+.night-dialog section > button { width: 100%; margin-top: 12px; }
+.duo-match .night-dialog small { font-size: 13px; }
+.duo-news:empty { display: none; }
+
+@media (max-width: 900px) and (orientation: portrait), (max-width: 680px) {
+  .duo-match { --gap: 4px; --pad: 5px; }
+  .duo-match .duo-hud { padding-block: 3px; }
+  .duo-match .duo-threat { padding-block: 4px; }
+  .duo-match .walk-stage + .duo-dock:not(.hall-rooms) {
+    grid-template-rows: 152px 102px;
+  }
+  .duo-match .duo-build:has(.night-tools) { grid-template-rows: 1fr 1fr; }
+  .duo-match .duo-team { grid-template-rows: auto 1fr auto; gap: 3px; }
+  .duo-team:has(.duo-news strong) .duo-skill-note:not(:has(b)),
+  .duo-team:has(.duo-skill-note b) .duo-news { display: none; }
+  .duo-team .duo-skill-note, .duo-team .duo-news { min-height: 14px; font-size: 10px; }
+  .duo-match .duo-build:has(.night-shop), .duo-match .duo-boons { grid-template-rows: 44px 92px; }
+  .duo-match .night-tools button, .night-tools > div { font-size: clamp(11px, 3vw, 13px); }
+  .duo-match .night-tools small { font-size: clamp(10px, 2.7vw, 11px); }
+  .duo-match .walk-stage + .blind-rooms { grid-template-rows: 110px auto; }
+  .duo-match .blind-rooms .suite { gap: 2px; }
+  .duo-match .duo-inspect .duo-stats small { line-height: 1.15; }
+  .duo-match .duo-inspect .duo-line { gap: 3px; }
+}
+@media (max-width: 420px) {
+  .duo-match .night-dialog { margin-bottom: max(14px, env(safe-area-inset-bottom)); }
+}

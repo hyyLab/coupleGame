@@ -9,7 +9,9 @@ export class DuoCamera {
   resize(w: number, h: number, hall: boolean) {
     this.cancel();
     const scale = Math.max(w / 640, h / 360, hall ? Math.min(w / 320, h / 330)
-      : Math.min(w / 276, h / 164, Math.max(1.2, w / 500)));
+      : Math.max(Math.min(w / 276, h / 164, Math.max(1.2, w / 500)),
+        // 竖屏放大主体，同时在「看门」与「看床」之间留出纵向拖动空间。
+        w < 620 ? Math.min(h / 302, w / 250) : 0));
     this.width = 2 * Math.round(w / scale / 2);
     this.height = 2 * Math.round(h / scale / 2);
     this.home(hall);

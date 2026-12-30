@@ -238,8 +238,6 @@ async function run() {
   await verify("确认建造者伤害与双方经济贡献", () => both(s =>
     s.duo.team.stats[builder.me.duoSeat].damage === 180 && s.duo.team.stats.every(x => x.income > 0)));
   await rejected(a, { type: "skill", skill: "rapid" }, /技能已变化/, "不能越权释放搭档技能");
-  a.send({ type: "signal", kind: "combo" });
-  await verify("一键信号到达对方", () => both(s => s.duo.team.signal?.kind === "combo"));
   a.send({ type: "skill", skill: "guard" });
   b.send({ type: "skill", skill: "rapid" });
   await verify("双人合击与冷却同步", () => equal() && a.state.duo.team.comboAt > 0);

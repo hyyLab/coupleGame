@@ -259,12 +259,28 @@ describe("Durable Object 房间生命周期", () => {
     expect(s.players.every(p => p.inBed && p.coins === 80)).toBe(true);
   });
 
+  it("混用 P7 与 P8 时仍可看到 P7 实物与原房型", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    for (const blind of ["", "&blind=1"]) await room.fetch(new Request("https://room.internal/ws?night=1&walk=1" + blind, {
+      headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+    }));
+    await start(room);
+    const s = lastState(state.sockets[0]);
+    expect(s.duo?.night?.blind).toBeUndefined();
+    expect(s.duo?.night?.widths?.loft).toBeGreaterThanOrEqual(4);
+    expect(s.groundLoot.every(l => !!l.equipment)).toBe(true);
+    expect(s.duo!.team).toHaveProperty("signalReadyAt", [0, 0]);
+    expect((state.storage.map.get("game") as MatchState).duo!.team).not.toHaveProperty("signalReadyAt");
+  });
+
   it("新版全量与增量端协商选房，休眠后拾取和床位保持一致", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
     await init(room);
     for (const delta of [0, 1]) {
-      await room.fetch(new Request("https://room.internal/ws?night=1&walk=1&delta=" + delta, {
+      await room.fetch(new Request("https://room.internal/ws?night=1&walk=1&blind=1&delta=" + delta, {
         headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
       }));
     }
@@ -275,6 +291,10 @@ describe("Durable Object 房间生命周期", () => {
     await start(room);
     sync();
     expect(lastState(a).pickLeft).toBe(20);
+    expect(lastState(a).duo?.night?.blind).toBe(true);
+    expect(lastState(a).duo!.team).not.toHaveProperty("signalReadyAt");
+    expect(lastState(a).duo?.night?.widths).toEqual({});
+    expect(lastState(a).groundLoot.every(l => !l.equipment)).toBe(true);
     const [one, two] = lastState(a).groundLoot;
     await send(room, a, { type: "pickup-loot", lootId: one.id });
     sync();
@@ -296,6 +316,11 @@ describe("Durable Object 房间生命周期", () => {
     await send(restored, b, { type: "night-box", expected: 0 });
     sync();
     expect(lastState(a).duo!.night!.seats[1].boxes).toBe(1);
+    const sent = a.sent.length;
+    await send(restored, b, { type: "signal", kind: "combo" });
+    expect(JSON.parse(b.sent.at(-1)!)).toMatchObject({ type: "error", message: expect.stringContaining("不支持") });
+    expect(a.sent).toHaveLength(sent);
+    expect(lastState(a).duo!.team).not.toHaveProperty("signal");
   });
 
   it("创建房间并让两名玩家加入，双方收到一致状态", async () => {

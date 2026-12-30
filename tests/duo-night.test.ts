@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { DUO_DAWN, duoFloor, roomPlan, duoDoorCost, duoUpgradeCost } from "../src/game/duo";
+import { DUO_DAWN, upgradePrice, duoIncome, boltRate, duoFloor, roomPlan, duoDoorCost, duoUpgradeCost } from "../src/game/duo";
 import type { ClientAction, MatchState, NightRoom } from "../src/game/types";
 import { applyAction, autoAssignDorm, createMatch, normalizeMatchState, releaseSeats, setSeed, syncMovement, tick } from "../worker/game";
 import { fightDuo, spawnDuoWave } from "../worker/game/duo-combat";
 
-function hall(seed = 1) {
+function hall(seed = 1, blind = false) {
   const s = createMatch("AB12", "duo");
   setSeed(s, seed);
   s.players = ["a", "b"].map(id => ({ id, name: id, connected: true, alive: true, ready: true }));
-  applyAction(s, "a", { type: "start", night: true });
+  applyAction(s, "a", { type: "start", night: true, blind });
   return s;
 }
 function enter(s: MatchState, room: NightRoom = "loft", now = 0) {
@@ -27,6 +27,15 @@ const run = (s: MatchState, seconds: number) => {
 const box = (s: MatchState, expected: number) => applyAction(s, "a", { type: "night-box", expected });
 
 describe("P7 · 走廊与同住", () => {
+  it("旧开局指令缺少 blind 时保留实物与预生成的房型", () => {
+    const s = createMatch("AB12", "duo");
+    s.players = ["a", "b"].map(id => ({ id, name: id, connected: true, alive: true, ready: true }));
+    applyAction(s, "a", { type: "start", night: true });
+    expect(s.duo!.night!.blind).toBeUndefined();
+    expect(s.duo!.night!.widths).toMatchObject({ nook: expect.any(Number), loft: expect.any(Number) });
+    expect(s.groundLoot.filter(l => l.equipment)).toHaveLength(8);
+  });
+
   it("先发意图后到达，同拍按实际到达时刻抢一件，不能重复捡或越界", () => {
     const s = hall();
     const loot = s.groundLoot[6]; // (33,12)，二号席更近
@@ -295,7 +304,7 @@ describe("P7 · 经济和战斗", () => {
     fightDuo(s);
     expect(s.ghosts[0].hp).toBe(180 - 36);
   });
-  it("照妖镜五次按最大血量灼烧并产金，冷却共享且不能跨存档重置", () => {
+  it("绯枝铃五次按最大血量灼烧并产金，冷却共享且不能跨存档重置", () => {
     const s = play();
     s.wave = 8;
     s.elapsed = s.duo!.waveStartedAt = 315;
@@ -353,4 +362,192 @@ describe("P7 · 经济和战斗", () => {
     expect(n.readyAt).toBeGreaterThan(0);
     expect(s.endReason).toMatch(/boss-defeated|dawn/);
   });
+});
+
+describe("P8 · 盲盒与双币", () => {
+  function start(seed = 1, gate: NightRoom = "nook") {
+    const s = hall(seed, true);
+    enter(s, gate);
+    return s;
+  }
+
+  it("超时才抽房，过门前重建不会重抽或消耗发育时间", () => {
+    const s = hall(1, true);
+    for (let i = 1; i < 20; i++) tick(s, i * 1000);
+    expect(s.duo!.night!.widths).toEqual({});
+    expect(s.pickLeft).toBe(1);
+    tick(s, 20000);
+    const n = s.duo!.night!;
+    expect(n.gate).toBe("loft");
+    expect(Object.keys(n.widths!)).toEqual([n.room]);
+    const t = normalizeMatchState(structuredClone(s))!;
+    for (let i = 1; i <= 20 && t.pickLeft; i++) syncMovement(t, 20000 + i * 200);
+    expect(t.duo!.night).toMatchObject({ blind: true, room: n.room, gate: n.gate, widths: n.widths });
+    expect(t.rngState).toBe(s.rngState);
+    expect([t.pickLeft, t.elapsed, t.interLeft]).toEqual([0, 0, 8]);
+    expect(t.players.every(p => p.inBed && p.coins === 160)).toBe(true);
+    expect(t.dorms[0].buildings).toHaveLength(0);
+  });
+
+  it.each([[10, 12], [4, 20], [7, 28], [2, 36]])("种子 %i，%i 格房从走廊到八波结算，全程只用正常收入", (seed, cells) => {
+    const s = hall(seed, true);
+    for (const [i, p] of s.players.entries()) {
+      applyAction(s, p.id, { type: "pickup-loot", lootId: s.groundLoot[i ? 3 : 0].id }, 0);
+    }
+    syncMovement(s, 2000);
+    enter(s, "loft", 2000);
+    const n = s.duo!.night!, d = s.dorms[0];
+    expect(n.seats.map(t => t.pickups)).toEqual([1, 1]);
+    expect(duoFloor(s.duo)).toHaveLength(cells);
+    // 根据实际带入的装备补齐供电和火力，在开盒自动占格之前先安排维修站。
+    const gun = d.buildings.find(b => b.kind === "turret");
+    const economy: ClientAction[] = [{ type: "upgrade-bed", expectedLevel: 1 }];
+    const defense: ClientAction[] = [];
+    if (!d.buildings.some(b => b.kind === "console")) economy.push({ type: "build", kind: "console", x: 30, y: 17 });
+    if (!gun) defense.push({ type: "build", kind: "turret", x: 30, y: 16 });
+    defense.push({ type: "build", kind: "repair", x: 34, y: 16 });
+    for (let level = 1; level <= 4; level++) {
+      if (level >= (gun?.level ?? 1)) defense.push({ type: "upgrade-building", x: gun?.x ?? 30, y: 16, expectedLevel: level });
+      defense.push({ type: "upgrade-building", x: 34, y: 16, expectedLevel: level });
+      if (level > 1) economy.push({ type: "upgrade-bed", expectedLevel: level });
+      economy.push({ type: "night-box", expected: level - 1 });
+    }
+    for (let i = 0; i < DUO_DAWN && s.status === "playing"; i++) {
+      for (const [j, queue] of [economy, defense].entries()) {
+        const p = s.players[j];
+        const { cost, bolt } = upgradePrice("door", d.doorLevel, s.duo);
+        if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * .6 && p.coins! >= cost && d.lightning >= bolt) {
+          applyAction(s, p.id, { type: "upgrade-door", expectedLevel: d.doorLevel });
+        } else if (queue.length) {
+          try { applyAction(s, p.id, queue[0]); queue.shift(); }
+          catch (error) { expect(String(error)).toMatch(/金币不足|闪电不足/); }
+        }
+      }
+      if (n.mirror && n.readyAt <= s.elapsed && s.ghosts.some(g => g.mode === "attack" && g.hp > 0)) {
+        applyAction(s, "a", { type: "mirror" });
+      }
+      tick(s);
+    }
+    expect(s.wave).toBe(8);
+    expect(s.endReason).toMatch(/boss-defeated|dawn/);
+    expect([economy, defense]).toEqual([[], []]);
+    expect(n.seats[0].boxes).toBe(4);
+    expect(n.readyAt).toBeGreaterThan(0);
+  });
+
+  it("走到才抽，争抢只发一次，离线恢复后高级实物等级和雪糕减速正确", () => {
+    const pool = new Set<string>();
+    for (let seed = 1; seed <= 160; seed++) {
+      const s = hall(seed, true);
+      const loot = s.groundLoot[6];
+      expect(s.groundLoot).toHaveLength(8);
+      expect(s.groundLoot.every(l => !l.equipment && l.quality === "common")).toBe(true);
+      const before = s.rngState;
+      for (const id of ["a", "b"]) applyAction(s, id, { type: "pickup-loot", lootId: loot.id }, 0);
+      syncMovement(s, 400);
+      expect(s.rngState).toBe(before);
+      syncMovement(s, 1000);
+      const [a, b] = s.duo!.night!.seats;
+      expect([a.pickups, b.pickups, loot.claimedBy]).toEqual([0, 1, "b"]);
+      const level = b.advanced ? 2 : 1;
+      pool.add(b.carrying + "-" + level);
+      const t = normalizeMatchState(JSON.parse(JSON.stringify(s)))!;
+      enter(t, "loft", 1000);
+      expect(t.duo!.night!.seats[1].advanced).toBeUndefined();
+      if (b.carrying === "ice") {
+        expect(t.duo!.night!.gear.ice).toBe(level === 2 ? 22 : 10);
+        expect(t.dorms[0].buildings).toHaveLength(0);
+      } else {
+        expect(t.dorms[0].buildings).toMatchObject([{ kind: b.carrying, level, builtBy: 1, y: b.carrying === "turret" ? 16 : 19 }]);
+      }
+    }
+    expect(pool.size).toBe(8);
+  });
+
+  it.each(["loft", "nook"] as const)("门 %s 可抽到所有大小，过门与房型独立，实际门血、收入符合公布值", gate => {
+    const sizes = new Set<number>();
+    for (let seed = 1; seed <= 64; seed++) {
+      const s = hall(seed, true), n = s.duo!.night!;
+      expect(n.widths).toEqual({});
+      expect(n.room).toBeUndefined();
+      applyAction(s, "a", { type: "check-in", room: gate }, 0);
+      expect(s.players[1].moveTarget?.x).toBe(gate === "loft" ? 34 : 30);
+      expect(() => applyAction(s, "b", { type: "check-in", room: "loft" })).toThrow(/入住/);
+      for (let i = 1; i <= 25 && s.pickLeft; i++) syncMovement(s, i * 200);
+      const { width, income, limit } = roomPlan(n);
+      sizes.add(width);
+      expect(n.room).toBe(width > 3 ? "loft" : "nook");
+      expect(duoFloor(s.duo)).toHaveLength(width * 8 - 4);
+      expect(limit).toBe([9, 12, 16, 20][width - 2]);
+      expect(s.dorms[0].doorMaxHp).toBe([1300, 1200, 1100, 1000][width - 2]);
+      expect(income).toBe([2, 1, 0, 0][width - 2]);
+      tick(s);
+      expect(s.players.map(p => p.coins)).toEqual([162 + income, 162 + income]);
+    }
+    expect(sizes).toEqual(new Set([2, 3, 4, 5]));
+  });
+
+  it("每盒只落一座炮塔或矿，第三盒保底奇物、第四盒改造，满房与过期不扣款或重抽", () => {
+    const kinds = new Set<string>();
+    for (let seed = 1; seed <= 64; seed++) {
+      const s = start(seed), d = s.dorms[0], n = s.duo!.night!;
+      s.players[0].coins = d.lightning = 3000;
+      for (let i = 0; i < 4; i++) {
+        box(s, i);
+        const b = d.buildings[i];
+        expect(b.builtBy).toBe(0);
+        expect(b.level).toBe(1);
+        expect(duoFloor(s.duo)).toContainEqual({ x: b.x, y: b.y });
+        if (!i) expect(b.y).toBe(b.kind === "mine" ? 19 : 16);
+        kinds.add(b.kind);
+        expect(() => box(s, i)).toThrow(/开启/);
+        if (i === 2) expect(n.mirror).toBe(1);
+      }
+      expect([s.players[0].coins, d.lightning, n.mods.length]).toEqual([2710, 2975, 1]);
+      expect(() => box(s, 4)).toThrow(/补货/);
+      applyAction(s, "b", { type: "night-box", expected: 0 });
+      s.players[0].coins = d.lightning = 20000;
+      const limit = roomPlan(n).limit;
+      for (let j = 4; j < limit - 1; j++) {
+        if (j % 4 === 0) s.elapsed += 20;
+        box(s, j);
+      }
+      expect(new Set(d.buildings.map(b => [b.x,b.y].join())).size).toBe(limit);
+      const before = structuredClone(s);
+      expect(() => applyAction(s, "b", { type: "night-box", expected: 1 })).toThrow(/已满/);
+      expect(s).toEqual(before);
+    }
+    expect(kinds).toEqual(new Set(["mine", "turret"]));
+  });
+
+  it.each(["bed","door","turret","repair","laser","frost","generator","mine","console"] as const)(
+    "%s 升级报价等于实扣，任一货币不足都不改状态", kind => {
+      const s = start(), d = s.dorms[0], p = s.players[0];
+      p.coins = d.lightning = 1000;
+      const at = { x: 31, y: 16 };
+      if (kind !== "bed" && kind !== "door") applyAction(s, "b", { type: "upgrade-bed", expectedLevel: 1 });
+      if (kind !== "bed" && kind !== "door") applyAction(s, "a", { type: "build", kind, ...at });
+      for (let level = 1; level <= (kind === "door" ? 6 : 4); level++) {
+        const { cost, bolt } = upgradePrice(kind, level, s.duo);
+        expect(bolt).toBe(kind === "mine" ? [12, 24, 48, 84][level - 1] : kind === "console" ? 0 : [0,0,8,16,24,32][level - 1]);
+        expect(cost === 0).toBe(kind === "mine");
+        const action: ClientAction = kind === "bed" ? { type: "upgrade-bed", expectedLevel: level }
+          : kind === "door" ? { type: "upgrade-door", expectedLevel: level }
+          : { type: "upgrade-building", expectedLevel: level, ...at, expectedId: d.buildings[0].id };
+        for (const [gold, power] of [[cost - 1, bolt], [cost, bolt - 1]]) {
+          if (gold < 0 || power < 0) continue;
+          p.coins = gold;
+          d.lightning = power;
+          const before = structuredClone(s);
+          expect(() => applyAction(s, "a", action)).toThrow(/不足/);
+          expect(s).toEqual(before);
+        }
+        p.coins = cost;
+        d.lightning = bolt;
+        applyAction(s, "a", action);
+        expect([p.coins, d.lightning]).toEqual([0,0]);
+        if (kind === "mine") expect(duoIncome(d,s.duo)).toBe(4 + roomPlan(s.duo!.night!).income + [9,15,22,30][level - 1]);
+        if (kind === "console") expect(boltRate(d,s.duo)).toBe([2,4,6,9][level - 1]);
+      }
+    });
 });

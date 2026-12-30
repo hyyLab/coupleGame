@@ -43,13 +43,16 @@ export function paintPlum(c: Pen, rank: number) {
     box(c, x, y - 1, 2, 2, gold);
   }
   if (rank > 1) {
-    panel(c, 13, 9, 15, 22, "#316745", 5);
-    panel(c, 15, 7, 11, 19, gold, 3);
-    for (const x of [17, 21]) for (const y of [10, 14, 18, 22]) box(c, x, y, 3, 3, "#df8425");
+    // 花冠中心的萤光与星灯，形态与道具名称对应。
+    panel(c, 12, 7, 18, 20, ink, 5);
+    panel(c, 14, 9, 14, 16, rank === 3 ? "#f75161" : "#268e85", 4);
+    star(c, 21, 16, 5, rank === 3 ? gold : "#8effd9");
+    star(c, 21, 16, 2, cream);
+    for (const x of [11, 29]) star(c, x, 7, 2, gold);
     if (rank === 3) {
-      panel(c, 13, 5, 15, 9, ink);
-      box(c, 15, 6, 11, 3, "#fe733e");
-      star(c, 21, 3, 3, cream);
+      panel(c, 14, 5, 14, 4, gold);
+      star(c, 21, 4, 3, cream);
+      box(c, 20, 26, 3, 6, gold);
     }
   }
 }

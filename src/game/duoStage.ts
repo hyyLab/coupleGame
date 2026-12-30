@@ -1,9 +1,9 @@
 import Phaser from "phaser";
 import { buildingStats } from "./catalog";
-import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS } from "./duo";
+import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, SUPPLY, supplyHit } from "./duo";
 import type { SceneSelection } from "./GameScene";
 import type { Building, GhostState, PublicMatchState } from "./types";
-import { paintHelper, paintPlum } from "./nightArt";
+import { paintChest, paintHelper, paintPlum } from "./nightArt";
 import { DuoCamera } from "./duoCamera";
 import { HallActors, hallHit, paintHall } from "./hallArt";
 import { paintRoom } from "./roomArt";
@@ -68,6 +68,7 @@ export class DuoStage {
   private aspect: string;
   private legacyAspect: boolean;
   private lastTime = -Infinity;
+  private nextBoxAt = 0;
   private notice = "";
   private noticeUntil = 0;
   private halfWidth = 320;
@@ -176,9 +177,12 @@ export class DuoStage {
       const n = s.duo?.night;
       const inHall = !!n?.widths && s.pickLeft > 0;
       const switched = inHall !== !!this.hall;
-      if (switched || (!inHall && n?.room && n.room !== this.state?.duo?.night?.room)) {
+      const seat = s.players.find(p => p.id === selfId)?.duoSeat;
+      this.nextBoxAt = seat === undefined ? 0 : n?.seats[seat].nextBoxAt ?? 0;
+      if (switched || (!inHall && n?.room && (n.room !== this.state?.duo?.night?.room ||
+        n.widths?.[n.room] !== this.state?.duo?.night?.widths?.[n.room]))) {
         const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
-        if (inHall) paintHall(bg.context);
+        if (inHall) paintHall(bg.context, n?.blind);
         else paintRoom(bg.context, n?.room, n?.room && n.widths?.[n.room]);
         bg.refresh();
         this.hall = inHall ? new HallActors() : undefined;
@@ -227,6 +231,7 @@ export class DuoStage {
         return null;
       }
     }
+    if (this.state?.duo?.night?.blind && supplyHit(x, y)) return SUPPLY.cell;
     if (Math.abs(x - 320) <= 38 && y > 111 && y < 166) return DUO_LAYOUT.door;
     if (Math.abs(x - 320) <= 58 && y >= 264 && y <= 354) return DUO_LAYOUT.bed[Number(x >= 320)];
     const pads = padsFor(this.state?.duo);
@@ -326,6 +331,20 @@ export class DuoStage {
       }
     }
     this.drawDoor(c, s, time);
+    if (n?.blind && s.status === "playing") {
+      const { x, y, width, height } = SUPPLY;
+      const rest = this.nextBoxAt - s.elapsed;
+      c.drawImage(this.frame(rest > 0 ? "supply-wait" : "supply", width, height, p => {
+        panel(p, 2, 2, 60, 52, ink, 6);
+        panel(p, 4, 4, 56, 48, "#834261", 5);
+        panel(p, 6, 6, 52, 44, "#492d55", 4);
+        if (rest <= 0) label(p, width / 2, height / 2 + 14, "开盲盒", gold, 11);
+        p.translate(14, 5);
+        paintChest(p);
+      }), x - width / 2, y - height / 2);
+      if (rest <= 0) star(c, x + 19, y - 14 + Math.round(2 * Math.sin(time / 300)), 3, gold);
+      else label(c, x, y + 14, rest + "s", gold, 11);
+    }
     this.drawPads(c, s, time);
     this.drawBed(c, s, time);
     for (const ghost of s.ghosts) if (ghost.hp > 0) this.drawEnemy(c, ghost, time, reduced);

@@ -1,6 +1,5 @@
-import { memo } from "react";
-import { DUO_BOONS, DUO_SIGNALS, DUO_SKILLS, SKILL_CD } from "../game/duo";
-import type { ClientAction, DuoSeat, DuoSignal, PublicMatchState } from "../game/types";
+import { DUO_BOONS, DUO_SKILLS, SKILL_CD } from "../game/duo";
+import type { ClientAction, DuoSeat, PublicMatchState } from "../game/types";
 import "./duo-team.css";
 
 interface View {
@@ -14,7 +13,6 @@ interface Controls extends View {
 }
 
 const seats: DuoSeat[] = [0, 1];
-const signals = Object.keys(DUO_SIGNALS) as DuoSignal[];
 
 export function DuoPicks({ state }: { state: PublicMatchState }) {
   const { picks } = state.duo!.team;
@@ -113,13 +111,11 @@ export function DuoTeam({ state: s, selfId, connected, act }: Controls) {
     ? left(t.lastCast.at + 3) : 0;
   const linked = windowLeft > 0 && !cd;
   const swap = t.swap && left(t.swap.until) ? t.swap : undefined;
-  const signal = t.signal && left(t.signal.until) ? t.signal : undefined;
   const comboWait = left(t.comboReadyAt);
-  const invite = signal?.seat === other && signal.kind === "combo" && !comboWait;
   const result = t.comboAt !== undefined && now - t.comboAt < 3;
   const broken = s.dorms[0].doorHp <= 0;
   const ready = connected && me?.duoSeat !== undefined;
-  const skillLabel = cd ? `冷却 ${cd} 秒` : linked ? "立即合击" : invite ? "搭档邀你联动" : "点击释放";
+  const skillLabel = cd ? `冷却 ${cd} 秒` : linked ? "立即合击" : "点击释放";
   const swapLabel = t.swapped ? "本局已交换" : swap
     ? `${swap.seat === seat ? "等待同意" : "同意交换"} · ${left(swap.until)} 秒`
     : "交换技能";
@@ -135,7 +131,7 @@ export function DuoTeam({ state: s, selfId, connected, act }: Controls) {
         <span>剩余救援 {t.revives} 次</span>
       </div>
       <div className="duo-skill-row">
-        <button className={`duo-skill is-${mine}${!cd && (linked || invite) ? " is-linked" : ""}`}
+        <button className={`duo-skill is-${mine}${linked ? " is-linked" : ""}`}
           disabled={!ready || cd > 0} title={DUO_SKILLS[mine].desc} onClick={() => act({ type: "skill", skill: mine })}>
           <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
             {mine === "guard"
@@ -160,24 +156,10 @@ export function DuoTeam({ state: s, selfId, connected, act }: Controls) {
         {!left(t.guardUntil) && !left(t.bedShieldUntil) && !left(t.rapidUntil) &&
           (mine === "guard" && broken ? "紧急加固保护双人床 5 秒" : DUO_SKILLS[mine].desc)}
       </div>
-      <SignalButtons disabled={!ready || left(t.signalReadyAt[seat]) > 0} act={act} />
       <div className="duo-news" role="status">
-        {signal && <strong className="duo-signal-note">{signal.seat === seat ? "我" : "搭档"} · {DUO_SIGNALS[signal.kind]}</strong>}
         {t.bedUp && left(t.bedUp.until) > 0 &&
           <strong className="duo-bed-up">{t.bedUp.seat === seat ? "我" : "搭档"}升级了床 · 每人 +{t.bedUp.from} → +{t.bedUp.to}/秒</strong>}
       </div>
     </section>
   );
 }
-
-const SignalButtons = memo(function SignalButtons({ disabled, act }: { disabled: boolean; act: Controls["act"] }) {
-  return (
-    <div className="duo-signals" role="group" aria-label="发送信号">
-      {signals.map(kind => (
-        <button key={kind} className={`secondary duo-signal-${kind}`}
-          disabled={disabled}
-          onClick={() => act({ type: "signal", kind })}>{DUO_SIGNALS[kind]}</button>
-      ))}
-    </div>
-  );
-});

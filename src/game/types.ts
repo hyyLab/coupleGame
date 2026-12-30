@@ -165,7 +165,6 @@ export interface DormState {
 
 export type DuoSeat = 0 | 1;
 export type DuoSkill = "guard" | "rapid";
-export type DuoSignal = "bed" | "door" | "combo";
 export type DuoBoon = "sleep" | "thorns" | "double" | "ice" | "lastStand" | "sync" | "supply" | "shelter" | "rally";
 export interface DuoStats {
   income: number;
@@ -191,9 +190,7 @@ export interface DuoTeam {
   offer?: { wave: number; seat: DuoSeat; choices: DuoBoon[]; until: number };
   picks: { seat: DuoSeat; boon: DuoBoon; wave: number; auto: boolean; name: string }[];
   lastStandUsed?: boolean;
-  signal?: { seat: DuoSeat; kind: DuoSignal; until: number };
   incomeTenths: [number, number];
-  signalReadyAt: [number, number];
   bedUp?: { seat: DuoSeat; from: number; to: number; until: number };
   stats: [DuoStats, DuoStats];
 }
@@ -262,6 +259,7 @@ export type Mod = "power" | "speed" | "side" | "chase";
 export type HallItem = "turret" | "console" | "mine" | "ice";
 export interface NightSeat {
   carrying?: HallItem;
+  advanced?: boolean;
   side?: DuoSeat;
   pickups: number;
   boxes: number;
@@ -277,8 +275,10 @@ export interface NeighborRoom {
 }
 export interface DuoNight {
   neighbors?: NeighborRoom[];
-  /** 仅 P7 新局有此字段。旧存档保留 P6 地板、拾取和结算规则。 */
-  widths?: Record<NightRoom, number>;
+  /** P7 起支持行走。P8 到选门时才生成房型与宽度。 */
+  widths?: Partial<Record<NightRoom, number>>;
+  blind?: boolean;
+  gate?: NightRoom;
   room?: NightRoom;
   seats: [NightSeat, NightSeat];
   gear: { console: number; ice: number; ore: number };
@@ -301,9 +301,8 @@ export type ClientAction =
   | { type: "swap-skill" }
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
-  | { type: "signal"; kind: DuoSignal }
   | { type: "ready" }
-  | { type: "start"; night?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean }
   | { type: "spectate"; dormId: string | null }
   // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。
   | { type: "upgrade-bed"; expectedLevel?: number }

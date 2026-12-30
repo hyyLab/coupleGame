@@ -783,7 +783,13 @@ export function normalizeMatchState(raw: unknown): MatchState | null {
   // 独立规则标记优先于历史的单间、六宿舍迁移。保留战斗中间态和钱包。
   if (r.duo && typeof r.duo === "object") {
     const fresh = createMatch(roomId, "duo");
-    const saved = r as Partial<MatchState>;
+    const saved = { ...r } as Partial<MatchState>;
+    if (saved.duo?.team) {
+      const team = { ...saved.duo.team };
+      Reflect.deleteProperty(team, "signal");
+      Reflect.deleteProperty(team, "signalReadyAt");
+      saved.duo = { ...saved.duo, team };
+    }
     return {
       ...fresh, ...saved, roomId,
       duo: { ...fresh.duo!, ...saved.duo },
@@ -2660,7 +2666,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.
     if (s.duo) {
       for (const h of humans) seatDuo(s, h);
       s.status = "playing";
-      if (a.night) return beginNight(s);
+      if (a.night) return beginNight(s, a.blind);
       s.interLeft = DUO_WAVES[0];
       pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
     } else startMatch(s);

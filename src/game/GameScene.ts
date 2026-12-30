@@ -31,7 +31,7 @@ import type { Building, BuildingKind, DormState, GhostPath, GroundLoot, PublicMa
 
 /** 地图选中目标（React 注入）：preview 为建造按钮悬停时的射程预览 */
 export interface SceneSelection {
-  kind: "slot" | "door" | "bed";
+  kind: "slot" | "door" | "bed" | "supply";
   x?: number;
   y?: number;
   preview?: BuildingKind | null;

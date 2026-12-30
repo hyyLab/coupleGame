@@ -132,7 +132,7 @@
 }
 .duo-build, .duo-boons { grid-template-rows: minmax(48px, 1fr) minmax(94px, 2fr); background: var(--wood); border-color: var(--timber); }
 .duo-line { justify-content: space-between; }
-.duo-upgrades, .duo-slots, .duo-shop, .duo-skill-row, .duo-choices, .duo-signals, .duo-replay {
+.duo-upgrades, .duo-slots, .duo-shop, .duo-skill-row, .duo-choices, .duo-replay {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--gap);
@@ -149,7 +149,7 @@
 }
 .duo-slots b { color: var(--coin); }
 .duo-match .duo-slots .occupied { background: #884854; color: var(--cream); border: 1px solid #d78678; }
-.duo-shop, .duo-signals { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.duo-shop { grid-template-columns: repeat(3, minmax(0,1fr)); }
 .duo-shop > small { place-self: center; text-align: center; }
 .duo-shop button::before { display: none; }
 .duo-shop em { color: #ffbaa0; font-style: normal; }
@@ -173,10 +173,10 @@
 }
 
 /* 技能和消息各有固定位置，合击时高亮施法键。 */
-.duo-team { grid-template-rows: auto minmax(48px,1.25fr) auto minmax(44px,1fr) auto; }
+.duo-team { grid-template-rows: auto minmax(48px,1.25fr) auto auto; }
 .duo-team-head { color: var(--dim); }
 .duo-team-head strong { color: var(--moon); font-size: 16px; }
-.duo-team-head .is-linked, .duo-signal-note { color: var(--coin); }
+.duo-team-head .is-linked { color: var(--coin); }
 .duo-skill-row button { position: relative; overflow: hidden; }
 .duo-match .duo-skill {
   display: flex;
@@ -200,10 +200,6 @@
 .duo-skill i { position: absolute; bottom: 0; left: 0; height: 4px; background: currentColor; }
 .duo-skill-note, .duo-news { font-size: 12px; color: var(--dim); min-height: 17px; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .duo-skill-note b, .duo-bed-up { color: var(--mint); }
-.duo-news:empty::before { content: "轻点上方信号，提醒搭档配合"; }
-.duo-match button.duo-signal-bed { color: var(--coin); }
-.duo-match button.duo-signal-door { color: var(--mint); }
-.duo-match button.duo-signal-combo { color: #ffbfcc; }
 
 /* 结算 */
 .duo-results {
@@ -256,7 +252,7 @@
   }
   .duo-match .duo-bar h1 { display: none; }
   .duo-match .duo-bar time { margin: 0 auto 0 2px; }
-  .duo-dock { grid-template-rows: clamp(166px,20dvh,210px) clamp(178px,22dvh,222px); }
+  .duo-dock { grid-template-rows: clamp(166px,20dvh,210px) clamp(104px,13dvh,132px); }
 }
 @media (max-width: 370px), (max-width: 450px) and (max-height: 700px) {
   .duo-bar time span { display: none; }
@@ -277,18 +273,18 @@
   }
   .duo-match .duo-bar h1 { display: none; }
   .duo-match .duo-bar time { margin: 0 auto 0 0; }
-  .duo-dock { grid-template-rows: minmax(155px, 1fr) minmax(165px, 1fr); }
+  .duo-dock { grid-template-rows: minmax(155px, 1fr) minmax(104px, 1fr); }
   .duo-match button small { font-size: 10px; }
 }
 
-/* 小屏仍保留 8 个实体操作位和 3 个信号，提示与即时消息共用一行。 */
+/* 小屏仍保留 8 个实体操作位，提示与即时消息共用一行。 */
 @media (max-width: 680px) and (max-height: 710px),
        (orientation: landscape) and (min-width: 681px) and (max-height: 400px) {
   .duo-match { --gap: 4px; --pad: 4px; }
-  .duo-dock { grid-template-rows: 154px 148px; }
+  .duo-dock { grid-template-rows: 154px 100px; }
   .duo-build:not(.duo-inspect) { grid-template-rows: 48px 92px; }
-  .duo-team { grid-template-rows: auto 48px auto 44px; gap: 3px; }
-  .duo-news:empty, .duo-team:has(.duo-news strong) .duo-skill-note:not(:has(b)) { display: none; }
+  .duo-team { grid-template-rows: auto 48px auto; gap: 3px; }
+  .duo-team:has(.duo-news strong) .duo-skill-note:not(:has(b)) { display: none; }
   .duo-team:has(.duo-skill-note b) .duo-news { display: none; }
   .duo-news:not(:empty) { grid-row: 3; }
   .duo-news, .duo-skill-note { font-size: 10px; gap: 4px; min-height: 14px; }

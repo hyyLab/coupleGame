@@ -2,7 +2,7 @@ import {
   buildingMaxHp, buildingStats, DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL,
 } from "../../src/game/catalog";
 import {
-  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, duoDoorCost, duoUpgradeCost, type DuoKind,
+  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, upgradePrice, type DuoKind,
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
 import { payNight, positionResident } from "./duo-night";
@@ -61,9 +61,9 @@ export function produceDuo(s: MatchState): void {
   }
 }
 
-function pay(p: PlayerState, cost: number): void {
-  if (p.coins === undefined || p.coins < cost) throw new Error("金币不足");
-  p.coins -= cost;
+function upgrade(s: MatchState, p: PlayerState, kind: DuoKind | "bed" | "door", level: number) {
+  const { cost, bolt } = upgradePrice(kind, level, s.duo);
+  payNight(s, p, cost, bolt);
 }
 
 function checkLevel(expected: number | undefined, current: number): void {
@@ -107,7 +107,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       if (a.expectedId !== undefined && b.id !== a.expectedId) throw new Error("建筑已搬迁，请重新选择");
       checkLevel(a.expectedLevel, b.level);
       if (b.level >= MAX_BUILDING_LEVEL) throw new Error("建筑已满级");
-      pay(p, duoUpgradeCost(b.kind, b.level, s.duo));
+      upgrade(s, p, b.kind, b.level);
       b.level++;
       b.hp = b.maxHp = buildingMaxHp(b.kind, b.level);
       pushLog(s, `${p.name} 把${DUO_BUILDINGS[b.kind].name}升到了 Lv${b.level}`);
@@ -116,7 +116,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
     case "upgrade-bed": {
       checkLevel(a.expectedLevel, d.bedLevel);
       if (d.bedLevel >= DUO_BEDS.length) throw new Error("床铺已满级");
-      pay(p, DUO_BEDS[d.bedLevel - 1].cost);
+      upgrade(s, p, "bed", d.bedLevel);
       const from = duoIncome(d, s.duo);
       d.bedLevel++;
       s.duo!.team.bedUp = { seat: p.duoSeat!, from, to: duoIncome(d, s.duo), until: s.elapsed + 5 };
@@ -126,7 +126,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
     case "upgrade-door": {
       checkLevel(a.expectedLevel, d.doorLevel);
       if (d.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
-      pay(p, duoDoorCost(d.doorLevel, s.duo));
+      upgrade(s, p, "door", d.doorLevel);
       s.duo!.team.stats[p.duoSeat!].repair += d.doorMaxHp - d.doorHp;
       d.doorLevel++;
       d.doorMaxHp += DOOR_UPGRADE_HP;

@@ -1,12 +1,12 @@
 import { buildingMaxHp, PLAYER_SPEED } from "../../src/game/catalog";
 import {
   BOXES, BOX_RECOVERY, DUO_LAYOUT, DUO_WAVES, MIRROR_CD, MIRROR_DURATION, MIRRORS, MODS, PICK_LIMIT, PICK_SECONDS, ROOMS,
-  HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, hallCell, roomPlan,
+  ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, hallCell, roomPlan,
 } from "../../src/game/duo";
 import type { ClientAction, DuoNight, DuoSeat, HallItem, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState) {
+export function beginNight(s: MatchState, blind = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -14,19 +14,20 @@ export function beginNight(s: MatchState) {
     helperDamage: 0, helperRepair: 0,
   };
   const n = s.duo!.night;
-  n.widths = { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
+  if (blind) n.blind = true;
+  n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];
   s.groundLoot = Array.from({ length: pool.length }, (_, i) => ({
     id: "hall-" + i, x: 29 + i % 4 * 2, y: 10 + Math.floor(i / 4) * 2,
-    kind: "item", amount: 1, quality: "rare",
-    equipment: pool.splice(Math.floor(nextRand(s) * pool.length), 1)[0],
+    kind: "item", amount: 1, quality: blind ? "common" : "rare",
+    ...(blind ? {} : { equipment: pool.splice(Math.floor(nextRand(s) * pool.length), 1)[0] }),
   }));
   for (const p of s.players) {
     p.coins = HALL_COINS;
     positionResident(s, p);
   }
-  pushLog(s, "点装备走过去抱起，每人一件。一人选房，两人一起入住。");
+  pushLog(s, blind ? "走到盲盒前揭晓装备，选一扇神秘门一起入住。" : "点装备走过去抱起，每人一件。一人选房，两人一起入住。");
 }
 
 // 床左右与协作席位分开，换人继承原来的床、拾取次数和开盒进度。
@@ -36,7 +37,7 @@ export function positionResident(s: MatchState, p: PlayerState) {
   const side = n.seats[seat].side;
   if (n.widths && s.pickLeft) {
     Object.assign(p, { dormId: null, inBed: false, x: 31.5 + 2 * seat, y: 14.5 });
-    if (n.room) walkTo(p, HALL_GATES[n.room], Date.now());
+    if (n.room) walkTo(p, HALL_GATES[n.gate ?? n.room], Date.now());
     return;
   }
   if (side === undefined) {
@@ -50,7 +51,7 @@ export function positionResident(s: MatchState, p: PlayerState) {
 export function finishHall(s: MatchState) {
   const n = s.duo!.night!;
   n.room ??= "nook";
-  const room = ROOMS[n.room];
+  const room = roomPlan(n);
   const d = s.dorms[0];
   d.name = room.name;
   d.doorMaxHp += room.shield;
@@ -81,14 +82,19 @@ function walkTo(p: PlayerState, cell: { x: number; y: number }, now: number) {
 
 function chooseRoom(s: MatchState, room: NightRoom, now: number) {
   const n = s.duo!.night!;
-  n.room = room;
+  // check-in 的旧键只标识点击了哪扇门。抽到哪间房由服务器在锁门时决定。
+  if (n.blind) {
+    n.gate = room;
+    n.room = nextRand(s) < 0.5 ? "nook" : "loft";
+    n.widths = { [n.room]: (n.room === "nook" ? 2 : 4) + Math.floor(nextRand(s) * 2) };
+  } else n.room = room;
   for (const p of s.players) {
     // 搭档选房时，已在路上的玩家取完装备自动转向。
     if (!p.moveTarget || !s.groundLoot.some(l => !l.claimedBy && l.x === p.moveTarget!.x && l.y === p.moveTarget!.y)) {
       walkTo(p, HALL_GATES[room], now);
     }
   }
-  pushLog(s, "一起走进" + ROOMS[room].name + "，装备进房自动安放。");
+  pushLog(s, "一起走进" + ROOMS[n.room].name + "，装备进房自动安放。");
 }
 
 function walkAction(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
@@ -131,14 +137,16 @@ export function advanceHall(s: MatchState, now: number) {
   for (const { player: p } of arrivals.sort((a, b) => a.at - b.at)) {
     const seat = n.seats[p.duoSeat!];
     const loot = s.groundLoot.find(l => !l.claimedBy && l.x + 0.5 === p.x && l.y + 0.5 === p.y);
-    if (loot?.equipment && !seat.carrying) {
-      seat.carrying = loot.equipment;
+    if (loot && !seat.carrying && (n.blind || loot.equipment)) {
+      const pool = ["turret", "console", "mine", "ice"] as const;
+      seat.carrying = n.blind ? pool[Math.floor(nextRand(s) * pool.length)] : loot.equipment!;
+      if (n.blind && nextRand(s) < ADVANCED_CHANCE) seat.advanced = true;
       seat.pickups++;
       loot.claimedBy = p.id;
-      pushLog(s, p.name + " 抱起了" + HALL_ITEMS[seat.carrying]);
+      pushLog(s, p.name + " 抱起了" + (seat.advanced ? "高级" : "") + HALL_ITEMS[seat.carrying]);
     }
     if (!n.room) continue;
-    const gate = HALL_GATES[n.room];
+    const gate = HALL_GATES[n.gate ?? n.room];
     if (p.y === gate.y + 0.5) walkTo(p, { x: gate.x, y: gate.y - 1 }, now);
     else if (p.y !== gate.y - 0.5) walkTo(p, gate, now);
   }
@@ -159,24 +167,29 @@ export function tickHall(s: MatchState, now: number) {
 }
 
 function unpack(s: MatchState, n: DuoNight) {
-  const d = s.dorms[0];
   const { width } = roomPlan(n);
   for (const i of [0, 1] as const) {
     const seat = n.seats[i];
     const kind = seat.carrying;
     if (!kind) continue;
+    const level = seat.advanced ? 2 : 1;
     delete seat.carrying;
+    delete seat.advanced;
     if (kind === "ice") {
-      n.gear.ice = n.gear.ice ? 22 : 10;
+      n.gear.ice = n.gear.ice || level === 2 ? 22 : 10;
       continue;
     }
     const front = kind === "turret";
     const x = 32 + (i ? 1 : -1) * (front ? 1 : width);
-    const hp = buildingMaxHp(kind, 1);
-    d.buildings.push({ id: "base-" + d.buildings.length, x, y: front ? 16 : 19,
-      kind, level: 1, builtBy: i, hp, maxHp: hp });
-    pushLog(s, HALL_ITEMS[kind] + "已安放在" + (i ? "右" : "左") + (front ? "侧门前" : "侧后排") + "，可免费搬迁。");
+    place(s, kind, level, i, x, front ? 16 : 19);
+    pushLog(s, HALL_ITEMS[kind] + " Lv" + level + " 已安放在" + (i ? "右" : "左") + (front ? "侧门前" : "侧后排") + "，可免费搬迁。");
   }
+}
+
+function place(s: MatchState, kind: Exclude<HallItem, "ice">, level: number, builtBy: DuoSeat, x: number, y: number) {
+  const buildings = s.dorms[0].buildings;
+  const hp = buildingMaxHp(kind, level);
+  buildings.push({ id: "base-" + buildings.length, x, y, kind, level, builtBy, hp, maxHp: hp });
 }
 
 export function hallAction(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
@@ -213,10 +226,10 @@ function gear(s: MatchState, n: DuoNight) {
   if (roll < 0.1) {
     if (n.mirror) {
       s.dorms[0].lightning += 8;
-      return "照妖镜 · 重复换 8 闪电";
+      return "绯枝铃 · 重复换 8 闪电";
     }
     n.mirror = 1;
-    return "特殊 · 照妖镜";
+    return "特殊 · 绯枝铃";
   }
   const key = roll < 0.4 ? "console" : roll < 0.7 ? "ore" : "ice";
   const high = nextRand(s) < 0.5;
@@ -232,7 +245,7 @@ function gear(s: MatchState, n: DuoNight) {
 }
 
 function item(s: MatchState, n: DuoNight, p: PlayerState) {
-  const prefix = n.mirror ? "" : "照妖镜 + ";
+  const prefix = n.mirror ? "" : "绯枝铃 + ";
   n.mirror ||= 1;
   const roll = nextRand(s);
   if (roll < 1 / 3) {
@@ -261,6 +274,27 @@ function mod(s: MatchState, n: DuoNight) {
   return MODS[key];
 }
 
+// 先检查容量和余额，再掷骰。炮塔尽量靠近入口，矿石机从后排外侧向内放。
+function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
+  const d = s.dorms[0];
+  const { limit, cells } = roomPlan(n);
+  const free = cells.filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y));
+  if (d.buildings.length >= limit || !free.length) throw new Error("房内建筑已满");
+  const box = BOXES[index];
+  payNight(s, p, box.cost, box.bolt);
+  const kind = nextRand(s) < 0.5 ? "turret" : "mine";
+  const dist = (c: { x: number; y: number }) => (c.x - 32) ** 2 + (c.y - DUO_LAYOUT.entry.y) ** 2;
+  const cell = free.sort((a, b) => kind === "turret" ? dist(a) - dist(b) : b.y - a.y || dist(b) - dist(a))[0];
+  place(s, kind, 1, p.duoSeat!, cell.x, cell.y);
+  let reward = HALL_ITEMS[kind] + " · " + (cells.indexOf(cell) + 1) + "号位";
+  if (!n.mirror && (index === 2 || nextRand(s) < 0.1)) {
+    n.mirror = 1;
+    reward += " + " + MIRRORS[1];
+  }
+  if (index === 3) reward += " + " + mod(s, n);
+  return reward;
+}
+
 export function payNight(s: MatchState, p: PlayerState, gold: number, bolt: number) {
   const d = s.dorms[0];
   if (p.coins === undefined || p.coins < gold) throw new Error("金币不足");
@@ -278,23 +312,26 @@ export function useNight(s: MatchState, p: PlayerState, a: ClientAction) {
     if ((seat.nextBoxAt ?? 0) > s.elapsed) throw new Error("下一轮盲盒还在补货");
     const index = seat.boxes % BOXES.length;
     const box = BOXES[index];
-    payNight(s, p, box.cost, box.bolt);
+    if (n.blind) seat.prize = openSupply(s, n, p, index);
+    else {
+      payNight(s, p, box.cost, box.bolt);
+      seat.prize = index < 2 ? gear(s, n) : index === 2 ? item(s, n, p) : mod(s, n);
+    }
     seat.boxes++;
     if (index === BOXES.length - 1) seat.nextBoxAt = s.elapsed + BOX_RECOVERY;
-    seat.prize = index < 2 ? gear(s, n) : index === 2 ? item(s, n, p) : mod(s, n);
-    pushLog(s, p.name + " 打开" + box.name + "，获得" + seat.prize);
+    pushLog(s, p.name + " 打开" + (n.blind ? "补给盒" : box.name) + "，获得" + seat.prize);
     return;
   }
-  if (!n.mirror) throw new Error("请先获得照妖镜");
+  if (!n.mirror) throw new Error("请先获得绯枝铃");
   if (a.type === "evolve-mirror") {
     if (n.mirror !== 1) throw new Error("只能进化一次");
     if (n.treeUntil > s.elapsed) throw new Error("特效结束后可进化");
     payNight(s, p, 120, 10);
     n.mirror = nextRand(s) < 0.35 ? 3 : 2;
-    pushLog(s, p.name + " 将照妖镜进化为" + MIRRORS[n.mirror]);
+    pushLog(s, p.name + " 将绯枝铃进化为" + MIRRORS[n.mirror]);
     return;
   }
-  if (n.readyAt > s.elapsed) throw new Error("宝镜冷却中");
+  if (n.readyAt > s.elapsed) throw new Error("奇物冷却中");
   if (!s.ghosts.some(g => g.mode === "attack" && g.hp > 0)) throw new Error("等待猛鬼来袭");
   n.readyAt = s.elapsed + MIRROR_CD;
   n.treeUntil = s.elapsed + MIRROR_DURATION[n.mirror];

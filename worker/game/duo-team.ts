@@ -1,5 +1,5 @@
-import { COMBO_CD, DUO_LAYOUT, DUO_SIGNALS, DUO_SKILLS, hasBoon, SKILL_CD } from "../../src/game/duo";
-import type { DuoSignal, DuoSkill, DuoStats, DuoTeam, MatchState, PlayerState } from "../../src/game/types";
+import { COMBO_CD, DUO_LAYOUT, DUO_SKILLS, hasBoon, SKILL_CD } from "../../src/game/duo";
+import type { DuoSkill, DuoStats, DuoTeam, MatchState, PlayerState } from "../../src/game/types";
 import { pushLog } from "./shared";
 
 export function newTeam(): DuoTeam {
@@ -8,7 +8,7 @@ export function newTeam(): DuoTeam {
     skills: ["guard", "rapid"], readyAt: { guard: 0, rapid: 0 },
     guardUntil: 0, rapidUntil: 0, comboReadyAt: 0, swapped: false,
     revives: 2, crisisUntil: 0, bedShieldUntil: 0,
-    picks: [], incomeTenths: [0, 0], signalReadyAt: [0, 0], stats: [stats(), stats()],
+    picks: [], incomeTenths: [0, 0], stats: [stats(), stats()],
   };
 }
 
@@ -78,14 +78,4 @@ export function revive(s: MatchState, p: PlayerState) {
     g.killCd = 3;
   }
   pushLog(s, p.name + " 救起了" + partner.name + "，击退闯入者，护床 5 秒");
-}
-
-export function sendSignal(s: MatchState, p: PlayerState, kind: DuoSignal) {
-  if (typeof kind !== "string" || !Object.hasOwn(DUO_SIGNALS, kind)) throw new Error("不支持的信号");
-  const seat = p.duoSeat!;
-  const t = s.duo!.team;
-  if (t.signalReadyAt[seat] > s.elapsed) throw new Error("信号冷却中");
-  t.signalReadyAt[seat] = s.elapsed + 3;
-  t.signal = { seat, kind, until: s.elapsed + 5 };
-  pushLog(s, p.name + " · " + DUO_SIGNALS[kind]);
 }

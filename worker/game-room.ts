@@ -164,6 +164,7 @@ export class GameRoom {
     this.state.acceptWebSocket(server);
     server.serializeAttachment({
       id: player.id, night: url.searchParams.get("night") === "1",
+      blind: url.searchParams.get("blind") === "1",
       walk: url.searchParams.get("walk") === "1", delta: url.searchParams.get("delta") === "1",
     });
     server.send(JSON.stringify({ type: "welcome", selfId: player.id }));
@@ -312,11 +313,11 @@ export class GameRoom {
           for (const p of humans) p.ready = true;
           const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
           // 已休眠的 P6 连接可能带 night 却没有 walk，新局需两端都声明行走能力。
-          const night = humans.every(p => sockets.some(ws => {
-            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean } | null;
-            return socketId(ws) === p.id && cap?.night && cap.walk;
+          const supports = (blind: boolean) => humans.every(p => sockets.some(ws => {
+            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean } | null;
+            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind);
           }));
-          applyAction(this.game, humans[0].id, { type: "start", night });
+          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true) });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();
@@ -410,6 +411,10 @@ export class GameRoom {
     if (!sockets.length) {
       this.previous = undefined;
       return;
+    }
+    // 旧页面渲染技能栏会直接按席位读这个数组。只在有旧连接时补占位，不接收或保存信号。
+    if (state.duo && sockets.some(ws => !(ws.deserializeAttachment() as { blind?: boolean })?.blind)) {
+      state.duo = { ...state.duo, team: Object.assign({}, state.duo.team, { signalReadyAt: [0, 0] }) };
     }
     // The simulation mutates in place. Freeze the public wire representation,
     // excluding undefined properties in exactly the same way as a full snapshot.
