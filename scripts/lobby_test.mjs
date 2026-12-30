@@ -4,6 +4,7 @@
  * --classic 使用本地 scripts/classic-worker.ts 生成的旧存档。
  * --night 真人时钟守满 420 秒，再进入无尽第 9、10、11 波。
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
+ * --explore 点格拾取、藏柜重连、追击、背起搭档并冲刺回家。
  * --loot 场景开四盒、搬塔、启动和进化奇物。与 --rescue 组合可继续到结算和重开。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
  */
@@ -17,6 +18,7 @@ const screenshots = args.includes("--screenshots");
 const checkRescue = args.includes("--rescue");
 const checkClassic = args.includes("--classic");
 const checkLoot = args.includes("--loot");
+const checkExplore = args.includes("--explore");
 const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
 let step = "检查本地地址";
@@ -30,7 +32,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -68,7 +70,8 @@ async function tab(context) {
       if (payload === "pong") return;
       let packet;
       try { packet = JSON.parse(payload.toString()); } catch { c.errors++; return; }
-      if (packet.type === "error") c.errors++;
+      if (packet.type === "error" || packet.state?.exploreClock) c.errors++;
+      if (packet.type === "delta") c.deltas = (c.deltas ?? 0) + 1;
       if (packet.type === "waiting") c.waiting++;
       if (packet.type === "timeout") c.timedOut = true;
       if (packet.type === "matched") c.matchedRoom = packet.roomId;
@@ -176,6 +179,87 @@ async function verifyGame(a, b, matched, restart = false) {
     c.countdown.clear();
   }
   check([a.seat, b.seat].sort().join() === "0,1");
+}
+
+async function explore(host, guest) {
+  const both = [host, guest];
+  const map = c => c.snapshot.duo.night.explore;
+  const runner = (c, who = guest) => map(c).out[who.seat];
+  const coins = c => c.humans.find(p => p.id === guest.selfId).coins;
+  const leave = c => c.page.locator(".leave-bed").click();
+  const at = (x,y) => y * 11 + x;
+  const screenFits = c => c.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 &&
+    document.documentElement.scrollHeight <= innerHeight + 1);
+
+  step = "两端协商 P9，下床停产，点医务室沿通道走到才装包";
+  check(both.every(c => map(c)?.out.every(r => r === null)));
+  const deltas = guest.deltas;
+  await leave(guest);
+  await until(() => both.every(c => runner(c)?.cell === at(5,6)));
+  await guest.page.locator(".explore-panel").waitFor();
+  await guest.page.waitForFunction(() => document.querySelector(".exploring canvas")?.width === 464);
+  const start = coins(guest);
+  const elapsed = guest.elapsed;
+  await hallClick(guest, 480, 300);
+  await until(() => both.every(c => runner(c)?.target === at(9,6) && runner(c).cell !== at(5,6) && !runner(c).bag.length));
+  await until(() => both.every(c => runner(c)?.bag[0] === 3));
+  check(both.every(c => coins(c) === start && c.elapsed > elapsed && !c.inDorm));
+  check(await screenFits(guest));
+  await capture(guest.page, "explore-bag");
+  pass();
+
+  step = "走回宿舍才入账，金币、共享电量及上床状态一致";
+  const power = guest.snapshot.dorms[0].lightning;
+  await guest.page.locator(".go-home").click();
+  await until(() => both.every(c => c.inDorm && !runner(c)));
+  check(both.every(c => coins(c) >= start + 30 && c.snapshot.dorms[0].lightning >= power + 5));
+  pass();
+
+  step = "点柜子躲藏，刷新恢复藏身位置，窄屏仍可操作";
+  await leave(guest);
+  await guest.page.locator(".hide").click();
+  await until(() => both.every(c => runner(c)?.hidden && runner(c).cell === at(5,4)));
+  const before = guest.welcomes, id = guest.selfId;
+  await guest.page.reload();
+  await guest.page.locator(".explore-panel").waitFor();
+  check(guest.welcomes > before && guest.selfId === id && runner(guest).hidden);
+  await guest.page.setViewportSize({ width:320, height:568 });
+  await sleep(250);
+  check(await screenFits(guest));
+  await capture(guest.page, "explore-hidden");
+  await guest.page.setViewportSize({ width:390, height:844 });
+  await until(() => map(guest).patrol === at(9,3), 20000);
+  check(both.every(c => runner(c).hidden && map(c).chase === undefined));
+  pass();
+
+  step = "出柜取邻居宿舍物资，巡逻鬼发现并追击，倒地保留背包";
+  await guest.page.locator('[data-site="2"]').click();
+  await until(() => both.every(c => runner(c)?.bag[0] === 2));
+  const waiting = coins(guest);
+  await until(() => both.every(c => map(c).chase === guest.seat), 20000);
+  await capture(guest.page, "explore-chase");
+  await until(() => both.every(c => runner(c)?.downUntil && runner(c).bag[0] === 2));
+  check(both.every(c => coins(c) === waiting && !c.humans.find(p => p.id === id).alive));
+  pass();
+
+  step = "搭档离床接近，背起后同步慢行，一次冲刺把人和物资带回";
+  await leave(host);
+  await host.page.locator(".carry").click();
+  await until(() => both.every(c => runner(c,host)?.cell === runner(c).cell));
+  await host.page.locator(".carry").click();
+  await until(() => both.every(c => runner(c,host)?.carry));
+  await capture(host.page, "explore-carry");
+  await host.page.locator(".go-home").click();
+  await until(() => both.every(c => runner(c,host)?.cell === at(1,5) && runner(c)?.cell === at(1,5)));
+  await host.page.locator(".sprint").click();
+  await until(() => both.every(c => runner(c,host)?.carry?.burst > 0));
+  await until(() => both.every(c => c.inDorm && map(c).out.every(r => !r)));
+  check(both.every(c => coins(c) >= waiting + 90 && c.team.stats[host.seat].revives === 1 &&
+    c.team.revives === 2 && c.humans.every(p => p.alive) && !c.errors));
+  check(guest.deltas > deltas + 20);
+  await guest.page.locator(".upgrade-bed").click();
+  await until(() => both.every(c => c.bedLevel === 2));
+  pass();
 }
 
 async function cooperate(host, guest) {
@@ -599,6 +683,7 @@ async function run(browser, origin) {
   pass();
 
   if (checkNight) return defend(host, guest);
+  if (checkExplore) return explore(host, guest);
   step = "手机视口扩大，查看奇物说明、关闭、按 Esc 均不改变画布大小或位置";
   for (const [width, height] of [[320, 568], [375, 667], [390, 844]]) {
     await guest.page.setViewportSize({ width, height });

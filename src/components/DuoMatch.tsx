@@ -10,6 +10,8 @@ import {
 import type { SceneSelection } from "../game/GameScene";
 import type { Building, BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
 import { FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Rooms } from "./Night";
+import { Explore } from "./Explore";
+import { BAG_LIMIT, exposed } from "../game/explore";
 import { Pixel } from "./MoonRoom";
 import { useFirstNight } from "./useFirstNight";
 import { DuoCrisis, DuoBoons, DuoPicks, DuoTeam, DuoResults } from "./DuoTeam";
@@ -211,7 +213,7 @@ function Threat({ state: s }: { state: PublicMatchState }) {
   const danger = frozen ? `${frozen} 座塔冻结` : dorm.corrosion ? `腐蚀 ${dorm.corrosion} 秒`
     : boss?.mode === "retreat" ? "撤退" : boss?.mode === "heal" ? "回血" : "";
   const title = boss ? DUO_ROUTES[boss.path] + "猛鬼 · " + Math.ceil(boss.hp) + "/" + boss.maxHp
-    : minions ? "小鬼 × " + minions : "走廊暂时安全";
+    : minions ? "小鬼 × " + minions : s.duo?.night?.explore?.out.some(Boolean) ? "门前暂无敌人" : "走廊暂时安全";
   const detail = charging ? "蓄力 " + boss.chargeLeft + " 秒 · " + attacks[boss.path]
     : danger || (boss ? "小鬼 / 分身 × " + minions : s.interLeft ? s.interLeft + " 秒后来袭"
       : nextWave ? "下一波 · " + (nextWave - s.elapsed) + " 秒" : "");
@@ -263,7 +265,15 @@ export function DuoMatch(props: Props) {
     : dorm.bedLevel === 1 ? "升床能增加两人收入，和搭档分工建塔"
     : night?.blind ? "点门右宝箱，抽炮塔或矿石机"
     : !team.lastCast ? "与搭档在 3 秒内依次放技能触发合击" : null;
-  const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : partner.connected ? "在线" : "掉线";
+  const explore = !picking && !ended ? night?.explore : undefined;
+  const away = me && explore?.out[me.duoSeat!];
+  const friend = partner && explore?.out[partner.duoSeat!];
+  const danger = exposed(explore, s.elapsed);
+  const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : !partner.connected ? "掉线"
+    : friend?.carry ? "背人" : friend?.hidden ? "躲藏" : friend && explore?.chase === partner.duoSeat ? "被追" : friend ? "外出" : "在线";
+  const trail = friend?.downUntil && !away?.carry ? "搭档倒地，快背回家" : danger ? "门易损 · 受伤 +50%"
+    : away ? away.bag.length >= BAG_LIMIT ? "背包已满，回家入账" : "点宝箱取物资 · 点柜子躲藏"
+    : friend ? "搭档在门外 · 背包 " + friend.bag.length + "/" + BAG_LIMIT : undefined;
   const latest = team.picks.at(-1);
   const phase = walking && night.room ? "一起入住" : picking ? "选房 · " + s.pickLeft + "s" : ended ? (won ? "守夜成功" : "宿舍失守")
     : endless ? `无尽 · 第 ${s.wave} 波` : `第 ${s.wave} / ${DUO_FINAL_WAVE} 波`;
@@ -294,7 +304,7 @@ export function DuoMatch(props: Props) {
         {offer && !ended && (
           <button className="boon-toggle" aria-expanded={showChoices}
             onClick={() => setDeferredWave(showChoices ? offer.wave : undefined)}>
-            {showChoices ? "建造" : `强化 ${Math.max(0, offer.until - s.elapsed)}s`}
+            {showChoices ? away ? "探索" : "建造" : `强化 ${Math.max(0, offer.until - s.elapsed)}s`}
           </button>
         )}
         <button className="secondary journal-toggle" aria-expanded={historyOpen} aria-controls="night-log"
@@ -309,13 +319,13 @@ export function DuoMatch(props: Props) {
         <Partner name={partner?.name} status={partnerStatus} connected={partner?.connected} coins={partner?.coins} />
       </section>
 
-      <section className={night?.widths ? "game-stage walk-stage" : "game-stage"} aria-label="双人宿舍">
+      <section className={away ? "game-stage walk-stage exploring" : night?.widths ? "game-stage walk-stage" : "game-stage"} aria-label="双人宿舍">
         {walking ? <div className="duo-threat">
           <b>{seat?.carrying ? (seat.advanced ? "高级 · " : "抱着 · ") + HALL_ITEMS[seat.carrying] : me?.moveTarget ? "正在走过去…" : night.blind ? "点盲盒走过去" : "点装备抱起来"}</b>
           <span>{other ? "搭档 · " + (night.seats[partner!.duoSeat!].advanced ? "高级" : "") + HALL_ITEMS[other] : "一人选房 · 自动同住"}</span>
         </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && <Threat state={s} />}
         <div className="duo-frame">
-          <div className="canvas" ref={mountRef} aria-label={walking ? "轻点走去拾取，轻点房门一起入住" : night?.blind ? "点门右侧的盲盒，点地板建造，拖动查看宿舍" : "拖动查看宿舍，轻点地板建造"} />
+          <div className="canvas" ref={mountRef} aria-label={away ? "点格子走路，点柜子躲藏，点家门返回" : walking ? "轻点走去拾取，轻点房门一起入住" : night?.blind ? "点门右侧的盲盒，点地板建造，拖动查看宿舍" : "拖动查看宿舍，轻点地板建造"} />
           {picking && !walking && <Hall {...props} />}
           {grid && !ended && !picking && <FloorGrid state={s} moving={grid.moving} close={() => setGrid(undefined)}
             choose={(x, y) => {
@@ -335,17 +345,22 @@ export function DuoMatch(props: Props) {
         </div>
         {!ended && (
           <div className="duo-message">
-            {night?.widths && <>
+            {night?.widths && !away && <>
               {!walking && <button className="secondary center-room" onClick={() => props.centerRoom(true)}>看门</button>}
               <button className="secondary center-room" onClick={() => props.centerRoom()}>
                 {walking ? "回中" : "看床"}
               </button>
             </>}
+            {explore && me?.inBed && <button className="leave-bed" disabled={!connected}
+              title="下床停产，出入门 3 秒内门承伤增加 50%"
+              onClick={() => { props.clear(); setGrid(undefined); act({ type: "leave-bed" }); }}>
+              {friend?.downUntil ? "出门救人" : "下床探索"}
+            </button>}
             {dorm.doorHp <= 0 ? <DuoCrisis {...props} /> :
               <>
-                {latest && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}
+                {latest && !trail && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}
                 <span className={situationHint ? "night-guide" : "latest-event"}>
-                  {situationHint ?? s.log[0] ?? "守住双人床"}
+                  {trail ?? situationHint ?? s.log[0] ?? "守住双人床"}
                 </span>
               </>}
           </div>
@@ -368,7 +383,8 @@ export function DuoMatch(props: Props) {
         </section>
       ) : (
         <aside className="duo-dock">
-          {showChoices ? <DuoBoons {...props} /> : <RoomPanel {...props} inspect={() => setInspecting(true)} open={moving => {
+          {showChoices ? <DuoBoons {...props} /> : away && me ?
+            <Explore {...props} seat={me.duoSeat!} /> : <RoomPanel {...props} inspect={() => setInspecting(true)} open={moving => {
             props.clear();
             setHistoryOpen(false);
             setGrid({ moving });

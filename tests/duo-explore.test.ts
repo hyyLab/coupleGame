@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import { FINDS, HOME, LOCKERS, cell, walkable, MAP, COLS, adjacent } from "../src/game/explore";
+import type { ClientAction, MatchState } from "../src/game/types";
+import { applyAction, autoAssignDorm, createMatch, normalizeMatchState, releaseSeats, syncMovement, tick } from "../worker/game";
+import { fightDuo, spawnDuoWave } from "../worker/game/duo-combat";
+
+function start(p9 = true) {
+  const s = createMatch("AB12", "duo");
+  s.players = ["a", "b"].map(id => ({ id, name: id, ready: true, alive: true, connected: true }));
+  applyAction(s, "a", { type: "start", night: true, blind: true, p9 });
+  applyAction(s, "a", { type: "check-in", room: "nook" });
+  for (let t = 200; s.pickLeft && t < 5000; t += 200) syncMovement(s, t);
+  expect(s.pickLeft).toBe(0);
+  return s;
+}
+const map = (s: MatchState) => s.duo!.night!.explore!;
+const act = (s: MatchState, a: ClientAction, id = "a") => applyAction(s, id, a, s.exploreClock?.at ?? 0);
+const leave = (s: MatchState, id = "a") => act(s, { type: "leave-bed" }, id);
+const go = (s: MatchState, to: number, id = "a") => act(s, { type: "explore-move", cell: to }, id);
+function walk(s: MatchState, n: number) {
+  for (let i = 0; i < n && s.exploreClock; i++) syncMovement(s, s.exploreClock.at + 200);
+}
+function caught() {
+  const s = start();
+  leave(s);
+  go(s, FINDS[2].at);
+  walk(s, 8);
+  expect(map(s).chase).toBe(0);
+  walk(s, 15);
+  expect(map(s).out[0]).toMatchObject({ bag: [2], downUntil: 24 });
+  return s;
+}
+
+describe("P9-A 探索与逃生", () => {
+  it("P8 存档不自动升级，拒绝探索和越权结算", () => {
+    const s = normalizeMatchState(structuredClone(start(false)))!;
+    expect(map(s)).toBeUndefined();
+    expect(() => leave(s)).toThrow(/未开启/);
+    expect(() => go(s, HOME)).toThrow(/未开启/);
+  });
+
+  it("所有可走格均能不穿墙到达，拒绝假格子、跳跃及额外计时", () => {
+    const s = start();
+    leave(s);
+    map(s).stunnedUntil = 99;
+    for (const bad of [-1, 77, 4, 1.5, NaN, Infinity, "2" as unknown as number]) {
+      expect(() => go(s, bad)).toThrow(/地板/);
+    }
+    go(s, FINDS[0].at);
+    syncMovement(s, 199);
+    expect(map(s).out[0]?.cell).toBe(HOME);
+    syncMovement(s, 200);
+    syncMovement(s, 200);
+    expect(map(s).out[0]?.cell).toBe(cell(5, 5));
+    for (let dest = 0; dest < MAP.length * COLS; dest++) {
+      if (dest === HOME || !walkable(dest)) continue;
+      go(s, dest);
+      const r = map(s).out[0]!;
+      for (let i = 0; r.target !== undefined && i < 20; i++) {
+        const from = r.cell;
+        walk(s, 1);
+        expect(adjacent(from, r.cell) && walkable(r.cell)).toBe(true);
+      }
+      expect(r.cell).toBe(dest);
+    }
+    expect(map(s).out[0]?.bag).toHaveLength(2);
+  });
+
+  it("个人停产与建造互斥，拾取不入账，重载后到家同拍结算且不能重复", () => {
+    let s = start();
+    leave(s);
+    expect(() => leave(s)).toThrow();
+    expect(() => act(s, { type: "night-box", expected: 0 })).toThrow();
+    expect(() => act(s, { type: "upgrade-bed", expectedLevel: 1 })).toThrow();
+    go(s, FINDS[3].at);
+    tick(s, 1000);
+    walk(s, 2);
+    expect(s.players[0].coins).toBe(160);
+    expect(s.players[1].coins).toBeGreaterThan(160);
+    expect(s.dorms[0].lightning).toBe(0);
+    expect(map(s).out[0]?.bag).toEqual([3]);
+    s = normalizeMatchState(JSON.parse(JSON.stringify(s)))!;
+    s.dorms[0].doorHp -= 130;
+    go(s, HOME);
+    walk(s, 6);
+    expect(s.players[0]).toMatchObject({ coins:190, inBed:true, x:32.5, dormId:"duo" });
+    expect(s.duo!.team.stats[0]).toMatchObject({ income:30, repair:120 });
+    expect(s.dorms[0].lightning).toBe(5);
+    expect(s.exploreClock).toBeUndefined();
+    expect(() => go(s, HOME)).toThrow();
+    leave(s);
+    go(s, FINDS[3].at);
+    walk(s, 6);
+    expect(map(s).out[0]?.bag).toEqual([]);
+  });
+
+  it("同拍争抢按席位只进一个包，第三、五波各补一次", () => {
+    const s = start();
+    leave(s, "b"); leave(s);
+    go(s, FINDS[3].at, "b"); go(s, FINDS[3].at);
+    walk(s, 6);
+    expect(map(s).out.map(r => r?.bag)).toEqual([[3], []]);
+    for (const [wave, at] of [[2,90],[4,180],[6,270]]) {
+      s.duo!.waveStartedAt = 8;
+      s.wave = wave; s.elapsed = at - 1; map(s).taken = 15;
+      tick(s, 1200);
+      expect(map(s).taken).toBe(wave === 6 ? 15 : 0);
+    }
+  });
+
+  it("追击不隔墙，指定柜子才能藏好，躲藏时丢失仇恨，点别格出柜", () => {
+    const s = start();
+    leave(s);
+    go(s, cell(4, 3));
+    walk(s, 4);
+    expect(map(s).chase).toBe(0);
+    go(s, LOCKERS[1]);
+    walk(s, 1);
+    expect(map(s).out[0]?.hidden).toBe(true);
+    expect(map(s).chase).toBeUndefined();
+    walk(s, 55);
+    expect(s.players[0].alive).toBe(true);
+    go(s, HOME);
+    expect(map(s).out[0]?.hidden).toBeUndefined();
+  });
+
+  it("倒地不可自救、远程背人或套用破门救援。背人慢行，单次冲刺回家保留包和贡献", () => {
+    const s = caught();
+    s.dorms[0].doorHp = 0;
+    expect(() => go(s, HOME)).toThrow();
+    expect(() => act(s, { type: "revive" }, "b")).toThrow();
+    leave(s, "b");
+    const carry = () => act(s, { type:"carry" }, "b");
+    const dash = () => act(s, { type:"sprint" }, "b");
+    expect(carry).toThrow();
+    expect(dash).toThrow();
+    go(s, FINDS[2].at, "b");
+    walk(s, 6);
+    carry();
+    expect(carry).toThrow();
+    go(s, HOME, "b");
+    walk(s, 3);
+    expect(map(s).out.map(r => r?.cell)).toEqual([cell(1,5),cell(1,5)]);
+    dash();
+    expect(dash).toThrow();
+    expect(() => go(s, 0, "b")).toThrow();
+    walk(s, 5);
+    expect(s.players.every(p => p.inBed && p.alive)).toBe(true);
+    expect(s.players[0].coins).toBe(250);
+    expect(s.duo!.team.stats[1].revives).toBe(1);
+    expect(s.duo!.team.revives).toBe(2);
+    expect(s.dorms[0].doorHp).toBe(0);
+  });
+
+  it("离席补位保留倒地与包，超时后无物资回床，双倒地不会卡局", () => {
+    const s = caught();
+    releaseSeats(s, new Set(["a"]), "leave");
+    const p = { id:"c", name:"c", ready:true, alive:true, connected:true };
+    s.players.push(p);
+    autoAssignDorm(s, p);
+    expect(p).toMatchObject({ alive:false, inBed:false, duoSeat:0 });
+    leave(s,"b");
+    s.elapsed = 8;
+    go(s, FINDS[2].at, "b");
+    walk(s, 10);
+    expect(s.players.every(p => !p.alive)).toBe(true);
+    s.elapsed = 32;
+    walk(s, 1);
+    expect(s.players.every(p => p.inBed && p.alive && p.coins === 160)).toBe(true);
+  });
+
+  it("第七波强化发现距离，躲柜时不能隔空拿东西，改道经过物资格不领", () => {
+    const s = start();
+    leave(s);
+    go(s, cell(5,3));
+    walk(s,3);
+    expect(map(s).chase).toBeUndefined();
+    s.wave = 7;
+    walk(s,1);
+    expect(map(s).chase).toBe(0);
+    go(s, LOCKERS[3]);
+    walk(s,1);
+    expect(map(s).out[0]?.hidden).toBe(true);
+    map(s).stunnedUntil = 99;
+    go(s, cell(0,6));
+    walk(s,10);
+    expect(map(s).out[0]).toMatchObject({ cell:cell(0,6), bag:[] });
+    expect(map(s).taken).toBe(0);
+  });
+
+  it("背人途中再次倒地，两人都能超时回家，不能提前发奖或增加救援次数", () => {
+    const s = caught();
+    leave(s,"b");
+    go(s, FINDS[2].at,"b");
+    walk(s,6);
+    act(s,{ type:"carry" },"b");
+    s.elapsed = 7;
+    walk(s,1);
+    expect(s.players.every(p => !p.alive)).toBe(true);
+    expect(map(s).out[1]?.carry).toBeUndefined();
+    s.elapsed = 32;
+    walk(s,1);
+    expect(s.players.every(p => p.inBed && p.coins === 160)).toBe(true);
+    expect(s.duo!.team.stats[1].revives).toBe(0);
+  });
+
+  it("天亮清包，无尽保留已取记录，床毁优先且重开无残留", () => {
+    const s = start();
+    leave(s);
+    go(s, FINDS[3].at);
+    walk(s,6);
+    s.elapsed = 419;
+    s.wave = 8;
+    s.duo!.waveStartedAt = 315;
+    tick(s,1400);
+    expect(s.endReason).toBe("dawn");
+    expect(s.players[0]).toMatchObject({ coins:160, inBed:true });
+    expect(map(s).out).toEqual([null,null]);
+    act(s, { type:"endless" });
+    expect(map(s).taken).toBe(8);
+    leave(s);
+    s.dorms[0].bedHp = 0;
+    tick(s,1600);
+    expect(s.endReason).toBe("bed-destroyed");
+    expect(s.players.every(p => !p.alive && !p.inBed)).toBe(true);
+    act(s,{ type:"restart" });
+    expect(s.duo?.night).toBeUndefined();
+    expect(s.exploreClock).toBeUndefined();
+  });
+
+  it("背人者掉线停在原地，24 秒到期乘客仍能脱困，不能延长保包时间", () => {
+    const s = caught();
+    leave(s,"b");
+    go(s, FINDS[2].at,"b");
+    walk(s,6);
+    act(s,{ type:"carry" },"b");
+    s.players[1].connected = false;
+    map(s).stunnedUntil = 99;
+    s.elapsed = 24;
+    walk(s,1);
+    expect(map(s).out[0]).toBeNull();
+    expect(map(s).out[1]?.carry).toBeUndefined();
+    expect(s.players[0]).toMatchObject({ alive:true, inBed:true, coins:160 });
+    expect(s.duo!.team.stats[1].revives).toBe(0);
+  });
+
+  it("出入与全员外出易损，技能仍能护门，破门后只击倒床上玩家", () => {
+    const s = start();
+    leave(s);
+    spawnDuoWave(s, "brute");
+    const g = s.ghosts[0], d = s.dorms[0];
+    g.y = 21;
+    s.elapsed = 1;
+    const hit = () => { const before = d.doorHp; fightDuo(s); return before - d.doorHp; };
+    expect(hit()).toBe(15);
+    s.elapsed = 5;
+    expect(hit()).toBe(10);
+    leave(s, "b");
+    s.elapsed = 9;
+    expect(hit()).toBe(15);
+    act(s, { type:"skill", skill:"guard" });
+    expect(hit()).toBe(0);
+    go(s, HOME, "b");
+    walk(s, 1);
+    d.doorHp = 0;
+    g.killCd = 1;
+    fightDuo(s);
+    expect(s.players.map(p => p.alive)).toEqual([true,false]);
+  });
+});

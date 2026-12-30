@@ -236,6 +236,7 @@ export interface MatchState {
   collection: Record<string, number>;
   /** 盲盒保底计数：跨关、跨局保留 */
   pity: { epic: number; legendary: number };
+  exploreClock?: { at: number; step: number };
   rngState: number;
   dropSeq: number;
   lastDrops: Loot[];
@@ -247,7 +248,7 @@ export interface MatchState {
 export type GameState = MatchState;
 
 /** 客户端只接收公开快照，玩家本人由单播 welcome 标识。 */
-export type PublicMatchState = Omit<MatchState, "rngState" | "players"> & {
+export type PublicMatchState = Omit<MatchState, "rngState" | "players" | "exploreClock"> & {
   players: Omit<PlayerState, "token" | "lastSeen">[];
   /** 0 表示未倒计时，3/2/1 由服务器下发。 */
   countdown: number;
@@ -273,7 +274,27 @@ export interface NeighborRoom {
   damage: number;
   lastHit?: number;
 }
+export interface Explorer {
+  cell: number;
+  target?: number;
+  bag: number[];
+  hidden?: boolean;
+  downUntil?: number;
+  // 背人时才有 carry。未冲刺时不设 burst，耗尽后固定为零。
+  carry?: { burst?: number };
+}
+export interface ExploreState {
+  out: [Explorer | null, Explorer | null];
+  patrol: number;
+  goal: number;
+  chase?: DuoSeat;
+  stunnedUntil: number;
+  openUntil: number;
+  taken: number;
+}
+
 export interface DuoNight {
+  explore?: ExploreState;
   neighbors?: NeighborRoom[];
   /** P7 起支持行走。P8 到选门时才生成房型与宽度。 */
   widths?: Partial<Record<NightRoom, number>>;
@@ -302,7 +323,9 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean }
+  | { type: "leave-bed" | "carry" | "sprint" }
+  | { type: "explore-move"; cell: number }
   | { type: "spectate"; dormId: string | null }
   // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。
   | { type: "upgrade-bed"; expectedLevel?: number }

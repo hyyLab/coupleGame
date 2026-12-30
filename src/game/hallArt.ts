@@ -114,7 +114,7 @@ function gear(c: Pen, kind: HallItem) {
 }
 
 // 睡帽、交替的脚步、胸前装备和压住装备的两只手合成一张小帧。
-function walker(c: Pen, seat: number, step: number, item?: HTMLCanvasElement) {
+export function walker(c: Pen, seat: number, step: number, item?: HTMLCanvasElement) {
   const color = colors[seat];
   for (const j of [-1, 1]) {
     const x = 19 + j * 7;
@@ -140,7 +140,7 @@ function walker(c: Pen, seat: number, step: number, item?: HTMLCanvasElement) {
   }
 }
 
-type Frame = (key: string, w: number, h: number, draw: (c: Pen) => void) => HTMLCanvasElement;
+export type Frame = (key: string, w: number, h: number, draw: (c: Pen) => void) => HTMLCanvasElement;
 type Walker = { x: number; y: number; startX: number; startY: number; targetX: number; targetY: number; at: number };
 
 export class HallActors {

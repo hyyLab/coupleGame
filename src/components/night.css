@@ -131,6 +131,30 @@
   .duo-match .center-room { padding-inline: 6px; }
 }
 
+/* 门外始终展示完整地图，短屏也可用下方的四个房间快捷键。 */
+.duo-match .exploring .canvas { width: min(100cqw, 133.333cqh); height: min(100cqh, 75cqw); cursor: pointer; }
+.duo-match .leave-bed {
+  flex: none; padding: 3px 9px; min-height: 29px; font-size: 12px;
+  background: #88edcb; color: #212441; border-color: #beffea; box-shadow: none;
+}
+.duo-match .duo-build.explore-panel {
+  grid-template-rows: auto minmax(44px, 1fr) minmax(44px, 1fr);
+  background: linear-gradient(145deg, #392f54, #211c36);
+  border-color: #8473ad;
+}
+.pack { display: flex; align-items: center; gap: 4px; justify-content: space-between; flex-wrap: wrap; color: var(--mint); }
+.pack strong[data-danger=true] { color: #ff9a9f; }
+.pack b { color: var(--coin); }
+.explore-sites, .explore-escape { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: var(--gap); }
+.explore-escape { grid-template-columns: 1fr 1.2fr 1fr; }
+.explore-sites button[aria-pressed=true] { border-color: var(--mint); color: var(--mint); }
+.duo-match .explore-sites small { font-size: 11px; }
+.duo-match .explore-escape .hide { color: var(--mint); }
+@media (max-width: 680px), (max-height: 520px) {
+  .pack { font-size: 11px; }
+  .duo-match .explore-sites small { font-size: 10px; }
+}
+
 /* 开局只给出门号，不使用房型的配色、宽度或名称。 */
 .duo-match .walk-stage + .blind-rooms {
   grid-template: minmax(108px, 1fr) auto / repeat(2, minmax(0, 1fr));

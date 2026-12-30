@@ -21,7 +21,7 @@ export function combatEvents(prev: PublicMatchState, next: PublicMatchState): Co
   if (!prev.duo || !next.duo || prev.status !== "playing" || next.status === "lobby") return events;
   const before = prev.duo.team, after = next.duo.team;
   if (after.comboAt !== undefined && after.comboAt !== before.comboAt) events.push("combo");
-  if (after.revives < before.revives) events.push("revive");
+  if (after.revives < before.revives || after.stats.some((v,i) => v.revives > before.stats[i].revives)) events.push("revive");
   if (next.dorms[0].doorHp < prev.dorms[0].doorHp) events.push("door");
   if (next.dorms[0].bedHp < prev.dorms[0].bedHp) events.push("bed");
   return events;

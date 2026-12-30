@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { supplyHit } from "../src/game/duo";
 import { DuoCamera } from "../src/game/duoCamera";
+import { exploreHit } from "../src/game/exploreArt";
 import { hallHit } from "../src/game/hallArt";
 import { padsFor } from "../src/game/sceneFeedback";
 import { createMatch, applyAction } from "../worker/game";
@@ -45,6 +46,21 @@ describe("拖动画布", () => {
     view.resize(h,w,false);
     expect(view.up(touch(100,100),rect)).toBeUndefined();
     expect(view.left + view.width / 2).toBe(320);
+  });
+  it("探索投影不随拖动偏移，墙壁和越界不能误选，回床后恢复拖动", () => {
+    const view = new DuoCamera();
+    view.resize(320, 138, false, true);
+    view.down(touch(50,50));
+    expect(view.up(touch(200,150), rect)).toBeUndefined();
+    expect([view.left,view.top,view.width,view.height]).toEqual([88,6,464,348]);
+    expect(exploreHit(320,300)).toEqual({ x:5, y:6 });
+    expect(exploreHit(480,300)).toEqual({ x:9, y:6 });
+    expect(exploreHit(280,60)).toBeNull();
+    expect(exploreHit(540,220)).toBeNull();
+    view.resize(320,138,false);
+    view.down(touch(100,100));
+    view.drag(touch(200,100),rect);
+    expect(view.left).toBeLessThan(320 - view.width / 2);
   });
   it("放大后的竖屏能看到门旁盲盒，热区不占门、第一排或音效按钮", () => {
     const view = new DuoCamera();

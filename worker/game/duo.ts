@@ -6,6 +6,7 @@ import { castSkill, revive, swapSkill } from "./duo-team";
 import { comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
 import { awardDuo, produceDuo, spendDuo } from "./duo-economy";
 import { tickHall, hallAction, useNight } from "./duo-night";
+import { exploreAction, advanceExplore, recall } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
 const ROUTES: GhostPath[] = ["brute", "frost", "corrosive", "shade"];
@@ -17,6 +18,7 @@ const ENDLESS_BREAK = 6;
 function lost(s: MatchState): boolean {
   const d = s.dorms[0];
   if (d.bedHp > 0) return false;
+  recall(s);
   d.status = "failed";
   for (const p of s.players) p.alive = p.inBed = false;
   s.status = "ended";
@@ -41,6 +43,10 @@ function beginWave(s: MatchState, wave: number): void {
   s.highestWave = Math.max(s.highestWave, wave);
   s.interLeft = 0;
   duo.waveStartedAt = s.elapsed;
+  if (duo.night?.explore && (wave === 3 || wave === 5)) {
+    duo.night.explore.taken = 0;
+    pushLog(s, "走廊四处物资已补齐");
+  }
   if (wave > 1) duo.path ??= ROUTES[Math.floor(nextRand(s) * ROUTES.length)];
   pushLog(s, `第 ${wave} 波来袭！`);
   spawnDuoWave(s, duo.path ?? "brute");
@@ -72,6 +78,7 @@ export function tickDuo(s: MatchState, now: number): void {
   }
   if (lost(s)) return;
   const duo = s.duo!;
+  if (s.exploreClock) advanceExplore(s, now);
   expireBoons(s);
   produceDuo(s);
   if (duo.endless && s.interLeft > 0) {
@@ -103,6 +110,10 @@ export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: numb
   if (s.status !== "playing" || p.duoSeat === undefined || p.connected === false) throw new Error("请先进入对局");
   if (s.duo!.night && s.pickLeft > 0) return hallAction(s, p, a, now);
   switch (a.type) {
+    case "leave-bed":
+    case "explore-move":
+    case "carry":
+    case "sprint": return exploreAction(s, p, a, now);
     case "night-box":
     case "mirror":
     case "evolve-mirror": return useNight(s, p, a);
@@ -133,6 +144,7 @@ function settleCombat(s: MatchState, boss: GhostState | undefined, attacking: bo
   if (duo.endless) {
     if (defeated) breakBeforeEndlessWave(s);
   } else if (defeated || s.elapsed >= DUO_DAWN) {
+    recall(s);
     s.status = "ended";
     s.endReason = defeated ? "boss-defeated" : "dawn";
     s.ghosts = [];

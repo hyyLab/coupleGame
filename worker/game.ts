@@ -82,6 +82,7 @@ import { lootKindNames, lootQualityNames, pathNames, rarityNames } from "../src/
 import { DUO_LAYOUT, DUO_MAP, DUO_WAVES } from "../src/game/duo";
 import { newTeam } from "./game/duo-team";
 import { actDuo, continueEndless, tickDuo, vacateDuo } from "./game/duo";
+import { advanceExplore } from "./game/duo-explore";
 import { advanceHall, beginNight } from "./game/duo-night";
 import { seatDuo } from "./game/duo-economy";
 import { MAX_LOG, nextRand, pushLog } from "./game/shared";
@@ -716,6 +717,7 @@ export function syncMovement(s: MatchState, now: number = Date.now()): void {
   if (s.status !== "playing") return;
   if (s.duo) {
     if (s.duo.night?.widths && s.pickLeft) advanceHall(s, now);
+    else if (s.exploreClock) advanceExplore(s, now);
     return;
   }
   for (const p of s.players) {
@@ -2636,6 +2638,7 @@ function resetMatch(s: MatchState): void {
     delete h.coins;
     delete h.duoSeat;
   }
+  delete s.exploreClock;
   Object.assign(s, fresh, keep, { players: humans });
   s.log.unshift(s.duo ? "宿舍已重置，点击继续即可开始守夜" : "宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
 }
@@ -2666,7 +2669,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.
     if (s.duo) {
       for (const h of humans) seatDuo(s, h);
       s.status = "playing";
-      if (a.night) return beginNight(s, a.blind);
+      if (a.night) return beginNight(s, a.blind, a.p9);
       s.interLeft = DUO_WAVES[0];
       pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
     } else startMatch(s);

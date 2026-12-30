@@ -58,7 +58,7 @@ export function DuoCrisis({ state: s, selfId, connected, act }: Controls) {
   const partner = s.players.find(p => p.id !== selfId);
   const t = s.duo!.team;
   const seconds = Math.max(0, t.crisisUntil - s.elapsed);
-  const canRescue = me?.alive && partner && !partner.alive && t.revives > 0;
+  const canRescue = me?.alive && partner && !partner.alive && !s.duo!.night?.explore?.out.some(Boolean) && t.revives > 0;
   return (
     <div className="duo-crisis" role="alert">
       <div>

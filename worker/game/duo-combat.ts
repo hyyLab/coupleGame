@@ -3,6 +3,7 @@ import {
 } from "../../src/game/catalog";
 import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
+import { exposed } from "../../src/game/explore";
 import { awardDuo } from "./duo-economy";
 import { nextRand, pushLog } from "./shared";
 
@@ -190,7 +191,7 @@ function divertImp(s: MatchState, g: GhostState) {
 
 function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   if (s.duo!.team.guardUntil > 0 && s.duo!.team.guardUntil >= s.elapsed) return;
-  const amount = damage * doorDefenseMult(d.doorLevel);
+  const amount = damage * doorDefenseMult(d.doorLevel) * (exposed(s.duo!.night?.explore, s.elapsed) ? 1.5 : 1);
   const t = s.duo!.team;
   const before = d.doorHp;
   d.doorHp = Math.max(0, before - Math.round(amount));
@@ -337,8 +338,8 @@ export function fightDuo(s: MatchState): void {
       d.bedHp = Math.max(0, d.bedHp - (crisis ? Math.ceil(hit / 4) : hit));
       if (d.bedHp <= 0) break;
       // 多只鬼会叠加啃床伤害，每秒只推进一只鬼的击倒计时。
-      if (!atBed && s.players.some(p => p.alive) && --g.killCd <= 0) {
-        const victim = s.players.find(p => p.alive)!;
+      const victim = s.players.find(p => p.alive && p.inBed);
+      if (!atBed && victim && --g.killCd <= 0) {
         victim.alive = false;
         victim.inBed = false;
         g.killCd = 6;

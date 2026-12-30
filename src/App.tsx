@@ -3,6 +3,7 @@ import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameScene } from "./game/GameScene";
+import { cell } from "./game/explore";
 import { DUO_MAP, duoFloor, DUO_LAYOUT, HALL_GATES, SUPPLY } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
@@ -241,7 +242,7 @@ export default function App() {
   const inPickPhase = Boolean(s && s.status === "playing" && (s.pickLeft ?? 0) > 0);
   const classicGuide = useFirstNight("classic", !!s && !s.duo && s.status === "playing" && s.wave === 1);
   const canAct = Boolean(s && s.status === "playing" && alive && myDorm?.status === "active");
-  /** 是否已上床：上床后本关内不可自由移动（仍可建造/升级/使用道具），过关后恢复 */
+  /** 是否已上床：P9 可主动出门，回床后恢复建设，过关后恢复 */
   const myInBed = Boolean(me?.inBed);
   /** 建造/升级/拆除需要已上床：上床前触控只负责移动，上床后才能点选房间内的格子 */
   const canBuild = canAct && myInBed;
@@ -510,6 +511,10 @@ export default function App() {
   function handleCellClick(x: number, y: number) {
     if (!s || s.status !== "playing") return;
     const n = s.duo?.night;
+    if (n?.explore && me && n.explore.out[me.duoSeat!]) {
+      if (alive && !n.explore.out[me.duoSeat!]?.carry?.burst) act({ type: "explore-move", cell: cell(x, y) });
+      return;
+    }
     if (n?.widths && inPickPhase && me && alive) {
       if (n.room) return;
       for (const room of ["nook", "loft"] as const) {

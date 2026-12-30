@@ -4,9 +4,10 @@ import {
   ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, hallCell, roomPlan,
 } from "../../src/game/duo";
 import type { ClientAction, DuoNight, DuoSeat, HallItem, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
+import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -15,6 +16,7 @@ export function beginNight(s: MatchState, blind = false) {
   };
   const n = s.duo!.night;
   if (blind) n.blind = true;
+  if (blind && p9) n.explore = newExplore();
   n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];
@@ -42,6 +44,13 @@ export function positionResident(s: MatchState, p: PlayerState) {
   }
   if (side === undefined) {
     Object.assign(p, { dormId: null, inBed: false, x: 31.5 + seat, y: 12.5 });
+    return;
+  }
+  if (n.explore?.out[seat]) {
+    p.dormId = null;
+    p.inBed = false;
+    delete p.x;
+    delete p.y;
     return;
   }
   const bed = DUO_LAYOUT.bed[side];

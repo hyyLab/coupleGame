@@ -275,6 +275,82 @@ describe("Durable Object 房间生命周期", () => {
     expect((state.storage.map.get("game") as MatchState).duo!.team).not.toHaveProperty("signalReadyAt");
   });
 
+  it.each([false, true])("P9 需要两端声明，移动不推迟走秒，全量与增量一致，支持补位降级 %s", async both => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    for (const delta of [0, 1]) {
+      await room.fetch(new Request("https://room.internal/ws?night=1&walk=1&blind=1&delta=" + delta +
+        (both || delta ? "&p9=1" : ""), {
+        headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+      }));
+    }
+    const [a,b] = state.sockets;
+    await start(room);
+    expect(lastState(a).duo?.night?.blind).toBe(true);
+    expect(!!lastState(a).duo?.night?.explore).toBe(both);
+    if (!both) return;
+    await send(room, a, { type:"check-in", room:"loft" });
+    for (let i = 0; i < 20 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    await send(room, a, { type:"leave-bed" });
+    await send(room, a, { type:"explore-move", cell:75 });
+    const replica = new Replica();
+    await send(room, b, { type:"resync" });
+    replica.accept(JSON.parse(b.sent.at(-1)!));
+    for (let i = 0; i < 6; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+      const packet = JSON.parse(b.sent.at(-1)!);
+      expect(packet.type).toBe("delta");
+      expect(replica.accept(packet)).toEqual(lastState(a));
+    }
+    expect(lastState(a)).not.toHaveProperty("exploreClock");
+    expect(lastState(a).elapsed).toBe(1);
+    expect(lastState(a).duo?.night?.explore?.out[0]?.bag).toEqual([3]);
+    await send(room, b, { type:"leave" });
+    await join(room, "旧版");
+    expect(lastState(a).duo?.night?.explore).toBeUndefined();
+    expect(lastState(a).players[0]).toMatchObject({ inBed:true, coins:160 });
+  });
+
+  it("P9 双断暂停与休眠重建，重连不能补走离线的时间", async () => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    const connect = (instance: GameRoom, i: number) =>
+      instance.fetch(new Request("https://room.internal/ws?night=1&walk=1&blind=1&p9=1", {
+        headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + ids[i] },
+      }));
+    await connect(room,0);
+    await connect(room,1);
+    const [a,b] = state.sockets;
+    await start(room);
+    await send(room, a, { type:"check-in", room:"loft" });
+    for (let i = 0; i < 20 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    await send(room, a, { type:"leave-bed" });
+    await send(room, a, { type:"explore-move", cell:75 });
+    for (const ws of [a,b]) {
+      state.closeSocket(ws);
+      await room.webSocketClose(ws as unknown as WebSocket);
+    }
+    vi.advanceTimersByTime(30000);
+    const restored = new GameRoom(state as unknown as DurableObjectState);
+    await connect(restored, 0);
+    const ws = state.sockets[0];
+    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:71, target:75 });
+    vi.advanceTimersByTime(200);
+    await restored.alarm();
+    expect(lastState(ws).elapsed).toBe(0);
+    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:60, target:75, bag:[] });
+  });
+
   it("新版全量与增量端协商选房，休眠后拾取和床位保持一致", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);

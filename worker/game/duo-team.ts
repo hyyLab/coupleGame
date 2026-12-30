@@ -65,7 +65,7 @@ export function revive(s: MatchState, p: PlayerState) {
   const t = s.duo!.team;
   const partner = s.players.find(x => x !== p);
   const d = s.dorms[0];
-  if (!p.alive || !partner || partner.alive || d.bedHp <= 0 || d.doorHp > 0) throw new Error("当前无法救援");
+  if (!p.alive || !partner || s.duo!.night?.explore?.out.some(Boolean) || partner.alive || d.bedHp <= 0 || d.doorHp > 0) throw new Error("当前无法救援");
   if (t.revives <= 0) throw new Error("本局救援次数已用尽");
   t.revives--;
   t.stats[p.duoSeat!].revives++;

@@ -6,6 +6,8 @@ import type { Building, GhostState, PublicMatchState } from "./types";
 import { paintChest, paintHelper, paintPlum } from "./nightArt";
 import { DuoCamera } from "./duoCamera";
 import { HallActors, hallHit, paintHall } from "./hallArt";
+import { ExploreActors, exploreHit, paintExplore } from "./exploreArt";
+import { exposed } from "./explore";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
 import { paintGhost } from "./ghostArt";
@@ -76,6 +78,7 @@ export class DuoStage {
 
   private view = new DuoCamera();
   private hall?: HallActors;
+  private outside?: ExploreActors;
   private gestures = new AbortController();
 
   constructor(private scene: Phaser.Scene, click: (x: number, y: number) => void) {
@@ -123,7 +126,7 @@ export class DuoStage {
     const h = this.mount.clientHeight || w * 9 / 16;
     const scale = Math.min(w / 320, h / 360);
     const pan = !!this.state?.duo?.night?.widths;
-    if (pan) this.view.resize(w, h, !!this.hall);
+    if (pan) this.view.resize(w, h, !!this.hall, !!this.outside);
     const width = pan ? this.view.width : 2 * Math.round(w / scale / 2);
     const height = pan ? this.view.height : 2 * Math.round(h / scale / 2);
     const { scene } = this;
@@ -176,20 +179,24 @@ export class DuoStage {
     if (s !== this.state) {
       const n = s.duo?.night;
       const inHall = !!n?.widths && s.pickLeft > 0;
-      const switched = inHall !== !!this.hall;
       const seat = s.players.find(p => p.id === selfId)?.duoSeat;
+      const exploring = seat !== undefined && !!n?.explore?.out[seat];
+      const switched = inHall !== !!this.hall || exploring !== !!this.outside;
       this.nextBoxAt = seat === undefined ? 0 : n?.seats[seat].nextBoxAt ?? 0;
       if (switched || (!inHall && n?.room && (n.room !== this.state?.duo?.night?.room ||
         n.widths?.[n.room] !== this.state?.duo?.night?.widths?.[n.room]))) {
         const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
-        if (inHall) paintHall(bg.context, n?.blind);
+        if (exploring) paintExplore(bg.context);
+        else if (inHall) paintHall(bg.context, n?.blind);
         else paintRoom(bg.context, n?.room, n?.room && n.widths?.[n.room]);
         bg.refresh();
         this.hall = inHall ? new HallActors() : undefined;
+        this.outside = exploring ? new ExploreActors() : undefined;
         this.view.cancel();
         this.needsResize = true;
       }
       this.hall?.sync(s, this.scene.time.now);
+      if (n?.explore) this.outside?.sync(n.explore, this.scene.time.now);
       this.feedback.sync(this.state, s, this.scene.time.now);
       if (switched || s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
         this.buildings = padsFor(s.duo).map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
@@ -199,6 +206,7 @@ export class DuoStage {
         let actor = this.occupants.get(p.id);
         if (!actor) this.occupants.set(p.id, actor = { alive: p.alive });
         actor.seat = p.duoSeat === undefined ? undefined : s.duo?.night?.seats[p.duoSeat].side ?? p.duoSeat;
+        if (p.duoSeat !== undefined && n?.explore?.out[p.duoSeat]) actor.seat = undefined;
         actor.alive = p.alive;
       }
     }
@@ -213,6 +221,7 @@ export class DuoStage {
     const vy = this.view.height / 2 + (fy - 0.5) * this.scene.scale.height;
     const x = vx - 320 + this.view.left + this.halfWidth;
     const y = vy + this.view.top;
+    if (this.outside) return exploreHit(x,y);
     if (this.hall) return hallHit(this.state!, x, y);
     if (vy >= 0 && vy <= 46) {
       const key = vx < 320 - this.halfWidth + 46 ? "sound"
@@ -258,7 +267,7 @@ export class DuoStage {
     this.lastFrame = now;
     if (this.needsResize) this.resize();
     const reduced = this.sound.reduced;
-    const fps = reduced ? 12 : this.feedback.low || (!s.ghosts.length && !this.hall) ? 30 : 60;
+    const fps = reduced ? 12 : this.feedback.low || (!s.ghosts.length && !this.hall && !this.outside) ? 30 : 60;
     if (now - this.lastTime < 1000 / fps - 1) return;
     this.lastTime = now;
     const { left, top, width, height } = this.view;
@@ -271,8 +280,11 @@ export class DuoStage {
     c.imageSmoothingEnabled = false;
     c.scale(this.canvas.width / width, this.canvas.height / height);
     c.translate(-left, -top);
-    if (this.hall) {
-      this.hall.draw(c, s, now, reduced, this.selfId, this.frame.bind(this));
+    if (this.outside || this.hall) {
+      if (this.outside) {
+        const seat = s.players.find(p => p.id === this.selfId)!.duoSeat!;
+        this.outside.draw(c, s.duo!.night!.explore!, seat, s.elapsed, now, reduced, this.frame.bind(this));
+      } else this.hall!.draw(c, s, now, reduced, this.selfId, this.frame.bind(this));
       c.restore();
       this.canvas.refresh();
       return;
@@ -364,6 +376,11 @@ export class DuoStage {
     const damage = hp <= 0 ? 4 : hp < 0.25 ? 3 : hp < 0.5 ? 2 : hp < 0.8 ? 1 : 0;
     const lv = Math.min(7, d.doorLevel);
     c.drawImage(this.frame("door" + lv + damage, 56, 42, p => paintDoor(p, lv, damage)), 292 + offset, 116);
+    if (hp && exposed(s.duo!.night?.explore, s.elapsed)) {
+      panel(c, 310, 120, 20, 35, ink);
+      box(c, 315, 124, 10, 31, "#ac4767");
+      label(c, 320, 137, "易损", red, 12);
+    }
     if (guard) {
       panel(c, 290, 116, 60, 42, "#4ceaff44");
       focus(c, 320, 137, 31, 22, mint);

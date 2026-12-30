@@ -6,8 +6,16 @@ export class DuoCamera {
   height = 360;
   private press?: { id: number; x: number; y: number; left: number; top: number; dragged: boolean };
 
-  resize(w: number, h: number, hall: boolean) {
+  private overview = false;
+
+  resize(w: number, h: number, hall: boolean, overview = false) {
     this.cancel();
+    this.overview = overview;
+    if (overview) {
+      this.width = 464;
+      this.height = 348;
+      return this.home(true);
+    }
     const scale = Math.max(w / 640, h / 360, hall ? Math.min(w / 320, h / 330)
       : Math.max(Math.min(w / 276, h / 164, Math.max(1.2, w / 500)),
         // 竖屏放大主体，同时在「看门」与「看床」之间留出纵向拖动空间。
@@ -39,7 +47,7 @@ export class DuoCamera {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     // 以 CSS 像素为准，DPR 和低配纹理缩放不改变手势阈值。拖回起点也不会变成点击。
     if (Math.hypot(dx, dy) >= 8) p.dragged = true;
-    if (p.dragged) this.move(p.left - dx * this.width / rect.width, p.top - dy * this.height / rect.height);
+    if (p.dragged && !this.overview) this.move(p.left - dx * this.width / rect.width, p.top - dy * this.height / rect.height);
   }
 
   up(e: PointerEvent, rect: DOMRectReadOnly) {

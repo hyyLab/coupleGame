@@ -1,0 +1,46 @@
+import { adjacent, BAG_LIMIT, contents, FINDS, HOME, LOCKERS, routes } from "../game/explore";
+import type { ClientAction, DuoSeat, PublicMatchState } from "../game/types";
+
+function rewards({ gold, bolt, repair }: ReturnType<typeof contents>) {
+  return [gold && gold + "金", bolt && bolt + "电", repair && "修门" + repair].filter(Boolean).join(" ");
+}
+
+export function Explore({ state: s, seat, connected, act }: {
+  state: PublicMatchState; seat: DuoSeat; connected: boolean; act: (a: ClientAction) => void;
+}) {
+  const e = s.duo!.night!.explore!;
+  const r = e.out[seat]!;
+  const other = e.out[seat ? 0 : 1];
+  const moving = !!r.carry?.burst;
+  const disabled = !connected || !!r.downUntil || moving;
+  const go = (cell: number) => act({ type: "explore-move", cell });
+  const distance = routes(r.cell);
+  const locker = LOCKERS.reduce((a,b) => distance[a] <= distance[b] ? a : b);
+  const near = other?.downUntil && adjacent(r.cell, other.cell);
+  const status = other?.carry ? "搭档背你 · 余 " + (r.downUntil! - s.elapsed) + "s" : r.downUntil ? "倒地 · " + (r.downUntil - s.elapsed) + "s 后丢包回床"
+    : r.carry ? (moving ? "冲刺中" : "背人减速") + " · 余 " + (other!.downUntil! - s.elapsed) + "s" : r.hidden ? "柜内安全 · 点格出柜"
+    : e.chase === seat ? "追你了！快躲柜" : e.chase !== undefined ? "正在追搭档" : "点格移动 · 回家入账";
+  return <section className="duo-build explore-panel" aria-label="探索与逃生">
+    <div className="pack" role="status">
+      <strong data-danger={e.chase === seat || !!r.downUntil}>{status}</strong>
+      <b>背包 {r.bag.length}/{BAG_LIMIT} · {rewards(contents(r.bag)) || "空"}</b>
+    </div>
+    <div className="explore-sites">
+      {FINDS.map((f,i) => <button className="secondary" key={f.at} data-site={i} disabled={disabled}
+        aria-pressed={r.target === f.at} onClick={() => go(f.at)}>
+        {f.name}<small>{e.taken & (1 << i) ? "已取" : rewards(f)}</small>
+      </button>)}
+    </div>
+    <div className="explore-escape">
+      <button className="secondary hide" disabled={disabled || !!r.carry || r.hidden}
+        onClick={() => go(locker)}>{r.hidden ? "已躲好" : "躲近柜"}</button>
+      {r.carry ? <button className="sprint" disabled={disabled || r.carry.burst !== undefined}
+        onClick={() => act({ type: "sprint" })}>{r.carry.burst === undefined ? "冲刺回家 ×1" : "冲刺已用"}</button> :
+        <button className="carry" disabled={disabled || !other?.downUntil}
+          onClick={() => near ? act({ type: "carry" }) : go(other!.cell)}>
+          {other?.downUntil && !near ? "去找搭档" : "背起搭档"}
+        </button>}
+      <button className="go-home" disabled={disabled} onClick={() => go(HOME)}>回宿舍</button>
+    </div>
+  </section>;
+}
