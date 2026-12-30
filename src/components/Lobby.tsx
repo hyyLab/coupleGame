@@ -1,4 +1,5 @@
 import { Pixel } from "./MoonRoom";
+import { MetaEntry } from "./MetaEntry"; // P9-C
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { invitationLink, invitationRoom } from "../game/session";
@@ -53,6 +54,8 @@ export function Entrance({ busy, error, queueUntil, cancel, enter }: EntrancePro
                 <Pixel name="match" />
                 <span>快速匹配</span><small>寻找在线真人搭档</small>
               </button>
+              {/* P9-C · 首页宿舍入口 */}
+              <MetaEntry busy={busy} />
               <button data-entry="code" disabled={busy} className="entry-link" onClick={() => setMode("manual")}>
                 <Pixel name="code" />
                 <span>输入房间号</span><small>已有邀请 · 5 位房号</small>

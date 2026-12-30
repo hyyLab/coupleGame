@@ -1,4 +1,5 @@
 import "./styles.css";
+import { trackNight } from "./meta"; // P9-C
 import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -441,6 +442,7 @@ export default function App() {
     setBusy(true);
     const client = new RoomClient(session, {
       state: (snapshot, id) => {
+        trackNight(snapshot); // P9-C · 在合并渲染前记录局内事件与结算
         setSelfId(id);
         setS(snapshot);
         setBusy(false);

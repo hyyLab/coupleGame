@@ -13,6 +13,7 @@ import { FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Roo
 import { Explore } from "./Explore";
 import { BAG_LIMIT, exposed } from "../game/explore";
 import { Pixel } from "./MoonRoom";
+import { MetaEntry } from "./MetaEntry"; // P9-C
 import { useFirstNight } from "./useFirstNight";
 import { DuoCrisis, DuoBoons, DuoPicks, DuoTeam, DuoResults } from "./DuoTeam";
 
@@ -374,6 +375,8 @@ export function DuoMatch(props: Props) {
             : s.endReason === "bed-destroyed" ? "双人床被摧毁" : "守夜人全部倒下"} · 第 {s.wave} 波 · {clock(s.elapsed)}</p>
           <DuoResults state={s} selfId={selfId} />
           {night && <small>AI 小栗 · 补刀伤害 {night.helperDamage} · 修门 {night.helperRepair}</small>}
+          {/* P9-C · 本机奖励 */}
+          <MetaEntry result={s} />
           <div className="duo-replay">
             {won && <button disabled={!connected || !partner?.connected} onClick={() => act({ type: "endless" })}>继续无尽</button>}
             <button className={won ? "secondary" : ""} disabled={!connected || !partner}
