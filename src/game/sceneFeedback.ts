@@ -112,12 +112,12 @@ export class Feedback {
     this.effects.push(item);
   }
 
-  private volley(prev: PublicMatchState, now: number) {
+  private volley(prev: PublicMatchState, now: number, outage: boolean) {
     // 服务器在移动前齐射。用上一拍的位置和冻结计数，避免漏掉这一拍被击退的鬼。
     for (const b of prev.dorms[0].buildings) {
       const gun = this.guns.get(b.id);
       const pad = padsFor(prev.duo).find(p => p.cell.x === b.x && p.cell.y === b.y);
-      if (!pad || !gun) continue;
+      if (!pad || !gun || (b.kind !== "frost" && outage)) continue;
       const targets = targetInRange(b, prev.ghosts, prev.duo);
       if (!targets.length) continue;
       const frost = b.kind === "frost";
@@ -156,7 +156,7 @@ export class Feedback {
       this.scaredUntil = 0;
     }
     const tick = prev && prev.elapsed < s.elapsed && s.wave === prev.wave;
-    if (tick && prev) this.volley(prev, now);
+    if (tick && prev) this.volley(prev, now, s.duo?.night?.coop?.event?.kind === "outage");
     if (prev) {
       const before = prev.dorms[0];
       const prior = prev.duo!.team;
@@ -276,7 +276,7 @@ export class Feedback {
         this.add("cast", a.x, a.y, now, 640, route[g.path], { x: 320, y: 137 });
         this.sound.play("cast");
       }
-      if (cast || (tick && !g.chargeLeft && g.mode === "attack" && old.y === g.y &&
+      if (cast || (tick && s.duo?.night?.coop?.event?.kind !== "freeze" && !g.chargeLeft && g.mode === "attack" && old.y === g.y &&
         (g.y === gate || g.y === DUO_LAYOUT.bed[0].y))) a.strike = now;
       if (g.mode === "retreat" && g.mode !== old.mode) this.sound.play("ghost");
     }

@@ -4,6 +4,7 @@
  * --classic 使用本地 scripts/classic-worker.ts 生成的旧存档。
  * --night 真人时钟守满 420 秒，再进入无尽第 9、10、11 波。
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
+ * --events 两端选职、送金、双人机关、查寝和默契暗选。加 --caught 故意躲柜被宿管抓到。
  * --explore 点格拾取、藏柜重连、追击、背起搭档并冲刺回家。
  * --loot 场景开四盒、搬塔、启动和进化奇物。与 --rescue 组合可继续到结算和重开。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
@@ -18,6 +19,8 @@ const screenshots = args.includes("--screenshots");
 const checkRescue = args.includes("--rescue");
 const checkClassic = args.includes("--classic");
 const checkLoot = args.includes("--loot");
+const caught = args.includes("--caught");
+const checkEvents = args.includes("--events") || caught;
 const checkExplore = args.includes("--explore");
 const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
@@ -32,7 +35,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore", "--events", "--caught"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -70,7 +73,7 @@ async function tab(context) {
       if (payload === "pong") return;
       let packet;
       try { packet = JSON.parse(payload.toString()); } catch { c.errors++; return; }
-      if (packet.type === "error" || packet.state?.exploreClock) c.errors++;
+      if (packet.type === "error" || packet.state?.exploreClock || packet.state?.eventSecret) c.errors++;
       if (packet.type === "delta") c.deltas = (c.deltas ?? 0) + 1;
       if (packet.type === "waiting") c.waiting++;
       if (packet.type === "timeout") c.timedOut = true;
@@ -128,6 +131,18 @@ async function verifyGame(a, b, matched, restart = false) {
   }));
   check(!/暖灯阁|星空厅/.test(await b.page.locator(".hall-rooms").innerText()));
   await capture(b.page, "hall");
+  if (checkEvents) {
+    step = "两席分别选择工程师和守护者，选职不挪动画布";
+    for (const [i, c] of both.entries()) {
+      const job = i ? "guardian" : "engineer";
+      const rect = await c.canvas.boundingBox();
+      await c.page.locator(".coop-job").click();
+      await c.page.locator('[data-job="' + job + '"]').click();
+      await until(() => both.every(x => x.snapshot.duo.night.coop?.jobs[c.seat] === job));
+      check(JSON.stringify(rect) === JSON.stringify(await c.canvas.boundingBox()));
+    }
+    pass();
+  }
   const picks = restart || checkNight ? [] : [0, 3];
   step = "窄屏拖动不拾取，回中后轻点走向物品，到达才领取";
   const r = await b.canvas.boundingBox();
@@ -179,6 +194,78 @@ async function verifyGame(a, b, matched, restart = false) {
     c.countdown.clear();
   }
   check([a.seat, b.seat].sort().join() === "0,1");
+}
+
+async function recorded(c, event) {
+  await c.page.waitForFunction(([room, key]) => {
+    const save = JSON.parse(localStorage.getItem("couplegame.meta.v1") || "{}");
+    return save.nights?.some(n => n.room === room && n.events.includes(key));
+  }, [c.room, event]);
+}
+
+async function events(host, guest) {
+  const both = [host,guest], n = c => c.snapshot.duo.night;
+  const all = fn => until(() => both.every(c => fn(n(c), c)));
+  const wallet = c => c.humans.find(p => p.id === c.selfId).coins;
+  const before = both.map(wallet);
+  step = "搭档送金，双端确认同一笔转账和冷却";
+  await host.page.locator(".coop-open").click();
+  await host.page.locator('[data-gesture="gift"]').click();
+  await all(n => n.coop.gesture?.kind === "gift" && n.coop.ready[host.seat] > 0);
+  check(wallet(host) < before[0] && wallet(guest) >= before[1] + 50);
+  await capture(guest.page, "gift");
+  pass();
+  step = "下床分踩左右机关，宿管广播，走廊中央只开一次";
+  await guest.page.locator(".duo-skill").click();
+  await Promise.all(both.map(c => c.page.locator(".leave-bed").click()));
+  await Promise.all(both.map(c => c.page.waitForFunction(() => document.querySelector(".exploring canvas")?.width === 464)));
+  await Promise.all([hallClick(host, 280, 260), hallClick(guest, 360, 260)]);
+  await all(n => n.coop.chest === "open" && n.coop.inspection);
+  await guest.page.getByText("宿管查寝！所有人立即回床！", {exact:true}).waitFor();
+  await capture(guest.page, "inspection");
+  await hallClick(guest, 320, 180);
+  await all(n => n.coop.chest === "taken" && n.explore.out[guest.seat]?.treasure === 260);
+  pass();
+  step = "两人在查寝前回床，金箱到账，搭档互动不挤压小屏";
+  const gold = wallet(guest);
+  if (caught) {
+    step = "宿管只追逾期未回床的一席，躲柜被抓后搭档背回";
+    await guest.page.locator(".go-home").click();
+    await host.page.locator(".hide").click();
+    await all(n => n.explore.out[host.seat]?.hidden && !n.explore.out[guest.seat]);
+    await all(n => n.coop.inspection?.caught === (1 << host.seat));
+    await all(n => n.explore.out[host.seat]?.downUntil && !n.explore.out[guest.seat]);
+    await guest.page.locator(".leave-bed").click();
+    await guest.page.locator(".carry").click();
+    await all(n => n.explore.out[guest.seat]?.cell === n.explore.out[host.seat]?.cell);
+    await guest.page.locator(".carry").click();
+    await guest.page.locator(".sprint").click();
+    await recorded(guest,"carry");
+  } else await Promise.all(both.map(c => c.page.locator(".go-home").click()));
+  await all((n,c) => c.inDorm && !n.coop.inspection);
+  check(wallet(guest) >= gold + 260);
+  await guest.page.setViewportSize({ width: 320, height: 568 });
+  await sleep(250);
+  const rect = await guest.canvas.boundingBox();
+  await guest.page.locator(".coop-open").click();
+  await guest.page.locator('[data-gesture="hug"]').click();
+  await all(n => n.coop.gesture.kind === "hug");
+  check(JSON.stringify(rect) === JSON.stringify(await guest.canvas.boundingBox()));
+  pass();
+  step = "第 18 秒暗选，两端同选获得双倍，结算事件进入本机档";
+  await all(n => n.coop.event?.kind === "choice");
+  const coins = both.map(wallet);
+  await Promise.all(both.map(c => c.page.locator(".bulletin").click()));
+  await host.page.locator('[data-choice="0"]').click();
+  await all(n => n.coop.event?.taken === (1 << host.seat));
+  await capture(guest.page, "choice");
+  await guest.page.locator('[data-choice="0"]').click();
+  await all(n => n.coop.synced && !n.coop.event);
+  await recorded(guest, "sync");
+  check(both.every((c,i) => wallet(c) >= coins[i] + 120 && !c.errors && c.deltas > 10));
+  check(await guest.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 &&
+    document.documentElement.scrollHeight <= innerHeight + 1));
+  pass();
 }
 
 async function explore(host, guest) {
@@ -257,6 +344,8 @@ async function explore(host, guest) {
   check(both.every(c => coins(c) >= waiting + 90 && c.team.stats[host.seat].revives === 1 &&
     c.team.revives === 2 && c.humans.every(p => p.alive) && !c.errors));
   check(guest.deltas > deltas + 20);
+  await recorded(guest, "chased");
+  await recorded(host, "carry");
   await guest.page.locator(".upgrade-bed").click();
   await until(() => both.every(c => c.bedLevel === 2));
   pass();
@@ -682,6 +771,7 @@ async function run(browser, origin) {
   await capture(guest.page, "game");
   pass();
 
+  if (checkEvents) return events(host, guest);
   if (checkNight) return defend(host, guest);
   if (checkExplore) return explore(host, guest);
   step = "手机视口扩大，查看奇物说明、关闭、按 Esc 均不改变画布大小或位置";

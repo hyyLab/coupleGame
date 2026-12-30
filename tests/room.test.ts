@@ -316,6 +316,42 @@ describe("Durable Object 房间生命周期", () => {
     expect(lastState(a).players[0]).toMatchObject({ inBed:true, coins:160 });
   });
 
+  it.each([true,false])("P9-B 能力独立协商，单播密码提示，旧端接管只降至 P9-A %s", async both => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const connect = (modern: boolean) => room.fetch(new Request("https://room.internal/ws?night=1&walk=1&blind=1&p9=1" +
+      (modern ? "&p9b=1" : ""), {
+      headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+    }));
+    await connect(true);
+    await connect(both);
+    const [a,b] = state.sockets;
+    await start(room);
+    expect(!!lastState(a).duo!.night!.coop).toBe(both);
+    expect(lastState(b).duo!.night!.explore).toBeDefined();
+    if (!both) return;
+    const game = (room as unknown as {game:MatchState}).game;
+    await send(room,a,{type:"check-in",room:"loft"});
+    for (let i=0; i<20 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    const c = game.duo!.night!.coop!;
+    c.round = 6;
+    c.next = 1;
+    vi.advanceTimersByTime(1000);
+    await room.alarm();
+    expect(JSON.parse(a.sent.at(-1)!).clue).toBe(game.eventSecret!.code![0]);
+    expect(JSON.parse(b.sent.at(-1)!)).not.toHaveProperty("clue");
+    for (const ws of [a,b]) expect(lastState(ws)).not.toHaveProperty("eventSecret");
+    await send(room,b,{type:"leave"});
+    await connect(false);
+    expect(lastState(a).duo!.night!.coop).toBeUndefined();
+    expect(lastState(a).duo!.night!.explore).toBeDefined();
+    expect(game.eventSecret).toBeUndefined();
+  });
+
   it("P9 双断暂停与休眠重建，重连不能补走离线的时间", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);

@@ -2639,6 +2639,7 @@ function resetMatch(s: MatchState): void {
     delete h.duoSeat;
   }
   delete s.exploreClock;
+  delete s.eventSecret;
   Object.assign(s, fresh, keep, { players: humans });
   s.log.unshift(s.duo ? "宿舍已重置，点击继续即可开始守夜" : "宿舍已重置，点击继续即可开始守夜（每关开局有 30 秒准备时间）");
 }
@@ -2669,7 +2670,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.
     if (s.duo) {
       for (const h of humans) seatDuo(s, h);
       s.status = "playing";
-      if (a.night) return beginNight(s, a.blind, a.p9);
+      if (a.night) return beginNight(s, a.blind, a.p9, a.p9b);
       s.interLeft = DUO_WAVES[0];
       pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
     } else startMatch(s);

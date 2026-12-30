@@ -3,10 +3,11 @@ import { DUO_DAWN, DUO_FINAL_WAVE, DUO_WAVES } from "../../src/game/duo";
 import type { ClientAction, GhostPath, GhostState, MatchState, PlayerState } from "../../src/game/types";
 import { expireBoons, offerBoons, pickBoon } from "./duo-boons";
 import { castSkill, revive, swapSkill } from "./duo-team";
-import { comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
+import { ambush, comboStrike, fightDuo, spawnDuoWave } from "./duo-combat";
 import { awardDuo, produceDuo, spendDuo } from "./duo-economy";
 import { tickHall, hallAction, useNight } from "./duo-night";
 import { exploreAction, advanceExplore, recall } from "./duo-explore";
+import { coopAction, tickEvents } from "./duo-events";
 import { nextRand, pushLog } from "./shared";
 
 const ROUTES: GhostPath[] = ["brute", "frost", "corrosive", "shade"];
@@ -31,6 +32,16 @@ function lost(s: MatchState): boolean {
 export function vacateDuo(s: MatchState, removed: PlayerState[]): void {
   if (s.status === "lobby") return;
   for (const p of removed) s.duo!.vacancies.push({ seat: p.duoSeat, alive: p.alive, coins: p.coins ?? 0 });
+  const c = s.duo!.night?.coop;
+  if (c) {
+    delete c.hands;
+    // 补位者不继承消费授权或半次投票。
+    if (c.event?.votes) c.event.votes = [-1, -1];
+    if (c.event?.kind === "choice") {
+      c.event.taken = 0;
+      delete s.eventSecret!.vote;
+    }
+  }
   delete s.duo!.team.bedUp;
   delete s.duo!.team.swap;
   delete s.duo!.team.lastCast;
@@ -65,6 +76,12 @@ export function continueEndless(s: MatchState): void {
   }
   if (s.players.length !== 2 || !s.players.every(p => p.connected)) throw new Error("需要两位真人在线才能继续");
   s.duo!.endless = true;
+  const c = s.duo!.night?.coop;
+  if (c) {
+    delete c.synced;
+    delete c.carried;
+    delete c.chased;
+  }
   s.status = "playing";
   s.endReason = null;
   breakBeforeEndlessWave(s);
@@ -79,6 +96,7 @@ export function tickDuo(s: MatchState, now: number): void {
   if (lost(s)) return;
   const duo = s.duo!;
   if (s.exploreClock) advanceExplore(s, now);
+  tickEvents(s);
   expireBoons(s);
   produceDuo(s);
   if (duo.endless && s.interLeft > 0) {
@@ -108,6 +126,10 @@ export function tickDuo(s: MatchState, now: number): void {
 
 export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
   if (s.status !== "playing" || p.duoSeat === undefined || p.connected === false) throw new Error("请先进入对局");
+  if (a.type === "job" || a.type === "event" || a.type === "gesture") {
+    if (coopAction(s, p, a, now) === "ambush") ambush(s);
+    return;
+  }
   if (s.duo!.night && s.pickLeft > 0) return hallAction(s, p, a, now);
   switch (a.type) {
     case "leave-bed":

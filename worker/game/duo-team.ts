@@ -48,6 +48,12 @@ export function castSkill(s: MatchState, p: PlayerState, skill: DuoSkill, now: n
   } else {
     t.rapidUntil = Math.max(t.rapidUntil, s.elapsed + 6);
   }
+  const night = s.duo!.night;
+  if (night?.coop?.jobs[seat] === "guardian") {
+    t.guardUntil = Math.max(t.guardUntil, s.elapsed + 3);
+    t.bedShieldUntil = Math.max(t.bedShieldUntil, s.elapsed + 3);
+    night.explore!.stunnedUntil = Math.max(night.explore!.stunnedUntil, s.elapsed + 3);
+  }
   pushLog(s, p.name + " 释放了" + DUO_SKILLS[skill].name);
   const last = t.lastCast;
   if (last && last.seat !== seat && last.skill !== skill && s.elapsed >= t.comboReadyAt
@@ -70,12 +76,13 @@ export function revive(s: MatchState, p: PlayerState) {
   t.revives--;
   t.stats[p.duoSeat!].revives++;
   partner.alive = partner.inBed = true;
-  t.bedShieldUntil = Math.max(t.bedShieldUntil, s.elapsed + 5);
+  const duration = s.duo!.night?.coop?.jobs[p.duoSeat!] === "nurse" ? 9 : 5;
+  t.bedShieldUntil = Math.max(t.bedShieldUntil, s.elapsed + duration);
   // 让入侵者退回火力范围，救起后能重新组织防守。
   for (const g of s.ghosts) {
     if (g.mode !== "attack" || g.y <= DUO_LAYOUT.entry.y) continue;
     g.y = DUO_LAYOUT.entry.y;
     g.killCd = 3;
   }
-  pushLog(s, p.name + " 救起了" + partner.name + "，击退闯入者，护床 5 秒");
+  pushLog(s, p.name + " 救起了" + partner.name + "，击退闯入者，护床 " + duration + " 秒");
 }

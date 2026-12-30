@@ -66,7 +66,7 @@ export function DuoCrisis({ state: s, selfId, connected, act }: Controls) {
         {!me?.alive && <span>你已倒下，仍能放技能</span>}
       </div>
       {canRescue && <button className="duo-revive" disabled={!connected} onClick={() => act({ type: "revive" })}>
-        救援搭档 · 护床 5 秒
+        救援搭档 · 护床 {s.duo?.night?.coop?.jobs[me.duoSeat!] === "nurse" ? 9 : 5} 秒
       </button>}
     </div>
   );

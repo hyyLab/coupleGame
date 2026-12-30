@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ADVANCED_CHANCE, BOXES, MIRROR_CD, duoFloor, roomPlan, NEIGHBORS, DUO_BUILDINGS, boltRate, MIRRORS, MIRROR_DURATION, MODS, PICK_LIMIT, ROOMS, type DuoKind } from "../game/duo";
 import type { Building, ClientAction, NightRoom, PublicMatchState } from "../game/types";
+import { JOBS, price } from "../game/coop";
 import { Pixel } from "./MoonRoom";
 import "./night.css";
 
@@ -37,7 +38,7 @@ export function Hall({ state: s, selfId, connected, act }: Play) {
   </div>;
 }
 
-export function Rooms({ state: s, selfId, connected, act }: Play) {
+export function Rooms({ state: s, selfId, connected, act, chooseJob }: Play & { chooseJob: () => void }) {
   const n = s.duo!.night!;
   const seat = seatOf(s, selfId);
   if (n.blind) {
@@ -54,7 +55,9 @@ export function Rooms({ state: s, selfId, connected, act }: Play) {
           </button>
         </section>;
       })}
-      <small className="hall-odds">每人可开一盒 · {ADVANCED_CHANCE * 100}% 高级装备 · 任一人抽房即可同住</small>
+      {n.coop ? <button className="hall-odds coop-job" onClick={chooseJob}>
+        选职业 · {JOBS[n.coop.jobs[s.players.find(p => p.id === selfId)!.duoSeat!]][0]} ▾　每人一盒 · {ADVANCED_CHANCE * 100}% 高级
+      </button> : <small className="hall-odds">每人可开一盒 · {ADVANCED_CHANCE * 100}% 高级装备 · 任一人抽房即可同住</small>}
     </aside>;
   }
   return <aside className="duo-dock hall-rooms">
@@ -102,7 +105,7 @@ export function NightActions({ state: s, selfId, open, inspect, connected, act }
   const d = s.dorms[0];
   const { boxes, nextBoxAt } = seatOf(s, selfId);
   const rest = (nextBoxAt ?? 0) - s.elapsed;
-  const box = BOXES[boxes % BOXES.length];
+  const box = price(BOXES[boxes % BOXES.length], n, s.players.find(p => p.id === selfId)!.duoSeat!, "box");
   const cd = n.readyAt - s.elapsed;
   const active = n.treeUntil - s.elapsed;
   const bolt = boltRate(d, s.duo);
@@ -146,7 +149,7 @@ export function NightDialog({ state: s, selfId, connected, act, supply, close }:
   const { boxes, nextBoxAt } = seatOf(s, selfId);
   const rest = (nextBoxAt ?? 0) - s.elapsed;
   const index = boxes % BOXES.length;
-  const box = BOXES[index];
+  const box = price(BOXES[index], n, me.duoSeat!, "box");
   const cd = n.readyAt - s.elapsed;
   const active = n.treeUntil - s.elapsed;
   const attack = s.ghosts.some(g => g.mode === "attack" && g.hp > 0);

@@ -1,5 +1,6 @@
 import { box, panel, gold, cream, ink, star } from "./defenseArt";
 import { cell, COLS, FINDS, HOME, LOCKERS, MAP, walkable } from "./explore";
+import { CHEST, HIDDEN, PLATES, SITES, TRANSFER, type Cooperation } from "./coop";
 import { paintGhost } from "./ghostArt";
 import { walker, type Frame } from "./hallArt";
 import { paintChest } from "./nightArt";
@@ -98,6 +99,32 @@ export function paintExplore(c: Pen) {
   label(c, 320, 24, "走 廊", cream, 14);
 }
 
+// 宿管的红檐帽、镜片和手电与巡逻鬼区分开。
+function drawWarden(c: Pen) {
+  panel(c, 6, 5, 26, 32, ink, 4);
+  panel(c, 8, 7, 22, 16, "#ffc49d");
+  panel(c, 4, 1, 30, 9, "#c53c56");
+  box(c, 5, 9, 29, 3, "#772e54");
+  star(c, 19, 6, 3, gold);
+  for (const x of [10,21]) {
+    box(c, x, 13, 8, 6, ink);
+    box(c, x + 1, 14, 6, 3, "#aaeaf4");
+    box(c, x, 33, 6, 6, ink);
+  }
+  box(c, 9, 24, 20, 10, "#5169ae");
+  box(c, 17, 24, 4, 9, cream);
+  box(c, 28, 21, 8, 10, "#59526d");
+  star(c, 32, 22, 6, gold);
+}
+
+function markSnack(c: Pen, at: number) {
+  const x = px(at), y = py(at);
+  panel(c, x - 10, y - 8, 20, 16, cream, 5);
+  box(c, x - 10, y - 2, 20, 4, "#cf6c48");
+  box(c, x - 9, y + 2, 18, 2, mint);
+  star(c, x + 10, y - 9, 4, gold);
+}
+
 class Motion {
   x: number;
   y: number;
@@ -110,6 +137,7 @@ class Motion {
   }
   aim(to: number, now: number) {
     if (to === this.to) return;
+    this.interpolate(now, false);
     this.fromX = this.x;
     this.fromY = this.y;
     this.to = to;
@@ -125,7 +153,18 @@ class Motion {
 export class ExploreActors {
   private players: (Motion | undefined)[] = [];
   private ghost?: Motion;
-  sync(e: ExploreState, now: number) {
+  private inspector?: Motion;
+  private mimic?: Motion;
+  private thief?: Motion;
+  sync(e: ExploreState, now: number, coop?: Cooperation) {
+    const visit = coop?.inspection, fake = coop?.event?.fake;
+    if (visit?.caught) (this.inspector ??= new Motion(visit.cell)).aim(visit.cell, now);
+    else this.inspector = undefined;
+    const thief = coop?.event?.thief;
+    if (thief !== undefined) (this.thief ??= new Motion(thief)).aim(thief, now);
+    else this.thief = undefined;
+    if (fake !== undefined) (this.mimic ??= new Motion(fake)).aim(fake, now);
+    else this.mimic = undefined;
     this.ghost ??= new Motion(e.patrol);
     this.ghost.aim(e.patrol, now);
     for (const i of seats) {
@@ -135,7 +174,7 @@ export class ExploreActors {
     }
   }
 
-  draw(c: Pen, e: ExploreState, self: DuoSeat, elapsed: number, now: number, reduced: boolean, frame: Frame) {
+  draw(c: Pen, e: ExploreState, self: DuoSeat, elapsed: number, now: number, reduced: boolean, frame: Frame, coop?: Cooperation) {
     const bob = reduced ? 0 : Math.round(Math.sin(now / 240) * 2);
     for (let i = 0; i < FINDS.length; i++) {
       if (e.taken & (1 << i)) continue;
@@ -143,22 +182,78 @@ export class ExploreActors {
       c.drawImage(frame("chest", 36, 30, paintChest), x - 18, y - 16 + bob);
       star(c, x + 14, y - 14 + bob, 4, cream);
     }
+    const ev = coop?.event;
+    const medium = coop?.jobs[self] === "medium";
+    if (coop) {
+      const mark = (at: number, text: string, color = gold) => {
+        const x = px(at), y = py(at);
+        panel(c, x - 18, y - 15, 36, 30, color, 5);
+        panel(c, x - 16, y - 13, 32, 26, ink, 4);
+        label(c, x, y + bob, text, color, 13);
+      };
+      if (coop.chest !== "taken") {
+        const open = coop.chest === "open";
+        if (!open) PLATES.forEach((at,i) => mark(at, i ? "右" : "左", e.out.some(r => r?.cell === at) ? mint : gold));
+        const x = px(CHEST), y = py(CHEST);
+        c.drawImage(frame("chest", 36, 30, paintChest), x - 18, y - 15);
+        label(c, x, y, open ? "开" : "锁", open ? mint : cream, 14);
+        if (open) star(c, x + 13, y - 12 + bob, 5, gold);
+      }
+      if (medium && !coop.found) mark(HIDDEN, "秘", mint);
+      if (ev) {
+        const names = { outage: "电箱", meteor: "★", help: "求救", red: "金箱", vault: ev.danger && medium ? "陷阱" : "密室", relay: "大箱" };
+        SITES[ev.kind]?.forEach((at, i) => {
+          if (!(ev.taken & (1 << i))) mark(at, names[ev.kind as keyof typeof names], ev.kind === "red" ? coral : gold);
+        });
+        if (ev.kind === "relay" && !ev.step) mark(TRANSFER, "交接", mint);
+      }
+    }
     const target = e.out[self]?.target;
     if (target !== undefined) {
       c.strokeStyle = gold;
       c.lineWidth = 3;
       c.strokeRect(px(target) - 18, py(target) - 18, 36, 36);
     }
+    if (this.thief) {
+      const a = this.thief;
+      a.interpolate(now, reduced);
+      c.drawImage(frame("thief", 48, 48, p => paintGhost(p, "shade", 1, "imp", "float")), a.x - 16, a.y - 18 + bob, 32, 32);
+      panel(c, a.x + 6, a.y - 1, 10, 12, gold);
+      label(c, a.x, a.y - 22, "小偷", gold, 12);
+    }
+    if (ev?.kind === "red" && !ev.searched && elapsed >= ev.at + 7 && elapsed <= ev.at + 12) {
+      c.drawImage(frame("seeker", 48, 48, p => paintGhost(p, "brute", 2, null, "charge")), 301, 8, 38, 38);
+      label(c, 320, 52, "躲柜 " + (ev.at + 12 - elapsed), coral, 15);
+    }
     const ghost = this.ghost!;
     ghost.interpolate(now, reduced);
-    const stun = e.stunnedUntil > elapsed, chase = e.chase !== undefined;
-    const pose = stun ? "retreat" : chase ? "charge" : bob > 0 ? "float" : "idle";
+    const freeze = ev?.kind === "freeze";
+    const stun = freeze || e.stunnedUntil > elapsed, chase = e.chase !== undefined;
+    const divert = ev?.diversion && ev.diversion.until > elapsed;
+    const alias = ev?.kind === "outage" ? "胆小鬼" : ev?.kind === "help" ? "贪吃鬼" : "巡逻";
+    if (divert && ev.kind === "help") markSnack(c, ev.diversion!.cell);
+    const pose = stun || divert ? "retreat" : chase ? "charge" : bob > 0 ? "float" : "idle";
     const color = stun ? "#826abe" : chase ? "#ff5369" : "#db85ff";
     panel(c, ghost.x - 20, ghost.y - 20, 40, 40, color + "66", 8);
     c.drawImage(frame("patrol" + pose, 48, 48, p => paintGhost(p, "shade", 2, null, pose)),
       ghost.x - 20, ghost.y - 21 + bob, 40, 40);
-    label(c, ghost.x, ghost.y - 20, stun ? "晕 " + (e.stunnedUntil - elapsed) : chase ? "追！" : "巡逻", color, 13);
+    label(c, ghost.x, ghost.y - 20, freeze ? "冻结" : stun ? "晕 " + (e.stunnedUntil - elapsed) : divert ? (ev.kind === "help" ? "夜宵！" : "怕光！") : chase ? "追！" : alias, color, 13);
     const sprite = (seat: DuoSeat, step: number) => frame("runner" + seat + step, 46, 46, p => walker(p, seat, step));
+    if (this.inspector) {
+      const a = this.inspector;
+      a.interpolate(now, reduced);
+      const { x, y } = a;
+      panel(c, x - 20, y - 20, 40, 40, "#ff554666", 6);
+      c.drawImage(frame("warden", 38, 40, drawWarden), x - 19, y - 20 + bob);
+      label(c, x, y - 24, "宿管！", coral, 13);
+    }
+    if (this.mimic) {
+      const a = this.mimic;
+      a.interpolate(now, reduced);
+      if (medium) panel(c, a.x - 17, a.y - 19, 34, 38, "#ef406899");
+      c.drawImage(sprite(self ? 0 : 1, bob), a.x - 16, a.y - 19, 32, 32);
+      label(c, a.x, a.y + 17, medium ? "假鬼！" : "搭档", medium || self ? coral : mint, 12);
+    }
     for (const i of seats) {
       const r = e.out[i], other = e.out[i ? 0 : 1];
       if (!r || other?.carry) continue;
@@ -176,7 +271,16 @@ export class ExploreActors {
       if (r.carry?.burst) for (const dy of [-9,0,9]) box(c, x - 28, y + dy, 11, 2, gold);
       panel(c, x - 15, y + 8, 30, 6, "#1b122e99");
       c.drawImage(sprite(i, step), x - 16, y - (down ? 6 : 19), 32, down ? 20 : 32);
-      if (!down && r.bag.length) panel(c, x - 15, y, 9, 10, gold);
+      if (coop?.gesture?.kind === "aid" && elapsed - coop.gesture.at < 2 && i !== coop.gesture.from) {
+        box(c, x - 3, y - 29 + bob, 6, 16, mint);
+        box(c, x - 8, y - 24 + bob, 16, 6, mint);
+      }
+      if (coop?.hands) {
+        box(c, x - (i ? 9 : 0), y, 10, 4, "#ffdbb0");
+        star(c, x, y - 19 + bob, 3, coral);
+      }
+      if (ev?.holder === i) label(c, x, y - 22, "大箱", gold, 13);
+      if (!down && (r.bag.length || r.treasure)) panel(c, x - 15, y, 9, 10, gold);
       label(c, x, y + 17, (i === self ? "我" : "搭档") + (down ? " ✚" : r.carry ? "·背" : ""), down ? "#ff7379" : color, 12);
     }
     if (e.out[self]?.cell !== HOME) label(c, 320, 302, "家", cream, 15);

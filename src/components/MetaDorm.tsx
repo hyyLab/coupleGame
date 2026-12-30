@@ -96,7 +96,7 @@ function Honors({ profile: p }: { profile: Profile }) {
         const wearing = p.title === id;
         return <article key={id} data-earned={earned}>
           <Pixel name={earned ? "invite" : "moon"} />
-          <div><strong>{achievements[id][0]}</strong><small>{achievements[id][1]}{!earned && (id === "carry" || id === "chased" || id === "sync") && " · 待开放"}</small></div>
+          <div><strong>{achievements[id][0]}</strong><small>{achievements[id][1]}</small></div>
           {earned ? <button aria-pressed={wearing} onClick={() => meta.update(old => wearTitle(old, wearing ? undefined : id))}>
             {wearing ? "摘下" : "佩戴"}
           </button> : <small>未解锁</small>}

@@ -67,7 +67,7 @@ export class RoomClient {
     if (this.stopped) return;
     if (!this.retry) this.events.status(resume ? "reconnecting" : "connecting");
     const { room, name, seat } = this.session;
-    const query = new URLSearchParams({ name, delta: "1", night: "1", walk: "1", blind: "1", p9: "1" });
+    const query = new URLSearchParams({ name, delta: "1", night: "1", walk: "1", blind: "1", p9: "1", p9b: "1" });
     const replica = new Replica();
     let resync = false;
     if (resume) query.set("resume", "1");
@@ -109,7 +109,7 @@ export class RoomClient {
           else if (ws.readyState === WebSocket.OPEN) ws.send("ping");
         }, 12000);
       }
-      this.events.state(state, welcome);
+      this.events.state(msg.clue === undefined ? state : { ...state, clue: msg.clue }, welcome);
     };
     ws.onclose = ({ code }) => {
       if (this.stopped || this.ws !== ws) return;

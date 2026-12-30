@@ -1,3 +1,4 @@
+import type { Cooperation, Job, Gesture, Incident } from "./coop";
 import type { RoomSpec } from "./catalog";
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
@@ -236,6 +237,7 @@ export interface MatchState {
   collection: Record<string, number>;
   /** 盲盒保底计数：跨关、跨局保留 */
   pity: { epic: number; legendary: number };
+  eventSecret?: { pool: Incident[]; danger?: boolean; vote?: number; tap?: number; code?: number[] };
   exploreClock?: { at: number; step: number };
   rngState: number;
   dropSeq: number;
@@ -248,9 +250,10 @@ export interface MatchState {
 export type GameState = MatchState;
 
 /** 客户端只接收公开快照，玩家本人由单播 welcome 标识。 */
-export type PublicMatchState = Omit<MatchState, "rngState" | "players" | "exploreClock"> & {
+export type PublicMatchState = Omit<MatchState, "rngState" | "players" | "exploreClock" | "eventSecret"> & {
   players: Omit<PlayerState, "token" | "lastSeen">[];
   /** 0 表示未倒计时，3/2/1 由服务器下发。 */
+  clue?: number;
   countdown: number;
   matched: boolean;
 };
@@ -278,6 +281,7 @@ export interface Explorer {
   cell: number;
   target?: number;
   bag: number[];
+  treasure?: number;
   hidden?: boolean;
   downUntil?: number;
   // 背人时才有 carry。未冲刺时不设 burst，耗尽后固定为零。
@@ -294,6 +298,7 @@ export interface ExploreState {
 }
 
 export interface DuoNight {
+  coop?: Cooperation;
   explore?: ExploreState;
   neighbors?: NeighborRoom[];
   /** P7 起支持行走。P8 到选门时才生成房型与宽度。 */
@@ -323,7 +328,10 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean }
+  | { type: "job"; job: Job }
+  | { type: "gesture"; kind: Gesture; building?: string }
+  | { type: "event"; at: number; value: number; step?: number }
   | { type: "leave-bed" | "carry" | "sprint" }
   | { type: "explore-move"; cell: number }
   | { type: "spectate"; dormId: string | null }

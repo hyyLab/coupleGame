@@ -11,7 +11,9 @@ import type { SceneSelection } from "../game/GameScene";
 import type { Building, BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
 import { FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Rooms } from "./Night";
 import { Explore } from "./Explore";
-import { BAG_LIMIT, exposed } from "../game/explore";
+import { CoopDialog, Inspection } from "./Coop";
+import { capacity, EVENTS, income, price } from "../game/coop";
+import { exposed } from "../game/explore";
 import { Pixel } from "./MoonRoom";
 import { MetaEntry } from "./MetaEntry"; // P9-C
 import { useFirstNight } from "./useFirstNight";
@@ -94,7 +96,7 @@ function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, 
       <div className={night ? "duo-shop night-shop" : "duo-shop"}>
         {(Object.keys(DUO_BUILDINGS) as DuoKind[]).map(k => {
           if (!night && (k === "console" || k === "mine")) return null;
-          const info = DUO_BUILDINGS[k];
+          const info = price(DUO_BUILDINGS[k], night, state.players.find(p => p.id === selfId)!.duoSeat!, "build");
           const range = buildingStats(k, 1).range;
           const distant = !(k !== "frost" && night?.mods.includes("chase")) && range !== undefined && Math.hypot(x - DUO_LAYOUT.entry.x, y - DUO_LAYOUT.entry.y) > range;
           return (
@@ -182,12 +184,14 @@ const Wallet = memo(function Wallet({ coins, income }: { coins: number; income: 
   );
 });
 
-const Partner = memo(function Partner({ name, status, connected, coins }: {
+const Partner = memo(function Partner({ name, status, connected, coins, open }: {
+  open?: () => void;
   name?: string; status: string; connected?: boolean; coins?: number;
 }) {
   return (
     <div className={status === "在线" ? "partner" : "partner low"}>
-      <small>搭档 · {status}</small>
+      <small>{open && status === "在线" ? "搭档互动 ▾" : "搭档 · " + status}</small>
+      {open && <button aria-label="搭档互动" className="coop-open" onClick={open} />}
       <b>{name ?? "等待加入"}</b>
       {name !== undefined && <small>{status === "倒下" && !connected ? "掉线 · " : ""}{coins ?? 0} 金币</small>}
     </div>
@@ -237,6 +241,7 @@ export function DuoMatch(props: Props) {
   const [grid, setGrid] = useState<{ moving?: Building }>();
   const night = s.duo!.night;
   const picking = !!night && s.pickLeft > 0;
+  const [panel, setPanel] = useState<"partner" | number>();
   const [inspecting, setInspecting] = useState(false);
   const supply = selection?.kind === "supply";
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -270,11 +275,16 @@ export function DuoMatch(props: Props) {
   const away = me && explore?.out[me.duoSeat!];
   const friend = partner && explore?.out[partner.duoSeat!];
   const danger = exposed(explore, s.elapsed);
+  const coop = night?.coop, ev = coop?.event;
+  const outcome = coop?.result && coop.result.until > s.elapsed ? coop.result.text : undefined;
+  const mySeat = me?.duoSeat ?? 0;
+  const openPartner = () => setPanel("partner");
+  useEffect(() => { setPanel(undefined); }, [picking, ended]);
   const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : !partner.connected ? "掉线"
     : friend?.carry ? "背人" : friend?.hidden ? "躲藏" : friend && explore?.chase === partner.duoSeat ? "被追" : friend ? "外出" : "在线";
   const trail = friend?.downUntil && !away?.carry ? "搭档倒地，快背回家" : danger ? "门易损 · 受伤 +50%"
-    : away ? away.bag.length >= BAG_LIMIT ? "背包已满，回家入账" : "点宝箱取物资 · 点柜子躲藏"
-    : friend ? "搭档在门外 · 背包 " + friend.bag.length + "/" + BAG_LIMIT : undefined;
+    : away ? away.bag.length >= capacity(night!, mySeat) ? "背包已满，回家入账" : "点宝箱取物资 · 点柜子躲藏"
+    : friend ? "搭档在门外 · 背包 " + friend.bag.length + "/" + capacity(night!, mySeat ? 0 : 1) : undefined;
   const latest = team.picks.at(-1);
   const phase = walking && night.room ? "一起入住" : picking ? "选房 · " + s.pickLeft + "s" : ended ? (won ? "守夜成功" : "宿舍失守")
     : endless ? `无尽 · 第 ${s.wave} 波` : `第 ${s.wave} / ${DUO_FINAL_WAVE} 波`;
@@ -297,6 +307,8 @@ export function DuoMatch(props: Props) {
     <>
       {night && !picking && !ended && me && (supply || inspecting) && <NightDialog {...props} supply={supply}
         close={() => { setInspecting(false); if (supply) props.clear(); }} />}
+      {coop && !ended && panel !== undefined && <CoopDialog {...props} seat={mySeat}
+        eventAt={typeof panel === "number" ? panel : undefined} close={() => setPanel(undefined)} />}
       <header className="duo-bar">
         <h1><Pixel name="moon" /> 双人躺平 <small>#{s.roomId}</small></h1>
         <b>{phase}</b>
@@ -314,17 +326,17 @@ export function DuoMatch(props: Props) {
       </header>
 
       <section className="duo-hud" aria-label="宿舍状态">
-        <Wallet coins={me?.coins ?? 0} income={!ended && me?.alive && me.inBed ? duoIncome(dorm, s.duo) + (night && night.treeUntil > s.elapsed ? 3 : 0) : 0} />
+        <Wallet coins={me?.coins ?? 0} income={!ended && me?.alive && me.inBed ? income(duoIncome(dorm, s.duo), night, mySeat) + (night && night.treeUntil > s.elapsed ? 3 : 0) : 0} />
         <Durability kind="door" level={dorm.doorLevel} hp={dorm.doorHp} max={dorm.doorMaxHp} />
         <Durability kind="bed" level={dorm.bedLevel} hp={dorm.bedHp} max={dorm.bedMaxHp} />
-        <Partner name={partner?.name} status={partnerStatus} connected={partner?.connected} coins={partner?.coins} />
+        <Partner open={coop && !ended ? openPartner : undefined} name={partner?.name} status={partnerStatus} connected={partner?.connected} coins={partner?.coins} />
       </section>
 
       <section className={away ? "game-stage walk-stage exploring" : night?.widths ? "game-stage walk-stage" : "game-stage"} aria-label="双人宿舍">
         {walking ? <div className="duo-threat">
           <b>{seat?.carrying ? (seat.advanced ? "高级 · " : "抱着 · ") + HALL_ITEMS[seat.carrying] : me?.moveTarget ? "正在走过去…" : night.blind ? "点盲盒走过去" : "点装备抱起来"}</b>
           <span>{other ? "搭档 · " + (night.seats[partner!.duoSeat!].advanced ? "高级" : "") + HALL_ITEMS[other] : "一人选房 · 自动同住"}</span>
-        </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && <Threat state={s} />}
+        </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && (coop?.inspection ? <Inspection state={s} /> : <Threat state={s} />)}
         <div className="duo-frame">
           <div className="canvas" ref={mountRef} aria-label={away ? "点格子走路，点柜子躲藏，点家门返回" : walking ? "轻点走去拾取，轻点房门一起入住" : night?.blind ? "点门右侧的盲盒，点地板建造，拖动查看宿舍" : "拖动查看宿舍，轻点地板建造"} />
           {picking && !walking && <Hall {...props} />}
@@ -357,18 +369,21 @@ export function DuoMatch(props: Props) {
               onClick={() => { props.clear(); setGrid(undefined); act({ type: "leave-bed" }); }}>
               {friend?.downUntil ? "出门救人" : "下床探索"}
             </button>}
-            {dorm.doorHp <= 0 ? <DuoCrisis {...props} /> :
+            {ev && <button className="bulletin" onClick={() => setPanel(ev.at)} aria-haspopup="dialog">
+              {EVENTS[ev.kind][0]} {ev.until - s.elapsed}s ›
+            </button>}
+            {dorm.doorHp <= 0 ? <DuoCrisis {...props} /> : ev ? null :
               <>
-                {latest && !trail && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}
+                {latest && !outcome && !trail && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}
                 <span className={situationHint ? "night-guide" : "latest-event"}>
-                  {trail ?? situationHint ?? s.log[0] ?? "守住双人床"}
+                  {outcome ?? trail ?? situationHint ?? s.log[0] ?? "守住双人床"}
                 </span>
               </>}
           </div>
         )}
       </section>
 
-      {picking ? <Rooms {...props} /> : ended ? (
+      {picking ? <Rooms {...props} chooseJob={openPartner} /> : ended ? (
         <section className="duo-results" aria-label="守夜结算">
           <h2><Pixel name={won ? "moon" : "ghost"} /> {won ? "守夜成功" : "宿舍失守"}</h2>
           <p>{s.endReason === "dawn" ? "天亮了" : s.endReason === "boss-defeated" ? "击退最终猛鬼"

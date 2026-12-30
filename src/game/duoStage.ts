@@ -4,10 +4,12 @@ import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, SUPPLY, supplyHit } from "./duo";
 import type { SceneSelection } from "./GameScene";
 import type { Building, GhostState, PublicMatchState } from "./types";
 import { paintChest, paintHelper, paintPlum } from "./nightArt";
+import { PaintClock, paintRate, refreshRate } from "./refresh";
 import { DuoCamera } from "./duoCamera";
 import { HallActors, hallHit, paintHall } from "./hallArt";
 import { ExploreActors, exploreHit, paintExplore } from "./exploreArt";
 import { exposed } from "./explore";
+import { paintGesture, paintWater } from "./coopArt";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
 import { paintGhost } from "./ghostArt";
@@ -70,9 +72,14 @@ export class DuoStage {
   private aspect: string;
   private legacyAspect: boolean;
   private lastTime = -Infinity;
+  private hz = 60;
+  private highRefresh = false;
+  private sampling = 0;
+  private clock = new PaintClock();
   private nextBoxAt = 0;
   private notice = "";
   private noticeUntil = 0;
+  private gestureAt = -Infinity;
   private halfWidth = 320;
   private needsResize = true;
 
@@ -82,6 +89,15 @@ export class DuoStage {
   private gestures = new AbortController();
 
   constructor(private scene: Phaser.Scene, click: (x: number, y: number) => void) {
+    const intervals: number[] = [];
+    let last = 0;
+    const sample = (t: number) => {
+      if (last && !document.hidden) intervals.push(t - last);
+      last = t;
+      if (intervals.length < 36) this.sampling = requestAnimationFrame(sample);
+      else this.hz = refreshRate(intervals);
+    };
+    this.sampling = requestAnimationFrame(sample);
     this.sound = new SceneSound(scene.sound);
     this.feedback = new Feedback(this.sound);
     this.mount = scene.game.canvas.closest<HTMLElement>(".canvas") ?? scene.game.canvas.parentElement!;
@@ -140,7 +156,9 @@ export class DuoStage {
       this.view.height = 360;
       this.view.home(false);
     }
-    this.feedback.mobile = w < 620 || matchMedia("(pointer: coarse)").matches;
+    const touch = matchMedia("(pointer: coarse)").matches;
+    this.feedback.mobile = w < 620 || touch;
+    this.highRefresh = !touch || (Math.min(screen.width, screen.height) >= 768 && navigator.hardwareConcurrency >= 8);
     this.feedback.low = this.feedback.mobile && (this.constrained || (navigator.hardwareConcurrency || 8) <= 4);
     this.resolution = this.feedback.low ? 0.75 : 1;
     this.canvas.setSize(Math.round(this.halfWidth * 2 * this.resolution), Math.round(this.view.height * this.resolution));
@@ -150,6 +168,7 @@ export class DuoStage {
   }
 
   destroy() {
+    cancelAnimationFrame(this.sampling);
     this.gestures.abort();
     this.observer.disconnect();
     this.sound.destroy();
@@ -196,7 +215,11 @@ export class DuoStage {
         this.needsResize = true;
       }
       this.hall?.sync(s, this.scene.time.now);
-      if (n?.explore) this.outside?.sync(n.explore, this.scene.time.now);
+      if (n?.explore) this.outside?.sync(n.explore, this.scene.time.now, n.coop);
+      const action = n?.coop?.gesture, last = this.state?.duo?.night?.coop?.gesture;
+      if (action && (action.at !== last?.at || action.from !== last?.from) && s.elapsed - action.at < 2) {
+        this.gestureAt = this.scene.time.now;
+      }
       this.feedback.sync(this.state, s, this.scene.time.now);
       if (switched || s.dorms[0].buildings !== this.state?.dorms[0].buildings) {
         this.buildings = padsFor(s.duo).map(({ cell }) => s.dorms[0].buildings.find(b => b.x === cell.x && b.y === cell.y));
@@ -267,8 +290,10 @@ export class DuoStage {
     this.lastFrame = now;
     if (this.needsResize) this.resize();
     const reduced = this.sound.reduced;
-    const fps = reduced ? 12 : this.feedback.low || (!s.ghosts.length && !this.hall && !this.outside) ? 30 : 60;
-    if (now - this.lastTime < 1000 / fps - 1) return;
+    const gesture = s.duo?.night?.coop?.gesture;
+    const idle = !s.ghosts.length && !this.hall && !this.outside && (!gesture || s.elapsed - gesture.at >= 2);
+    const fps = paintRate(this.hz, !this.highRefresh, this.feedback.low, reduced, idle);
+    if (!this.clock.ready(now, fps)) return;
     this.lastTime = now;
     const { left, top, width, height } = this.view;
     const centerX = left + this.halfWidth;
@@ -283,7 +308,7 @@ export class DuoStage {
     if (this.outside || this.hall) {
       if (this.outside) {
         const seat = s.players.find(p => p.id === this.selfId)!.duoSeat!;
-        this.outside.draw(c, s.duo!.night!.explore!, seat, s.elapsed, now, reduced, this.frame.bind(this));
+        this.outside.draw(c, s.duo!.night!.explore!, seat, s.elapsed, now, reduced, this.frame.bind(this), s.duo!.night!.coop);
       } else this.hall!.draw(c, s, now, reduced, this.selfId, this.frame.bind(this));
       c.restore();
       this.canvas.refresh();
@@ -342,6 +367,11 @@ export class DuoStage {
         }
       }
     }
+    const kind = n?.coop?.event?.kind;
+    if (kind === "leak") paintWater(c, time);
+    if (kind === "red" || kind === "outage" || kind === "freeze") {
+      box(c, left, top, width, height, kind === "red" ? "#ec25432f" : kind === "outage" ? "#0c082965" : "#67deff2f");
+    }
     this.drawDoor(c, s, time);
     if (n?.blind && s.status === "playing") {
       const { x, y, width, height } = SUPPLY;
@@ -359,6 +389,7 @@ export class DuoStage {
     }
     this.drawPads(c, s, time);
     this.drawBed(c, s, time);
+    if (gesture && s.status === "playing") paintGesture(c, gesture, now - this.gestureAt, reduced, this.frame.bind(this));
     for (const ghost of s.ghosts) if (ghost.hp > 0) this.drawEnemy(c, ghost, time, reduced);
     this.feedback.draw(c, now, this.halfWidth, centerX);
     c.translate(centerX - 320, top);
@@ -492,7 +523,8 @@ export class DuoStage {
       c.rotate(gun.angle);
       c.drawImage(this.frame("tube" + kind + lv, 48, 48, p => paintBarrel(p, kind === "laser", lv)), -24, -24 + Math.round(kick));
       c.restore();
-      if (rapid) focus(c, x, y, 19, 19, "#ffb142");
+      if (this.state?.duo?.night?.coop?.event?.kind === "outage") label(c, x, y, "停电", gold);
+      else if (rapid) focus(c, x, y, 19, 19, "#ffb142");
     }
     if (b.frozen) {
       panel(c, x - 19, y - 18, 38, 35, "#8bf2ff99", 5);

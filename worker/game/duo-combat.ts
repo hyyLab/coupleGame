@@ -36,6 +36,13 @@ function enemy(s: MatchState, path: GhostPath, kind?: GhostSummonKind, index = 0
   };
 }
 
+export function ambush(s: MatchState) {
+  const g = enemy(s, s.duo!.path ?? "brute", "imp");
+  g.id = "visitor-" + s.elapsed;
+  g.y = ENTRY;
+  s.ghosts.push(g);
+}
+
 function sendImps(s: MatchState, path: GhostPath, count: number) {
   for (let i = 0; i < count; i++) s.ghosts.push(enemy(s, path, "imp", i));
 }
@@ -96,6 +103,10 @@ function fire(s: MatchState) {
         if (b.level >= 3 && s.elapsed % 6 === 0) g.stun = 1;
         if (b.level >= 5) brittle.add(g);
       }
+      continue;
+    }
+    if (night?.coop?.event?.kind === "outage") {
+      if (b.frozen) b.frozen--;
       continue;
     }
     let damage = stats.damage!;
@@ -191,7 +202,8 @@ function divertImp(s: MatchState, g: GhostState) {
 
 function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   if (s.duo!.team.guardUntil > 0 && s.duo!.team.guardUntil >= s.elapsed) return;
-  const amount = damage * doorDefenseMult(d.doorLevel) * (exposed(s.duo!.night?.explore, s.elapsed) ? 1.5 : 1);
+  const red = s.duo!.night?.coop?.event?.kind === "red";
+  const amount = damage * (red ? 1.2 : 1) * doorDefenseMult(d.doorLevel) * (exposed(s.duo!.night?.explore, s.elapsed) ? 1.5 : 1);
   const t = s.duo!.team;
   const before = d.doorHp;
   d.doorHp = Math.max(0, before - Math.round(amount));
@@ -312,6 +324,7 @@ export function fightDuo(s: MatchState): void {
   const wasCorroded = Boolean(d.corrosion);
   for (const g of [...s.ghosts]) {
     if (!g.summonKind && withdrawing(s, g)) continue;
+    if (s.duo!.night?.coop?.event?.kind === "freeze") continue;
     if (g.stun > 0) {
       g.stun--;
       continue;
@@ -332,7 +345,7 @@ export function fightDuo(s: MatchState): void {
       hitDoor(s, d, g, g.attack * (wasCorroded ? 1.5 : 1));
     } else {
       if (team.bedShieldUntil > 0 && team.bedShieldUntil >= s.elapsed) continue;
-      const hit = Math.min(g.attack, damageLeft);
+      const hit = Math.min(s.duo!.night?.coop?.event?.kind === "red" ? Math.round(g.attack * 1.2) : g.attack, damageLeft);
       damageLeft -= hit;
       const crisis = team.crisisUntil > 0 && team.crisisUntil >= s.elapsed;
       d.bedHp = Math.max(0, d.bedHp - (crisis ? Math.ceil(hit / 4) : hit));

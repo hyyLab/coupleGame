@@ -128,7 +128,7 @@ async function stress({page, state, mobile}, rush, pan) {
         scene.duoStage.state.players[0].coins !== s.players[0].coins) throw Error("stale replay");
     const p95 = a => +a.sort((x,y) => x-y)[Math.ceil(a.length * .95)-1].toFixed(2);
     const elapsed = last - start;
-    return { ticks, peak, rebuilds, travel: [maxX-minX,maxY-minY], low: stage.feedback.low, actors: stage.feedback.actors.size, guns: stage.feedback.guns.size,
+    return { ticks, peak, rebuilds, sampledHz: stage.hz, mobileTier: stage.feedback.mobile, cachedFrames: stage.frames.size, travel: [maxX-minX,maxY-minY], low: stage.feedback.low, actors: stage.feedback.actors.size, guns: stage.feedback.guns.size,
       overlay: [stage.canvas.width,stage.canvas.height], objects: scene.children.length,
       rafPerSecond: +(frames.length * 1000 / elapsed).toFixed(1), p95FrameMs: p95(frames),
       framesOver50Ms: frames.filter(x => x > 50).length, drawsPerSecond: +(draws.length * 1000 / elapsed).toFixed(1),
@@ -140,7 +140,7 @@ async function stress({page, state, mobile}, rush, pan) {
     throw Error("touch drag failed");
   }
   const guns = pan && rush ? 20 : rush ? 12 : 8;
-  if (!result.visible || result.ticks !== 32 || result.actors !== 12 || result.guns !== guns || result.rebuilds || !result.peak || result.peak > (result.low ? 16 : mobile ? 32 : 64)) {
+  if (!result.visible || result.cachedFrames > 96 || result.ticks !== 32 || result.actors !== 12 || result.guns !== guns || result.rebuilds || !result.peak || result.peak > (result.low ? 16 : mobile ? 32 : 64)) {
     console.error("invalid sample", result);
     throw Error("invalid stress sample");
   }

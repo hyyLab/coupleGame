@@ -1,4 +1,5 @@
-import { adjacent, BAG_LIMIT, contents, FINDS, HOME, LOCKERS, routes } from "../game/explore";
+import { capacity } from "../game/coop";
+import { adjacent, contents, FINDS, HOME, LOCKERS, routes } from "../game/explore";
 import type { ClientAction, DuoSeat, PublicMatchState } from "../game/types";
 
 function rewards({ gold, bolt, repair }: ReturnType<typeof contents>) {
@@ -17,13 +18,19 @@ export function Explore({ state: s, seat, connected, act }: {
   const distance = routes(r.cell);
   const locker = LOCKERS.reduce((a,b) => distance[a] <= distance[b] ? a : b);
   const near = other?.downUntil && adjacent(r.cell, other.cell);
-  const status = other?.carry ? "搭档背你 · 余 " + (r.downUntil! - s.elapsed) + "s" : r.downUntil ? "倒地 · " + (r.downUntil - s.elapsed) + "s 后丢包回床"
+  const c = s.duo!.night!.coop;
+  const hideIn = c?.event?.kind === "red" ? c.event.at + 12 - s.elapsed : 0;
+  const status = c?.inspection?.caught ? "宿管追击 · 快回家" : hideIn > 0 && hideIn <= 5 && !r.downUntil
+    ? r.hidden ? "躲好，保持 " + hideIn + "s" : "捉迷藏鬼！" + hideIn + "s 躲柜" : other?.carry ? "搭档背你 · 余 " + (r.downUntil! - s.elapsed) + "s" : r.downUntil ? "倒地 · " + (r.downUntil - s.elapsed) + "s 后丢包回床"
     : r.carry ? (moving ? "冲刺中" : "背人减速") + " · 余 " + (other!.downUntil! - s.elapsed) + "s" : r.hidden ? "柜内安全 · 点格出柜"
-    : e.chase === seat ? "追你了！快躲柜" : e.chase !== undefined ? "正在追搭档" : "点格移动 · 回家入账";
+    : e.chase === seat ? "追你了！快躲柜" : e.chase !== undefined ? "正在追搭档" :
+      c?.hands ? "牵手同行" : c?.chest === "locked" ? "分踩双板开金箱" : c?.chest === "open" ? "中路金箱已开" : "点格移动 · 回家入账";
+  const bag = contents(r.bag);
+  bag.gold += r.treasure ?? 0;
   return <section className="duo-build explore-panel" aria-label="探索与逃生">
     <div className="pack" role="status">
       <strong data-danger={e.chase === seat || !!r.downUntil}>{status}</strong>
-      <b>背包 {r.bag.length}/{BAG_LIMIT} · {rewards(contents(r.bag)) || "空"}</b>
+      <b>背包 {r.bag.length}/{capacity(s.duo!.night!, seat)} · {rewards(bag) || "空"}</b>
     </div>
     <div className="explore-sites">
       {FINDS.map((f,i) => <button className="secondary" key={f.at} data-site={i} disabled={disabled}
@@ -32,7 +39,7 @@ export function Explore({ state: s, seat, connected, act }: {
       </button>)}
     </div>
     <div className="explore-escape">
-      <button className="secondary hide" disabled={disabled || !!r.carry || r.hidden}
+      <button className="secondary hide" disabled={disabled || !!r.carry || r.hidden || !!c?.inspection?.caught}
         onClick={() => go(locker)}>{r.hidden ? "已躲好" : "躲近柜"}</button>
       {r.carry ? <button className="sprint" disabled={disabled || r.carry.burst !== undefined}
         onClick={() => act({ type: "sprint" })}>{r.carry.burst === undefined ? "冲刺回家 ×1" : "冲刺已用"}</button> :

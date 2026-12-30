@@ -143,6 +143,12 @@ export function walker(c: Pen, seat: number, step: number, item?: HTMLCanvasElem
 export type Frame = (key: string, w: number, h: number, draw: (c: Pen) => void) => HTMLCanvasElement;
 type Walker = { x: number; y: number; startX: number; startY: number; targetX: number; targetY: number; at: number };
 
+function interpolate(a: Walker, now: number, reduced = false) {
+  const t = reduced ? 1 : Math.min(1, Math.max(0, (now - a.at) / 190));
+  a.x = a.startX + (a.targetX - a.startX) * t;
+  a.y = a.startY + (a.targetY - a.startY) * t;
+}
+
 export class HallActors {
   private walkers = new Map<string, Walker>();
 
@@ -153,6 +159,7 @@ export class HallActors {
       const a = this.walkers.get(p.id);
       if (!a) this.walkers.set(p.id, { x, y, startX: x, startY: y, targetX: x, targetY: y, at: now });
       else if (x !== a.targetX || y !== a.targetY) {
+        interpolate(a, now);
         Object.assign(a, { startX: a.x, startY: a.y, targetX: x, targetY: y, at: now });
       }
     }
@@ -184,9 +191,7 @@ export class HallActors {
     for (const p of s.players) {
       const a = this.walkers.get(p.id)!;
       const seat = p.duoSeat!, item = n.seats[seat].carrying;
-      const t = reduced ? 1 : Math.min(1, Math.max(0, (now - a.at) / 190));
-      a.x = a.startX + (a.targetX - a.startX) * t;
-      a.y = a.startY + (a.targetY - a.startY) * t;
+      interpolate(a, now, reduced);
       const offset = n.room ? (seat ? 12 : -12) * Math.max(0, Math.min(1, (164 - a.y) / 60)) : 0;
       const x = Math.round(a.x + offset), y = Math.round(a.y);
       const step = p.moveTarget && !reduced ? (Math.floor(now / 120) % 2 ? 2 : -2) : 0;

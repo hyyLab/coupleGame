@@ -161,6 +161,12 @@ export class GameRoom {
       if (this.game.duo.night?.widths) for (const p of this.game.players) if (p.moveTarget) p.moveAt = now;
     }
     const p9 = ["night", "walk", "blind", "p9"].every(k => url.searchParams.get(k) === "1");
+    const p9b = p9 && url.searchParams.get("p9b") === "1";
+    if (!p9b && this.game.duo?.night?.coop) {
+      delete this.game.duo.night.coop;
+      delete this.game.eventSecret;
+      pushLog(this.game, "旧版页面加入，本局关闭职业和意外事件");
+    }
     if (!p9 && this.game.duo?.night?.explore) {
       recall(this.game);
       delete this.game.duo.night.explore;
@@ -172,7 +178,7 @@ export class GameRoom {
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
     server.serializeAttachment({
-      id: player.id, p9, night: url.searchParams.get("night") === "1",
+      id: player.id, p9, p9b, night: url.searchParams.get("night") === "1",
       blind: url.searchParams.get("blind") === "1",
       walk: url.searchParams.get("walk") === "1", delta: url.searchParams.get("delta") === "1",
     });
@@ -322,11 +328,11 @@ export class GameRoom {
           for (const p of humans) p.ready = true;
           const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
           // 已休眠的 P6 连接可能带 night 却没有 walk，新局需两端都声明行走能力。
-          const supports = (blind: boolean, p9 = false) => humans.every(p => sockets.some(ws => {
-            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean; p9?: boolean } | null;
-            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind) && (!p9 || cap.p9);
+          const supports = (blind: boolean, p9 = false, p9b = false) => humans.every(p => sockets.some(ws => {
+            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean } | null;
+            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind) && (!p9 || cap.p9) && (!p9b || cap.p9b);
           }));
-          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true), p9: supports(true, true) });
+          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true), p9: supports(true, true), p9b: supports(true, true, true) });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();
@@ -408,7 +414,7 @@ export class GameRoom {
   }
 
   private broadcast(fresh?: WebSocket): void {
-    const { rngState, exploreClock, players, ...game } = this.game;
+    const { rngState, exploreClock, eventSecret, players, ...game } = this.game;
     const state: PublicMatchState = {
       ...game,
       players: players.map(({ token, lastSeen, ...player }) => player),
@@ -442,7 +448,12 @@ export class GameRoom {
       if (!changed && ws !== fresh) continue;
       const enabled = (ws.deserializeAttachment() as { delta?: boolean }).delta;
       try {
-        ws.send(enabled && ws !== fresh && delta && delta.length < full.length ? delta : full);
+        const packet = enabled && ws !== fresh && delta && delta.length < full.length ? delta : full;
+        const ev = state.duo?.night?.coop?.event;
+        const clue = ev?.kind === "code" && state.players.some(p => p.id === socketId(ws) && p.duoSeat === 0)
+          ? eventSecret?.code?.[ev.step!] : undefined;
+        // 单播附注不进增量基线，重连全包也能恢复当前提示。
+        ws.send(clue === undefined ? packet : '{"clue":' + clue + ',' + packet.slice(1));
       } catch {
         // A failed send invalidates the common base. Re-seed on the next update.
         this.previous = undefined;

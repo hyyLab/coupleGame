@@ -4,10 +4,11 @@ import {
   ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, hallCell, roomPlan,
 } from "../../src/game/duo";
 import type { ClientAction, DuoNight, DuoSeat, HallItem, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
+import { price } from "../../src/game/coop";
 import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false, p9 = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -17,6 +18,10 @@ export function beginNight(s: MatchState, blind = false, p9 = false) {
   const n = s.duo!.night;
   if (blind) n.blind = true;
   if (blind && p9) n.explore = newExplore();
+  if (n.explore && p9b) {
+    n.coop = { jobs: ["guardian", "medium"], next: 18, round: 0, inspectReady: 1, chest: "locked", ready: [0, 0] };
+    s.eventSecret = { pool: [] };
+  }
   n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];
@@ -289,7 +294,7 @@ function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
   const { limit, cells } = roomPlan(n);
   const free = cells.filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y));
   if (d.buildings.length >= limit || !free.length) throw new Error("房内建筑已满");
-  const box = BOXES[index];
+  const box = price(BOXES[index], n, p.duoSeat!, "box");
   payNight(s, p, box.cost, box.bolt);
   const kind = nextRand(s) < 0.5 ? "turret" : "mine";
   const dist = (c: { x: number; y: number }) => (c.x - 32) ** 2 + (c.y - DUO_LAYOUT.entry.y) ** 2;

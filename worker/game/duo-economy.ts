@@ -5,6 +5,7 @@ import {
   DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, upgradePrice, type DuoKind,
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
+import { income, price } from "../../src/game/coop";
 import { payNight, positionResident } from "./duo-night";
 import { pushLog } from "./shared";
 
@@ -38,11 +39,11 @@ export function produceDuo(s: MatchState): void {
   }
   // 用十分之一金币累计床铺加成，钱包始终为整数，小数余量随席位保存。
   const tenths = s.duo!.team.incomeTenths;
-  const rate = Math.round(duoIncome(d, s.duo) * 10);
+  const base = duoIncome(d, s.duo);
   for (const p of s.players) {
     if (!p.alive || !p.inBed) continue;
     const seat = p.duoSeat!;
-    const total = tenths[seat] + rate;
+    const total = tenths[seat] + Math.round(income(base, night, seat) * 10);
     tenths[seat] = total % 10;
     const earned = Math.floor(total / 10);
     p.coins = (p.coins ?? 0) + earned;
@@ -52,7 +53,8 @@ export function produceDuo(s: MatchState): void {
   const critical = d.doorHp < d.doorMaxHp * 0.3;
   for (const b of d.buildings) {
     if (b.kind !== "repair") continue;
-    const hp = buildingStats(b.kind, b.level).repair!;
+    const fast = b.builtBy !== undefined && night?.coop?.jobs[b.builtBy] === "engineer";
+    const hp = Math.ceil(buildingStats(b.kind, b.level).repair! * (fast ? 1.5 : 1));
     const repaired = Math.min(d.doorMaxHp - d.doorHp, hp * (b.level >= 5 && critical ? 2 : 1));
     d.doorHp += repaired;
     const first = b.builtBy === undefined ? Math.ceil(repaired / 2) : b.builtBy === 0 ? repaired : 0;
@@ -94,7 +96,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       }
       if (!isDuoKind(a.kind) || (!room && (a.kind === "mine" || a.kind === "console"))) throw new Error("此建筑不可用");
       if (room && d.buildings.length >= roomPlan(s.duo!.night!).limit) throw new Error("房内建筑已满");
-      const info = DUO_BUILDINGS[a.kind];
+      const info = price(DUO_BUILDINGS[a.kind], s.duo!.night, p.duoSeat!, "build");
       const hp = buildingMaxHp(a.kind, 1);
       payNight(s, p, info.cost, info.bolt ?? 0);
       d.buildings.push({ builtBy: p.duoSeat, id: room ? "base-" + d.buildings.length : `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
