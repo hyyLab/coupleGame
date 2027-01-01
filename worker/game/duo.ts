@@ -136,6 +136,7 @@ export function actDuo(s: MatchState, p: PlayerState, a: ClientAction, now: numb
     case "explore-move":
     case "carry":
     case "sprint": return exploreAction(s, p, a, now);
+    case "upgrade-relic":
     case "night-box":
     case "mirror":
     case "evolve-mirror": return useNight(s, p, a);

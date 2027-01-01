@@ -1,6 +1,6 @@
 import { box, panel, gold, cream, ink, star } from "./defenseArt";
-import { cell, COLS, FINDS, HOME, LOCKERS, MAP, walkable } from "./explore";
-import { CHEST, HIDDEN, PLATES, SITES, TRANSFER, type Cooperation } from "./coop";
+import { legacy, type ExploreMap } from "./explore";
+import type { Cooperation } from "./coop";
 import { paintGhost } from "./ghostArt";
 import { walker, type Frame } from "./hallArt";
 import { paintChest } from "./nightArt";
@@ -8,8 +8,6 @@ import { label } from "./sceneFeedback";
 import type { DuoSeat, ExploreState } from "./types";
 
 type Pen = CanvasRenderingContext2D;
-const px = (i: number) => 120 + i % COLS * 40;
-const py = (i: number) => 60 + Math.floor(i / COLS) * 40;
 const mint = "#8cffe1";
 const coral = "#ff9d93";
 const seats = [0, 1] as const;
@@ -20,14 +18,16 @@ const themes = [
   ["#344a6b", "#415b7c", "#94dfff"],
 ];
 
-export function exploreHit(x: number, y: number) {
-  const col = Math.floor((x - 100) / 40), row = Math.floor((y - 40) / 40);
+export function exploreHit(x: number, y: number, map = legacy) {
+  const { COLS, cell, walkable, px } = map;
+  const col = Math.floor((x - px(0) + 20) / 40), row = Math.floor((y - 40) / 40);
   return col >= 0 && col < COLS && walkable(cell(col, row)) ? { x: col, y: row } : null;
 }
 
 // 教室的粉笔板、条纹店篷、宿舍的窗灯和医务室十字。只在换景时绘制。
-function sign(c: Pen, i: number) {
-  const x = i % 2 ? 460 : 180, y = i < 2 ? 24 : 336;
+function sign(c: Pen, i: number, map: ExploreMap) {
+  const { FINDS, px } = map;
+  const x = Math.max(108, Math.min(532, px(FINDS[i].at))), y = i < 2 ? 24 : map.height - 24;
   const [dark, mid, light] = themes[i];
   panel(c, x - 80, y - 13, 160, 26, ink, 5);
   panel(c, x - 78, y - 11, 156, 22, dark, 4);
@@ -51,8 +51,9 @@ function sign(c: Pen, i: number) {
   label(c, x, y, FINDS[i].name, light, 15);
 }
 
-export function paintExplore(c: Pen) {
-  box(c, 0, 0, 640, 360, "#15132b");
+export function paintExplore(c: Pen, map: ExploreMap) {
+  const { MAP, COLS, cell, px, py, walkable, FINDS, LOCKERS, lane, height } = map;
+  box(c, 0, 0, 640, height, "#15132b");
   for (let y = 0; y < MAP.length; y++) for (let x = 0; x < COLS; x++) {
     const i = cell(x,y), cx = px(i), cy = py(i);
     if (!walkable(i)) {
@@ -61,7 +62,7 @@ export function paintExplore(c: Pen) {
         box(c, cx + (row % 2 ? 7 : -8), cy + row * 10, 2, 9, ink);
       }
       panel(c, cx - 19, cy + 13, 38, 5, "#514474");
-      if (x === 4 || x === 6) {
+      if (Math.abs(x - (COLS - 1) / 2) === 1) {
         panel(c, cx - 6, cy - 14, 12, 22, ink);
         panel(c, cx - 4, cy - 12, 8, 15, gold);
         box(c, cx - 2, cy - 10, 4, 9, cream);
@@ -73,15 +74,15 @@ export function paintExplore(c: Pen) {
       }
       continue;
     }
-    const room = x < 4 || x > 6 ? (y <= 1 ? 0 : y >= 5 ? 2 : -1) : -1;
-    const colors = room < 0 ? ["#443457", "#503e68", "#9476b0"] : themes[room + Number(x > 6)];
+    const room = x < 4 || x >= COLS - 4 ? (y <= 1 ? 0 : y >= MAP.length - 2 ? 2 : -1) : -1;
+    const colors = room < 0 ? ["#443457", "#503e68", "#9476b0"] : themes[room + Number(x >= COLS - 4)];
     panel(c, cx - 19, cy - 19, 39, 39, colors[(x + y) % 2], 2);
     box(c, cx - 16, cy - 18, 32, 1, colors[2] + "66");
     box(c, cx - 14, cy + 16, 28, 2, "#1b163239");
     star(c, cx, cy, 2, colors[2] + "55");
-    if (y === 3) for (const dy of [-16,15]) box(c, cx - 18, cy + dy, 36, 2, "#c58e85");
+    if (y === lane) for (const dy of [-16,15]) box(c, cx - 18, cy + dy, 36, 2, "#c58e85");
   }
-  FINDS.forEach((_,i) => sign(c,i));
+  FINDS.forEach((_,i) => sign(c,i,map));
   for (const i of LOCKERS) {
     const x = px(i), y = py(i);
     panel(c, x - 16, y - 19, 32, 38, ink, 3);
@@ -92,11 +93,12 @@ export function paintExplore(c: Pen) {
     }
     label(c, x, y + 6, "柜", cream, 14);
   }
-  panel(c, 296, 281, 48, 40, ink, 4);
-  panel(c, 300, 285, 40, 35, "#ed9d58", 3);
-  box(c, 305, 288, 30, 31, "#ffdf87");
-  label(c, 320, 336, "回宿舍", gold, 15);
-  label(c, 320, 24, "走 廊", cream, 14);
+  const homeY = py(map.HOME);
+  panel(c, 296, homeY - 19, 48, 40, ink, 4);
+  panel(c, 300, homeY - 15, 40, 35, "#ed9d58", 3);
+  box(c, 305, homeY - 12, 30, 31, "#ffdf87");
+  label(c, 320, height - 24, "回宿舍", gold, 15);
+  label(c, 320, 24, map.wide ? "北 廊" : "走 廊", cream, 14);
 }
 
 // 宿管的红檐帽、镜片和手电与巡逻鬼区分开。
@@ -117,7 +119,7 @@ function drawWarden(c: Pen) {
   star(c, 32, 22, 6, gold);
 }
 
-function markSnack(c: Pen, at: number) {
+function markSnack(c: Pen, at: number, { px, py }: ExploreMap) {
   const x = px(at), y = py(at);
   panel(c, x - 10, y - 8, 20, 16, cream, 5);
   box(c, x - 10, y - 2, 20, 4, "#cf6c48");
@@ -131,7 +133,8 @@ class Motion {
   private fromX: number;
   private fromY: number;
   private at = -Infinity;
-  constructor(private to: number) {
+  constructor(private to: number, private map: ExploreMap) {
+    const { px, py } = map;
     this.x = this.fromX = px(to);
     this.y = this.fromY = py(to);
   }
@@ -144,6 +147,7 @@ class Motion {
     this.at = now;
   }
   interpolate(now: number, reduced: boolean) {
+    const { px, py } = this.map;
     const t = reduced ? 1 : Math.min(1, Math.max(0, (now - this.at) / 180));
     this.x = Math.round(this.fromX + (px(this.to) - this.fromX) * t);
     this.y = Math.round(this.fromY + (py(this.to) - this.fromY) * t);
@@ -151,6 +155,12 @@ class Motion {
 }
 
 export class ExploreActors {
+  constructor(readonly map: ExploreMap) {}
+  position(seat: DuoSeat, now: number, reduced: boolean) {
+    const player = this.players[seat]!;
+    player.interpolate(now, reduced);
+    return player;
+  }
   private players: (Motion | undefined)[] = [];
   private ghost?: Motion;
   private inspector?: Motion;
@@ -158,29 +168,34 @@ export class ExploreActors {
   private thief?: Motion;
   sync(e: ExploreState, now: number, coop?: Cooperation) {
     const visit = coop?.inspection, fake = coop?.event?.fake;
-    if (visit?.caught) (this.inspector ??= new Motion(visit.cell)).aim(visit.cell, now);
+    if (visit?.caught) (this.inspector ??= new Motion(visit.cell, this.map)).aim(visit.cell, now);
     else this.inspector = undefined;
     const thief = coop?.event?.thief;
-    if (thief !== undefined) (this.thief ??= new Motion(thief)).aim(thief, now);
+    if (thief !== undefined) (this.thief ??= new Motion(thief, this.map)).aim(thief, now);
     else this.thief = undefined;
-    if (fake !== undefined) (this.mimic ??= new Motion(fake)).aim(fake, now);
+    if (fake !== undefined) (this.mimic ??= new Motion(fake, this.map)).aim(fake, now);
     else this.mimic = undefined;
-    this.ghost ??= new Motion(e.patrol);
+    this.ghost ??= new Motion(e.patrol, this.map);
     this.ghost.aim(e.patrol, now);
     for (const i of seats) {
       const r = e.out[i];
       if (!r) this.players[i] = undefined;
-      else (this.players[i] ??= new Motion(r.cell)).aim(r.cell, now);
+      else (this.players[i] ??= new Motion(r.cell, this.map)).aim(r.cell, now);
     }
   }
 
   draw(c: Pen, e: ExploreState, self: DuoSeat, elapsed: number, now: number, reduced: boolean, frame: Frame, coop?: Cooperation) {
+    const { px, py, FINDS, HOME, PLATES, CHEST, HIDDEN, SITES, TRANSFER } = this.map;
     const bob = reduced ? 0 : Math.round(Math.sin(now / 240) * 2);
     for (let i = 0; i < FINDS.length; i++) {
       if (e.taken & (1 << i)) continue;
       const x = px(FINDS[i].at), y = py(FINDS[i].at);
       c.drawImage(frame("chest", 36, 30, paintChest), x - 18, y - 16 + bob);
       star(c, x + 14, y - 14 + bob, 4, cream);
+      if (this.map.wide) {
+        panel(c, x - 17, y + 6, 34, 14, ink, 3);
+        label(c, x, y + 13, "件+" + FINDS[i].parts, mint, 11);
+      }
     }
     const ev = coop?.event;
     const medium = coop?.jobs[self] === "medium";
@@ -231,7 +246,7 @@ export class ExploreActors {
     const stun = freeze || e.stunnedUntil > elapsed, chase = e.chase !== undefined;
     const divert = ev?.diversion && ev.diversion.until > elapsed;
     const alias = ev?.kind === "outage" ? "胆小鬼" : ev?.kind === "help" ? "贪吃鬼" : "巡逻";
-    if (divert && ev.kind === "help") markSnack(c, ev.diversion!.cell);
+    if (divert && ev.kind === "help") markSnack(c, ev.diversion!.cell, this.map);
     const pose = stun || divert ? "retreat" : chase ? "charge" : bob > 0 ? "float" : "idle";
     const color = stun ? "#826abe" : chase ? "#ff5369" : "#db85ff";
     panel(c, ghost.x - 20, ghost.y - 20, 40, 40, color + "66", 8);
@@ -283,6 +298,6 @@ export class ExploreActors {
       if (!down && (r.bag.length || r.treasure)) panel(c, x - 15, y, 9, 10, gold);
       label(c, x, y + 17, (i === self ? "我" : "搭档") + (down ? " ✚" : r.carry ? "·背" : ""), down ? "#ff7379" : color, 12);
     }
-    if (e.out[self]?.cell !== HOME) label(c, 320, 302, "家", cream, 15);
+    if (e.out[self]?.cell !== HOME) label(c, 320, py(HOME) + 2, "家", cream, 15);
   }
 }

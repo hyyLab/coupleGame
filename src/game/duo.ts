@@ -1,5 +1,5 @@
-import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, MapView } from "./catalog";
-import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Mod } from "./types";
+import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, DOOR_UPGRADE_HP, MapView } from "./catalog";
+import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Relic, Mod } from "./types";
 
 export const DUO_DAWN = 420;
 export const DUO_WAVES = [8, 48, 90, 135, 180, 225, 270, 315] as const;
@@ -23,6 +23,13 @@ export const ROOMS = {
 } as const;
 export const PICK_SECONDS = 20;
 export const PICK_LIMIT = 2;
+export const RELICS = {
+  needle: { name: "织梦针", effect: (lv: number) => "每秒修门 " + lv * 2 },
+  coil: { name: "蓄电瓶", effect: (lv: number) => "每 5 秒 +" + lv + " 电" },
+  lens: { name: "萤火镜", effect: (lv: number) => "炮塔和激光伤害 +" + lv * 5 + "%" },
+};
+export const RELIC_KEYS = Object.keys(RELICS) as Relic[];
+export const RELIC_MAX = 3;
 export const MIRRORS = ["未获得", "绯枝铃", "流萤花冠", "焰蕊星灯"];
 export const MIRROR_DURATION = [0, 5, 7, 8];
 export const MIRROR_CD = 35;
@@ -76,7 +83,7 @@ export function roomPlan(n: DuoNight, key = n.room!) {
   const width = n.widths?.[key] ?? base.width;
   const shield = n.blind ? (5 - width) * 100 : base.shield;
   const income = n.blind ? roomIncome(width) : 0;
-  return { ...base, width, shield, income, cells: byWidth[width], limit: width === 2 ? 9 : width * 4 };
+  return { ...base, width, shield, income, cells: byWidth[width], limit: n.explore?.p10 ? byWidth[width].length : width === 2 ? 9 : width * 4 };
 }
 export function duoFloor(duo?: DuoState) {
   return duo?.night?.room ? roomPlan(duo.night).cells : DUO_LAYOUT.slots;
@@ -103,7 +110,7 @@ export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; bolt?:
   laser: { name: "激光炮", cost: buildingInfo.laser.cost, desc: "远程单体高伤害，Lv3 抗冻，Lv5 对主猛鬼增伤" },
   repair: { name: "维修站", cost: buildingInfo.repair.cost, desc: "自动维修未被撞破的房门，Lv5 在门耐久低于 30% 时修复翻倍" },
   console: { name: "游戏机", cost: 200, desc: "每秒产生共享闪电，开盒或造矿石机" },
-  mine: { name: "矿石机", cost: 0, bolt: 20, desc: "消耗共享闪电，增加两人金币收入" },
+  mine: { name: "矿石机", cost: 0, bolt: 20, desc: "用电建造和升级，每秒直接产金币" },
   generator: { name: "梦境工厂", cost: buildingInfo.generator.cost, desc: "每秒为每位躺下的玩家增加金币" },
 };
 
@@ -115,6 +122,11 @@ export function duoUpgradeCost(kind: DuoKind, level: number, duo?: DuoState) {
 }
 export function duoDoorCost(level: number, duo?: DuoState) {
   return doorUpgradeCost(level) + (duo?.night?.widths ? 30 * Math.max(0, level - 3) ** 2 : 0);
+}
+
+// 沿用修满、铁壁和递增门价，限制无尽模式下每次升级的增量。
+export function doorGain(level: number, duo?: DuoState) {
+  return duo?.night?.explore?.p10 ? Math.min(500, 300 + 50 * level) : DOOR_UPGRADE_HP;
 }
 
 // 同一份报价用于面板和 DO 的原子扣款。level 是升级前等级。
@@ -158,9 +170,13 @@ export function duoFactoryIncome(level: number): number {
   return 3 * level;
 }
 
+export function mineRate(dorm: DormState) {
+  return dorm.buildings.reduce((sum, b) => sum + (b.kind === "mine" ? buildingStats("mine", b.level).coins! : 0), 0);
+}
+
 export function duoIncome(dorm: DormState, duo?: DuoState): number {
   const extra = dorm.buildings.reduce((sum, b) => b.kind === "generator"
-    ? sum + duoFactoryIncome(b.level) : b.kind === "mine" ? sum + buildingStats("mine", b.level).coins! : sum, 0);
+    ? sum + duoFactoryIncome(b.level) : sum, mineRate(dorm));
   const n = duo?.night;
   const bonus = (n?.gear.ore ?? 0) + (n?.blind && n.room ? roomIncome(n.widths?.[n.room] ?? ROOMS[n.room].width) : 0);
   return Math.round((extra + bonus + duoBedIncome(dorm.bedLevel, duo)) * 10) / 10;

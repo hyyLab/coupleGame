@@ -8,7 +8,7 @@ import {
   syncMovement,
   tick,
 } from "./game";
-import { recall } from "./game/duo-explore";
+import { downgradeMap, recall } from "./game/duo-explore";
 import { WALK_MS } from "../src/game/explore";
 import { makeDelta } from "../src/game/wire";
 import { getSeat } from "./protocol";
@@ -162,6 +162,8 @@ export class GameRoom {
     }
     const p9 = ["night", "walk", "blind", "p9"].every(k => url.searchParams.get(k) === "1");
     const p9b = p9 && url.searchParams.get("p9b") === "1";
+    const p10 = p9b && url.searchParams.get("p10") === "1";
+    if (!p10) downgradeMap(this.game);
     if (!p9b && this.game.duo?.night?.coop) {
       delete this.game.duo.night.coop;
       delete this.game.eventSecret;
@@ -178,7 +180,7 @@ export class GameRoom {
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
     server.serializeAttachment({
-      id: player.id, p9, p9b, night: url.searchParams.get("night") === "1",
+      id: player.id, p9, p9b, p10, night: url.searchParams.get("night") === "1",
       blind: url.searchParams.get("blind") === "1",
       walk: url.searchParams.get("walk") === "1", delta: url.searchParams.get("delta") === "1",
     });
@@ -328,11 +330,11 @@ export class GameRoom {
           for (const p of humans) p.ready = true;
           const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
           // 已休眠的 P6 连接可能带 night 却没有 walk，新局需两端都声明行走能力。
-          const supports = (blind: boolean, p9 = false, p9b = false) => humans.every(p => sockets.some(ws => {
-            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean } | null;
-            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind) && (!p9 || cap.p9) && (!p9b || cap.p9b);
+          const supports = (blind: boolean, p9 = false, p9b = false, p10 = false) => humans.every(p => sockets.some(ws => {
+            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean } | null;
+            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind) && (!p9 || cap.p9) && (!p9b || cap.p9b) && (!p10 || cap.p10);
           }));
-          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true), p9: supports(true, true), p9b: supports(true, true, true) });
+          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true), p9: supports(true, true), p9b: supports(true, true, true), p10: supports(true, true, true, true) });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();

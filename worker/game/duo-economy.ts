@@ -1,11 +1,11 @@
 import {
-  buildingMaxHp, buildingStats, DOOR_UPGRADE_HP, MAX_BUILDING_LEVEL,
+  buildingMaxHp, buildingStats, MAX_BUILDING_LEVEL,
 } from "../../src/game/catalog";
 import {
-  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, upgradePrice, type DuoKind,
+  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, doorGain, upgradePrice, type DuoKind,
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
-import { income, price } from "../../src/game/coop";
+import { personalRate, price } from "../../src/game/coop";
 import { payNight, positionResident } from "./duo-night";
 import { pushLog } from "./shared";
 
@@ -39,17 +39,19 @@ export function produceDuo(s: MatchState): void {
   }
   // 用十分之一金币累计床铺加成，钱包始终为整数，小数余量随席位保存。
   const tenths = s.duo!.team.incomeTenths;
-  const base = duoIncome(d, s.duo);
+  const levels = night?.explore?.p10?.levels;
+  if (levels && s.elapsed % 5 === 0) d.lightning += levels.coil;
   for (const p of s.players) {
-    if (!p.alive || !p.inBed) continue;
+    if (!p.alive || (!p.inBed && !night?.explore?.out[p.duoSeat!])) continue;
     const seat = p.duoSeat!;
-    const total = tenths[seat] + Math.round(income(base, night, seat) * 10);
+    const total = tenths[seat] + Math.round(personalRate(d, s.duo!, seat, !!p.inBed) * 10);
     tenths[seat] = total % 10;
     const earned = Math.floor(total / 10);
     p.coins = (p.coins ?? 0) + earned;
     s.duo!.team.stats[seat].income += earned;
   }
   if (d.doorHp <= 0) return;
+  if (levels?.needle) d.doorHp = Math.min(d.doorMaxHp, d.doorHp + 2 * levels.needle);
   const critical = d.doorHp < d.doorMaxHp * 0.3;
   for (const b of d.buildings) {
     if (b.kind !== "repair") continue;
@@ -130,10 +132,11 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       if (d.doorHp <= 0) throw new Error("房门已被撞破，无法升级");
       upgrade(s, p, "door", d.doorLevel);
       s.duo!.team.stats[p.duoSeat!].repair += d.doorMaxHp - d.doorHp;
+      const gain = doorGain(d.doorLevel, s.duo);
+      d.doorMaxHp += gain;
       d.doorLevel++;
-      d.doorMaxHp += DOOR_UPGRADE_HP;
       d.doorHp = d.doorMaxHp;
-      pushLog(s, `${p.name} 升级房门至 Lv${d.doorLevel}，耐久回满`);
+      pushLog(s, `${p.name} 升级房门至 Lv${d.doorLevel}，上限 +${gain}，耐久回满`);
       return;
     }
     default:

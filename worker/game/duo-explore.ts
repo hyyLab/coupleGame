@@ -1,14 +1,43 @@
 import { DUO_LAYOUT } from "../../src/game/duo";
 import { arrive, expireEvent, leaveMap, stepCoop } from "./duo-events";
 import { capacity } from "../../src/game/coop";
-import { adjacent, cell, contents, FINDS, HOME, LOCKERS, nextCell, routes, walkable, WALK_MS } from "../../src/game/explore";
+import { campus, legacy, mapFor, WALK_MS } from "../../src/game/explore";
 import type { ClientAction, DuoSeat, Explorer, ExploreState, MatchState, PlayerState } from "../../src/game/types";
 import { pushLog } from "./shared";
 
 const seats = [0, 1] as const;
-const west = cell(0, 3), east = cell(10, 3);
-export function newExplore(): ExploreState {
-  return { out: [null, null], patrol: west, goal: east, stunnedUntil: 0, openUntil: 0, taken: 0 };
+export function newExplore(p10 = false): ExploreState {
+  const { patrolStart, patrolEnd } = p10 ? campus : legacy;
+  const e: ExploreState = { out: [null, null], patrol: patrolStart, goal: patrolEnd, stunnedUntil: 0, openUntil: 0, taken: 0 };
+  if (p10) e.p10 = { parts: 0, levels: { needle: 0, coil: 0, lens: 0 }, delivered: 0 };
+  return e;
+}
+
+// 旧端接管时投影到旧地标或最近通道。保留背包、已取位、倒地时限、背人和事件进度。
+export function downgradeMap(s: MatchState) {
+  const n = s.duo?.night, e = n?.explore;
+  if (!e?.p10) return;
+  const project = (i: number) => {
+    const x = Math.round(i % campus.COLS * (legacy.COLS - 1) / (campus.COLS - 1));
+    const y = Math.round(Math.floor(i / campus.COLS) * (legacy.MAP.length - 1) / (campus.MAP.length - 1));
+    const at = legacy.cell(x, y);
+    return legacy.walkable(at) ? at : at + (y ? -legacy.COLS : legacy.COLS);
+  };
+  for (const r of e.out) {
+    if (!r) continue;
+    r.cell = r.hidden ? legacy.LOCKERS[Math.min(3, campus.LOCKERS.indexOf(r.cell))] ?? legacy.LOCKERS[3] : project(r.cell);
+    if (r.carry?.burst) r.target = legacy.HOME;
+    else delete r.target;
+  }
+  e.patrol = project(e.patrol);
+  e.goal = e.goal === campus.patrolEnd ? legacy.patrolEnd : legacy.patrolStart;
+  const c = n?.coop, ev = c?.event;
+  if (c?.inspection) c.inspection.cell = project(c.inspection.cell);
+  if (ev?.thief !== undefined) ev.thief = project(ev.thief);
+  if (ev?.fake !== undefined) ev.fake = project(ev.fake);
+  if (ev?.diversion) ev.diversion.cell = ev.diversion.cell === campus.patrolEnd ? legacy.patrolEnd : legacy.patrolStart;
+  delete e.p10;
+  pushLog(s, "旧版页面加入，切回旧地图和经济规则，保留背包，停用组件奇物");
 }
 
 function owner(s: MatchState, seat: DuoSeat) {
@@ -22,7 +51,11 @@ function home(s: MatchState, e: ExploreState, seat: DuoSeat, safe: boolean) {
   const name = "name" in p ? p.name : "空席";
   leaveMap(s, seat, safe);
   if (safe && (runner.bag.length || runner.treasure)) {
-    const { gold: base, bolt, repair } = contents(runner.bag);
+    const { gold: base, bolt, repair, parts } = mapFor(e).contents(runner.bag);
+    if (e.p10 && parts) {
+      e.p10.parts += parts;
+      e.p10.delivered |= 1 << seat;
+    }
     const gold = base + (runner.treasure ?? 0);
     const d = s.dorms[0];
     const fixed = d.doorHp > 0 ? Math.min(repair, d.doorMaxHp - d.doorHp) : 0;
@@ -31,7 +64,7 @@ function home(s: MatchState, e: ExploreState, seat: DuoSeat, safe: boolean) {
     p.coins = (p.coins ?? 0) + gold;
     stats.income += gold;
     stats.repair += fixed;
-    pushLog(s, name + " 带回 " + gold + " 金 · " + bolt + " 电 · 修门 " + fixed);
+    pushLog(s, name + " 带回 " + gold + " 金 · " + bolt + " 电 · 修门 " + fixed + (parts ? " · 组件 +" + parts : ""));
   }
   if (runner.carry) {
     home(s, e, seat ? 0 : 1, safe);
@@ -70,6 +103,7 @@ export function recall(s: MatchState) {
 export function exploreAction(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
   const e = s.duo!.night?.explore;
   if (!e || s.pickLeft) throw new Error("本局未开启探索");
+  const { HOME, walkable, adjacent } = mapFor(e);
   const seat = p.duoSeat!;
   const r = e.out[seat], other = e.out[seat ? 0 : 1];
   if (!p.alive) throw new Error("倒下后请等待救援");
@@ -87,6 +121,7 @@ export function exploreAction(s: MatchState, p: PlayerState, a: ClientAction, no
   }
   if (!r) throw new Error("请先下床出门");
   if (a.type === "explore-move") {
+    if (a.wide && !e.p10) throw new Error("地图已切换，请重新选择");
     if (!walkable(a.cell)) throw new Error("请选择通道或房间地板");
     if (r.carry?.burst) throw new Error("正在冲刺回家");
     delete r.hidden;
@@ -124,6 +159,7 @@ function move(s: MatchState, e: ExploreState, seat: DuoSeat, step: number) {
   const r = e.out[seat];
   if (!r || r.downUntil || r.target === undefined) return;
   if (r.carry && !r.carry.burst && step % 3) return;
+  const { HOME, nextCell, LOCKERS, FINDS } = mapFor(e);
   r.cell = nextCell(r.cell, r.target);
   if (r.carry) {
     e.out[seat ? 0 : 1]!.cell = r.cell;
@@ -162,6 +198,7 @@ function knock(s: MatchState, e: ExploreState, seat: DuoSeat, r: Explorer, sourc
 function patrol(s: MatchState, e: ExploreState, step: number) {
   const c = s.duo!.night!.coop;
   if (s.elapsed < e.stunnedUntil || c?.event?.kind === "freeze") return;
+  const { nextCell, HOME, routes, patrolStart, patrolEnd } = mapFor(e);
   const diversion = c?.event?.diversion;
   if (diversion && s.elapsed < diversion.until) {
     if (step % 2 === 0) e.patrol = nextCell(e.patrol, diversion.cell);
@@ -183,7 +220,7 @@ function patrol(s: MatchState, e: ExploreState, step: number) {
   const target = e.chase === undefined ? undefined : e.out[e.chase];
   if (step % (target ? 2 : 4)) return;
   e.patrol = nextCell(e.patrol, target?.cell ?? e.goal);
-  if (e.patrol === e.goal) e.goal = e.goal === east ? west : east;
+  if (e.patrol === e.goal) e.goal = e.goal === patrolEnd ? patrolStart : patrolEnd;
   for (const seat of seats) {
     const r = e.out[seat];
     if (r && !r.downUntil && !r.hidden && r.cell !== HOME && r.cell === e.patrol) return knock(s, e, seat, r);

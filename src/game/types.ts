@@ -287,7 +287,10 @@ export interface Explorer {
   // 背人时才有 carry。未冲刺时不设 burst，耗尽后固定为零。
   carry?: { burst?: number };
 }
+export type Relic = "needle" | "coil" | "lens";
 export interface ExploreState {
+  /** 仅双方协商 P10 后生成。随地图一起存档，组件为全队共享。 */
+  p10?: { parts: number; levels: Record<Relic, number>; delivered: number };
   out: [Explorer | null, Explorer | null];
   patrol: number;
   goal: number;
@@ -321,6 +324,7 @@ export interface DuoNight {
 export type ClientAction =
   | { type: "check-in"; room: NightRoom; side?: DuoSeat }
   | { type: "night-box"; expected: number }
+  | { type: "upgrade-relic"; relic: Relic; expectedLevel: number }
   | { type: "mirror" | "evolve-mirror" }
   | { type: "relocate"; id: string; x: number; y: number; fromX: number; fromY: number }
   | { type: "skill"; skill: DuoSkill }
@@ -328,12 +332,12 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean }
   | { type: "job"; job: Job }
   | { type: "gesture"; kind: Gesture; building?: string }
   | { type: "event"; at: number; value: number; step?: number }
   | { type: "leave-bed" | "carry" | "sprint" }
-  | { type: "explore-move"; cell: number }
+  | { type: "explore-move"; cell: number; wide?: boolean }
   | { type: "spectate"; dormId: string | null }
   // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。
   | { type: "upgrade-bed"; expectedLevel?: number }

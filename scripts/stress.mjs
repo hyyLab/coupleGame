@@ -60,7 +60,7 @@ async function stress({page, state, mobile}, rush, pan) {
       level: 5, x: [31, 33, 30, 34][i % 4], y: 16 + (i >> 2),
     }));
     if (rush) {
-      // 只在本地合成回放固定为最大房，避免抽到小房或 16 座房而低估峰值。
+      // 只在本地合成回放固定为最大房，避免抽到小房而低估峰值。
       Object.assign(s.duo.night, { room: "loft", widths: { loft: 5 } });
       Object.assign(s.duo.night, { mods: ["chase","speed","power","side"], mirror: 3, treeUntil: 400 });
       for (const x of [29, 35]) for (const y of [16, 17]) {
@@ -68,8 +68,11 @@ async function stress({page, state, mobile}, rush, pan) {
       }
     }
     if (pan && rush) {
-      // 摆满 20 座，保留中间入侵通道。
+      // 摆满 36 座，保留中间入侵通道。
       const width = s.duo.night.widths.loft;
+      for (let j = 2; j <= width; j++) for (const x of [32-j,32+j]) for (const y of [18,19]) {
+        d.buildings.push({ ...d.buildings[0], x, y, id: "tower" + d.buildings.length });
+      }
       for (let j = 4; j <= width; j++) for (const x of [32-j,32+j]) for (const y of [16,17]) {
         d.buildings.push({ ...d.buildings[0], x, y, id: "tower" + d.buildings.length });
       }
@@ -139,7 +142,7 @@ async function stress({page, state, mobile}, rush, pan) {
     console.error("touch travel below 50", result.travel);
     throw Error("touch drag failed");
   }
-  const guns = pan && rush ? 20 : rush ? 12 : 8;
+  const guns = pan && rush ? 36 : rush ? 12 : 8;
   if (!result.visible || result.cachedFrames > 96 || result.ticks !== 32 || result.actors !== 12 || result.guns !== guns || result.rebuilds || !result.peak || result.peak > (result.low ? 16 : mobile ? 32 : 64)) {
     console.error("invalid sample", result);
     throw Error("invalid stress sample");

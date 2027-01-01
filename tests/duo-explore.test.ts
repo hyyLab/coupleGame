@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { FINDS, HOME, LOCKERS, cell, walkable, MAP, COLS, adjacent } from "../src/game/explore";
+import { sortie, firstStop } from "../src/game/sortie";
+import { campus, legacy } from "../src/game/explore";
+const { FINDS, HOME, LOCKERS, cell, walkable, MAP, COLS, adjacent } = legacy;
 import type { ClientAction, MatchState } from "../src/game/types";
 import { applyAction, autoAssignDorm, createMatch, normalizeMatchState, releaseSeats, syncMovement, tick } from "../worker/game";
 import { fightDuo, spawnDuoWave } from "../worker/game/duo-combat";
 
-function start(p9 = true) {
+function start(p9 = true, p10 = false) {
   const s = createMatch("AB12", "duo");
   s.players = ["a", "b"].map(id => ({ id, name: id, ready: true, alive: true, connected: true }));
-  applyAction(s, "a", { type: "start", night: true, blind: true, p9 });
+  applyAction(s, "a", { type: "start", night: true, blind: true, p9, p9b: p10, p10 });
   applyAction(s, "a", { type: "check-in", room: "nook" });
   for (let t = 200; s.pickLeft && t < 5000; t += 200) syncMovement(s, t);
   expect(s.pickLeft).toBe(0);
@@ -43,7 +45,7 @@ describe("P9-A 探索与逃生", () => {
     const s = start();
     leave(s);
     map(s).stunnedUntil = 99;
-    for (const bad of [-1, 77, 4, 1.5, NaN, Infinity, "2" as unknown as number]) {
+    for (const bad of [-1, COLS * MAP.length, cell(4,0), 1.5, NaN, Infinity, "2" as unknown as number]) {
       expect(() => go(s, bad)).toThrow(/地板/);
     }
     go(s, FINDS[0].at);
@@ -51,7 +53,7 @@ describe("P9-A 探索与逃生", () => {
     expect(map(s).out[0]?.cell).toBe(HOME);
     syncMovement(s, 200);
     syncMovement(s, 200);
-    expect(map(s).out[0]?.cell).toBe(cell(5, 5));
+    expect(map(s).out[0]?.cell).toBe(legacy.TRANSFER);
     for (let dest = 0; dest < MAP.length * COLS; dest++) {
       if (dest === HOME || !walkable(dest)) continue;
       go(s, dest);
@@ -266,5 +268,103 @@ describe("P9-A 探索与逃生", () => {
     g.killCd = 1;
     fightDuo(s);
     expect(s.players.map(p => p.alive)).toEqual([true,false]);
+  });
+});
+
+describe("P10 · 扩大地图与组件", () => {
+  it("首次推荐医务室，被取后改道，个人上交后不再引导", () => {
+    const e = map(start(true,true));
+    expect(firstStop(e,0)).toBe(3);
+    e.taken = 8;
+    expect(firstStop(e,0)).toBe(2);
+    e.p10!.delivered = 1;
+    expect(firstStop(e,0)).toBeUndefined();
+    expect(firstStop(e,1)).toBe(2);
+    e.taken = 15;
+    expect(firstStop(e,1)).toBeUndefined();
+  });
+  it("门外压力、蓄力、时停、危门、搭档和临近换波决定建议，不阻止下床", () => {
+    const s = Object.assign(start(true,true), {countdown:0,matched:false});
+    const advice = () => sortie(s,0);
+    expect(advice().safe).toBe(true);
+    s.interLeft = 5;
+    expect(advice().safe).toBe(false);
+    s.interLeft = 0;
+    s.elapsed = 10;
+    spawnDuoWave(s,"brute");
+    const g = s.ghosts[0];
+    expect(advice().safe).toBe(true);
+    g.y = 12;
+    expect(advice().text).toContain("逼近");
+    g.y = 14;
+    expect(advice().text).toContain("撞门");
+    g.chargeLeft = 3;
+    expect(advice().text).toContain("蓄力");
+    const c = s.duo!.night!.coop!;
+    c.event = {kind:"freeze",at:10,until:20,taken:0};
+    expect(advice().safe).toBe(true);
+    s.dorms[0].doorHp = 100;
+    expect(advice().safe).toBe(false);
+    leave(s);
+    expect(advice().text).toContain("回家");
+    s.dorms[0].doorHp = s.dorms[0].doorMaxHp;
+    delete c.event;
+    expect(sortie(s,1).text).toContain("搭档在外");
+    map(s).chase = 0;
+    expect(advice().text).toContain("躲柜");
+  });
+  it("全图四邻格连通，每个交互点合法且不与常驻地标冲突，查寝前能从最远处跑回", () => {
+    const m = campus;
+    expect([m.COLS,m.MAP.length]).toEqual([15,9]);
+    const landmarks = [m.HOME,m.CHEST,m.HIDDEN,m.TRANSFER,...m.PLATES,...m.LOCKERS,...m.FINDS.map(f=>f.at)];
+    expect(new Set(landmarks).size).toBe(landmarks.length);
+    for (const i of Object.values(m.SITES).flat()) expect(landmarks).not.toContain(i);
+    for (const i of [...landmarks,...Object.values(m.SITES).flat(),m.warden,m.patrolStart,m.patrolEnd]) {
+      expect(m.walkable(i)).toBe(true);
+    }
+    const dist = m.routes(m.HOME);
+    for (let i=0; i<dist.length; i++) {
+      if (!m.walkable(i)) continue;
+      expect(dist[i]).toBeGreaterThanOrEqual(0);
+      expect(dist[i]).toBeLessThan(30);
+      const next = m.nextCell(i,m.HOME);
+      expect(m.adjacent(i,next) && m.walkable(next)).toBe(true);
+      if (i !== m.HOME) expect(dist[next]).toBe(dist[i]-1);
+    }
+  });
+  it("组件随普通物资入包、重连保留、回家入库，抢同一格不会重复", () => {
+    const m = campus;
+    let s = start(true,true);
+    leave(s); leave(s,"b");
+    map(s).stunnedUntil = 99;
+    for (const bad of [-1, m.COLS*m.MAP.length, m.cell(6,0), 1.5]) expect(() => go(s,bad)).toThrow(/地板/);
+    for (const i of [3,1]) {
+      for (const id of ["a","b"]) go(s,m.FINDS[i].at,id);
+      walk(s,20);
+    }
+    expect(map(s).out.map(r=>r?.bag)).toEqual([[3,1],[]]);
+    expect(map(s).p10!.parts).toBe(0);
+    s = normalizeMatchState(JSON.parse(JSON.stringify(s)))!;
+    go(s,m.HOME); walk(s,20);
+    expect(map(s).p10).toMatchObject({parts:3,delivered:1});
+    expect(s.players[0].coins).toBe(250);
+    expect(s.dorms[0].lightning).toBe(25);
+    expect(() => go(s,m.HOME)).toThrow();
+  });
+  it.each([true,false])("背回结算组件，超时清包 %s", rescue => {
+    const s = start(true,true), m = campus;
+    leave(s);
+    go(s,m.FINDS[2].at);
+    walk(s,25);
+    expect(map(s).out[0]).toMatchObject({bag:[2],downUntil:24});
+    if (rescue) {
+      leave(s,"b"); go(s,m.FINDS[2].at,"b"); walk(s,8);
+      act(s,{type:"carry"},"b"); act(s,{type:"sprint"},"b"); walk(s,20);
+    } else {
+      s.elapsed = 24;
+      walk(s,1);
+    }
+    expect(map(s).out).toEqual([null,null]);
+    expect(map(s).p10!.parts).toBe(Number(rescue));
   });
 });

@@ -8,7 +8,7 @@ import { PaintClock, paintRate, refreshRate } from "./refresh";
 import { DuoCamera } from "./duoCamera";
 import { HallActors, hallHit, paintHall } from "./hallArt";
 import { ExploreActors, exploreHit, paintExplore } from "./exploreArt";
-import { exposed } from "./explore";
+import { exposed, mapFor } from "./explore";
 import { paintGesture, paintWater } from "./coopArt";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
@@ -131,7 +131,12 @@ export class DuoStage {
     }
   }
 
-  home(gate: boolean) { this.view.home(!!this.hall, gate); }
+  home(gate: boolean) {
+    if (this.outside?.map.wide) {
+      this.mount.toggleAttribute("data-overview", gate);
+      this.needsResize = true;
+    } else this.view.home(!!this.hall, gate);
+  }
 
   private resize() {
     this.needsResize = false;
@@ -142,7 +147,10 @@ export class DuoStage {
     const h = this.mount.clientHeight || w * 9 / 16;
     const scale = Math.min(w / 320, h / 360);
     const pan = !!this.state?.duo?.night?.widths;
-    if (pan) this.view.resize(w, h, !!this.hall, !!this.outside);
+    if (pan) {
+      const map = this.outside?.map;
+      this.view.resize(w, h, !!this.hall, !!map && (!map.wide || this.mount.hasAttribute("data-overview")), map?.height);
+    }
     const width = pan ? this.view.width : 2 * Math.round(w / scale / 2);
     const height = pan ? this.view.height : 2 * Math.round(h / scale / 2);
     const { scene } = this;
@@ -171,6 +179,7 @@ export class DuoStage {
     cancelAnimationFrame(this.sampling);
     this.gestures.abort();
     this.observer.disconnect();
+    this.mount.removeAttribute("data-overview");
     this.sound.destroy();
     if (this.legacyAspect) this.mount.style.aspectRatio = this.aspect;
     this.scene.game.canvas.style.imageRendering = "";
@@ -200,17 +209,24 @@ export class DuoStage {
       const inHall = !!n?.widths && s.pickLeft > 0;
       const seat = s.players.find(p => p.id === selfId)?.duoSeat;
       const exploring = seat !== undefined && !!n?.explore?.out[seat];
-      const switched = inHall !== !!this.hall || exploring !== !!this.outside;
+      const map = exploring ? mapFor(n!.explore!) : undefined;
+      const switched = inHall !== !!this.hall || map !== this.outside?.map;
       this.nextBoxAt = seat === undefined ? 0 : n?.seats[seat].nextBoxAt ?? 0;
       if (switched || (!inHall && n?.room && (n.room !== this.state?.duo?.night?.room ||
         n.widths?.[n.room] !== this.state?.duo?.night?.widths?.[n.room]))) {
         const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
-        if (exploring) paintExplore(bg.context);
+        this.mount.removeAttribute("data-overview");
+        const height = map?.height ?? 360;
+        if (bg.height !== height) {
+          bg.setSize(640, height);
+          this.room.setSizeToFrame().setOrigin(0.5).setPosition(320, height / 2);
+        }
+        if (map) paintExplore(bg.context, map);
         else if (inHall) paintHall(bg.context, n?.blind);
         else paintRoom(bg.context, n?.room, n?.room && n.widths?.[n.room]);
         bg.refresh();
         this.hall = inHall ? new HallActors() : undefined;
-        this.outside = exploring ? new ExploreActors() : undefined;
+        this.outside = map ? new ExploreActors(map) : undefined;
         this.view.cancel();
         this.needsResize = true;
       }
@@ -244,7 +260,7 @@ export class DuoStage {
     const vy = this.view.height / 2 + (fy - 0.5) * this.scene.scale.height;
     const x = vx - 320 + this.view.left + this.halfWidth;
     const y = vy + this.view.top;
-    if (this.outside) return exploreHit(x,y);
+    if (this.outside) return exploreHit(x,y,this.outside.map);
     if (this.hall) return hallHit(this.state!, x, y);
     if (vy >= 0 && vy <= 46) {
       const key = vx < 320 - this.halfWidth + 46 ? "sound"
@@ -295,6 +311,11 @@ export class DuoStage {
     const fps = paintRate(this.hz, !this.highRefresh, this.feedback.low, reduced, idle);
     if (!this.clock.ready(now, fps)) return;
     this.lastTime = now;
+    if (this.outside?.map.wide) {
+      const seat = s.players.find(p => p.id === this.selfId)!.duoSeat!;
+      const point = this.outside.position(seat, now, reduced);
+      this.view.follow(point.x, point.y);
+    }
     const { left, top, width, height } = this.view;
     const centerX = left + this.halfWidth;
     this.scene.cameras.main.centerOn(centerX, top + height / 2);

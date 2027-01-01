@@ -131,8 +131,9 @@
   .duo-match .center-room { padding-inline: 6px; }
 }
 
-/* 门外始终展示完整地图，短屏也可用下方的四个房间快捷键。 */
-.duo-match .exploring .canvas { width: min(100cqw, 133.333cqh); height: min(100cqh, 75cqw); cursor: pointer; }
+/* 旧地图固定全览。大地图默认可拖动，切换全图时保持与逻辑坐标相同的比例。 */
+.duo-match .campus .canvas[data-overview] { width: min(100cqw, 145.4545cqh); height: min(100cqh, 68.75cqw); }
+.duo-match .exploring:not(.campus) .canvas { width: min(100cqw, 133.333cqh); height: min(100cqh, 75cqw); cursor: pointer; }
 .duo-match .leave-bed {
   flex: none; padding: 3px 9px; min-height: 29px; font-size: 12px;
   background: #88edcb; color: #212441; border-color: #beffea; box-shadow: none;
@@ -226,4 +227,31 @@
 }
 @media (max-width: 420px) {
   .duo-match .night-dialog { margin-bottom: max(14px, env(safe-area-inset-bottom)); }
+}
+
+/* P10 · 守家建议保留独立位置，查寝时让位给倒计时。 */
+.duo-threat .sortie {
+  flex: none;
+  font-style: normal;
+  font-weight: 800;
+  border-left: 3px solid currentColor;
+  padding: 1px 6px;
+  background: #341b35;
+  color: #ffad9b;
+  white-space: nowrap;
+}
+.duo-threat .sortie[data-safe=true] { color: var(--mint); background: #213942; }
+.duo-threat:has(.sortie) b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.duo-threat:has(.sortie) :is(strong,span) { flex: none; white-space: nowrap; }
+.duo-match .explore-panel [data-guide=true] { border-color: #ffe58f; box-shadow: inset 0 0 0 2px #f2b261; }
+.duo-match .explore-sites .parts, .relic-list > b, .relic-hint { color: var(--mint); }
+.duo-match .explore-sites button { padding: 3px 0; line-height: 1.18; }
+.relic-list { margin-top: 14px; padding-top: 10px; border-top: 1px solid #84618a; }
+.relic-list > small { margin-block: 5px; }
+.relic-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding-block: 6px; }
+.duo-match .relic-row button { flex: none; padding: 4px 8px; font-size: 12px; }
+@media (max-width: 430px) {
+  .duo-threat .sortie { padding: 0 3px; }
+  .duo-match .explore-sites button { font-size: 12px; }
+  .duo-match .explore-sites button small { margin-top: 1px; font-size: 10px; }
 }

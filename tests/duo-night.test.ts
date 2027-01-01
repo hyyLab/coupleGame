@@ -551,3 +551,113 @@ describe("P8 · 盲盒与双币", () => {
       }
     });
 });
+
+describe("P10 · 宿舍", () => {
+  function modern(seed = 1) {
+    const s = createMatch("AB12", "duo");
+    setSeed(s, seed);
+    s.players = ["a","b"].map(id => ({ id, name:id, connected:true, alive:true, ready:true }));
+    applyAction(s, "a", { type:"start", night:true, blind:true, p9:true, p9b:true, p10:true });
+    enter(s);
+    s.players[0].coins = s.dorms[0].lightning = 20000;
+    return s;
+  }
+  it("门价不变、按级加耐久、回满只记实际维修，破门与旧指令不扣费", () => {
+    const s = modern(), d = s.dorms[0], p = s.players[0];
+    for (const [i, gain] of [350,400,450,500,500,500].entries()) {
+      const price = upgradePrice("door", i+1, s.duo), max = d.doorMaxHp;
+      const gold = p.coins!, bolt = d.lightning;
+      d.doorHp -= 111;
+      const a = { type:"upgrade-door", expectedLevel:i+1 } as const;
+      applyAction(s,"a",a);
+      expect(() => applyAction(s,"b",a)).toThrow(/等级/);
+      expect([d.doorHp, d.doorMaxHp]).toEqual([max+gain,max+gain]);
+      expect([gold-p.coins!, bolt-d.lightning]).toEqual([price.cost,price.bolt]);
+      expect(s.duo!.team.stats[0].repair).toBe(111*(i+1));
+    }
+    d.doorHp = 0;
+    const before = structuredClone(s);
+    expect(() => applyAction(s,"a",{type:"upgrade-door", expectedLevel:7})).toThrow(/撞破/);
+    expect(s).toEqual(before);
+    const old = play(), oldMax = old.dorms[0].doorMaxHp;
+    applyAction(old,"a",{type:"upgrade-door",expectedLevel:1});
+    expect(old.dorms[0].doorMaxHp).toBe(oldMax + 200);
+  });
+  it("所有四种房间都能用光地板，最后一格开盒，满房不重抽", () => {
+    const sizes = new Set<number>();
+    for (let seed = 1; seed <= 64 && sizes.size < 4; seed++) {
+      const s = modern(seed), d = s.dorms[0], n = s.duo!.night!;
+      const { cells, limit } = roomPlan(n);
+      sizes.add(limit);
+      expect(limit).toBe(cells.length);
+      for (const pos of cells.slice(0,-1)) applyAction(s,"a",{type:"build",kind:"mine",...pos});
+      box(s,0);
+      expect(d.buildings.at(-1)).toMatchObject(cells.at(-1)!);
+      const before = structuredClone(s);
+      expect(() => box(s,1)).toThrow(/已满/);
+      expect(() => applyAction(s,"a",{type:"build",kind:"mine",...cells[0]})).toThrow(/已有/);
+      expect(s).toEqual(before);
+    }
+    expect(sizes).toEqual(new Set([12,20,28,36]));
+  });
+  it("每人首盒及第三盒另得不重复的奇物，集齐换电，旧保底和改造仍发放", () => {
+    const first = new Set<string>();
+    for (let seed = 1; seed <= 48; seed++) {
+      const s = modern(seed), n = s.duo!.night!, kit = n.explore!.p10!;
+      box(s,0);
+      first.add(Object.keys(kit.levels).find(key => kit.levels[key as keyof typeof kit.levels])!);
+      box(s,1);
+      expect(Object.values(kit.levels).filter(Boolean)).toHaveLength(1);
+      box(s,2);
+      box(s,3);
+      expect(n.mirror).toBe(1);
+      expect(n.mods).toHaveLength(1);
+      applyAction(s,"b",{type:"night-box",expected:0});
+      expect(Object.values(kit.levels)).toEqual([1,1,1]);
+      s.elapsed += 20;
+      const power = s.dorms[0].lightning;
+      box(s,4);
+      expect(s.dorms[0].lightning).toBe(power+5);
+    }
+    expect(first.size).toBe(3);
+  });
+  it("组件升级校验所有权、等级与余额，双端抢升只消费一次，效果参与实战", () => {
+    const s = modern(), kit = s.duo!.night!.explore!.p10!, d = s.dorms[0];
+    const a = {type:"upgrade-relic",relic:"lens",expectedLevel:1} as const;
+    expect(() => applyAction(s,"a",a)).toThrow();
+    kit.levels = {lens:1,needle:2,coil:3};
+    expect(() => applyAction(s,"b",a)).toThrow(/组件/);
+    kit.parts = 4;
+    applyAction(s,"b",a);
+    expect(() => applyAction(s,"a",a)).toThrow();
+    expect(() => applyAction(s,"b",{...a,relic:"constructor" as "lens"})).toThrow();
+    applyAction(s,"a",{...a,expectedLevel:2});
+    expect(() => applyAction(s,"a",{...a,expectedLevel:3})).toThrow();
+    expect([kit.parts,kit.levels.lens]).toEqual([1,3]);
+    const power = d.lightning;
+    d.doorHp -= 40;
+    run(s,5);
+    expect([d.doorMaxHp-d.doorHp,d.lightning-power]).toEqual([20,3]);
+    applyAction(s,"a",{type:"build",kind:"turret",x:31,y:16});
+    spawnDuoWave(s,"brute");
+    s.ghosts[0].y = 14;
+    fightDuo(s);
+    expect(s.ghosts[0].hp).toBe(180-Math.round(12*1.15));
+    d.doorHp = 0;
+    tick(s);
+    expect(d.doorHp).toBe(0);
+  });
+  it("矿石机外出照常产金，商人和床收益暂停，倒地无收入", () => {
+    const s = modern(), n = s.duo!.night!;
+    n.coop!.jobs[1] = "merchant";
+    applyAction(s,"a",{type:"build",kind:"mine",x:31,y:16});
+    applyAction(s,"a",{type:"upgrade-building",x:31,y:16,expectedLevel:1});
+    applyAction(s,"b",{type:"leave-bed"});
+    n.coop!.event = {kind:"leak",at:0,until:10,taken:0};
+    tick(s);
+    expect([s.players[1].coins,s.duo!.team.stats[1].income]).toEqual([169,9]);
+    s.players[1].alive = false;
+    tick(s);
+    expect(s.players[1].coins).toBe(169);
+  });
+});

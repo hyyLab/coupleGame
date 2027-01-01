@@ -1,7 +1,7 @@
 import { DUO_BUILDINGS, duoFloor, type DuoKind } from "../game/duo";
 import { useEffect, useRef, useState } from "react";
-import { BEATS, EVENTS, GESTURES, JOBS, SITES, SYMBOLS, TRANSFER, type Gesture, type Job } from "../game/coop";
-import { adjacent, HOME } from "../game/explore";
+import { BEATS, EVENTS, GESTURES, JOBS, SYMBOLS, type Gesture, type Job } from "../game/coop";
+import { mapFor } from "../game/explore";
 import type { ClientAction, DuoSeat, PublicMatchState } from "../game/types";
 import "./coop.css";
 
@@ -30,10 +30,11 @@ function EventControls({ state: s, seat, act, close, connected }: Props) {
   const ready = connected && s.players.length === 2 && s.players.every(p => p.alive && p.connected && p.inBed);
   const send = (value: number) => act({ type: "event", value, at, step: ev.step });
   const go = (cell: number) => {
-    act(r ? { type: "explore-move", cell } : { type: "leave-bed" });
+    act(r ? { type: "explore-move", cell, wide: !!n.explore?.p10 } : { type: "leave-bed" });
     close();
   };
   const room = ["leak", "knock", "auction", "pulse", "choice", "code"].includes(kind);
+  const { SITES, HOME, TRANSFER } = mapFor(n.explore!);
   const sites = SITES[kind];
   const beat = s.elapsed - at;
   const pulse = BEATS.includes(beat) && !(ev.beat === beat && mine);
@@ -92,6 +93,7 @@ export function CoopDialog(props: Props & { eventAt?: number }) {
     if (eventAt !== undefined && c.event?.at !== eventAt) close();
   }, [eventAt, c.event?.at]);
   const [gifting, setGifting] = useState(false);
+  const { adjacent } = mapFor(n.explore!);
   const [a,b] = n.explore!.out;
   const near = a && b && adjacent(a.cell,b.cell) && !a.hidden && !b.hidden;
   const duo = connected && s.players.length === 2 && s.players.every(p => p.connected && p.alive);

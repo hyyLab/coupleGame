@@ -109,7 +109,7 @@ function fire(s: MatchState) {
       if (b.frozen) b.frozen--;
       continue;
     }
-    let damage = stats.damage!;
+    let damage = stats.damage! * (1 + (night?.explore?.p10?.levels.lens ?? 0) * 0.05);
     if (b.frozen) {
       b.frozen--;
       if (b.kind !== "laser" || b.level < 3) continue;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CHEST, HIDDEN, INCIDENTS, PLATES, SITES, TRANSFER, type EventKind, type Job } from "../src/game/coop";
-import { cell, FINDS, HOME, LOCKERS } from "../src/game/explore";
+import { INCIDENTS, type EventKind, type Job } from "../src/game/coop";
+import { campus } from "../src/game/explore";
+const { CHEST, HIDDEN, PLATES, SITES, TRANSFER, FINDS, HOME, LOCKERS, routes } = campus;
 import type { ClientAction, MatchState } from "../src/game/types";
 import { applyAction, createMatch, normalizeMatchState, releaseSeats, setSeed, syncMovement, tick } from "../worker/game";
 import { tickEvents } from "../worker/game/duo-events";
@@ -11,7 +12,7 @@ function hall(enabled = true) {
   const s = createMatch("AB12", "duo");
   setSeed(s, 3);
   s.players = ["a", "b"].map(id => ({id, name:id, ready:true, alive:true, connected:true}));
-  applyAction(s, "a", { type:"start", night:true, blind:true, p9:true, p9b:enabled });
+  applyAction(s, "a", { type:"start", night:true, blind:true, p9:true, p9b:enabled, p10:enabled });
   return s;
 }
 const action = (s: MatchState, a: ClientAction, who = 0, now = 0) => applyAction(s, who ? "b" : "a", a, now);
@@ -141,9 +142,9 @@ describe("P9-B · 事件时钟和挑战", () => {
     const s = play(), ev = event(s,"relay");
     map(s).stunnedUntil = 99;
     leave(s); leave(s,1);
-    go(s,SITES.relay![0]); walk(s,7);
+    go(s,SITES.relay![0]); walk(s,routes(HOME)[SITES.relay![0]]);
     expect(ev.holder).toBe(0);
-    go(s,TRANSFER); go(s,TRANSFER,1); walk(s,7);
+    go(s,TRANSFER); go(s,TRANSFER,1); walk(s,routes(TRANSFER)[SITES.relay![0]]);
     expect(ev.holder).toBe(1);
     go(s,HOME,1); walk(s,1);
     expect(coop(s).synced).toBe(true);
@@ -185,7 +186,7 @@ describe("P9-B · 走廊", () => {
     tickEvents(s);
     expect(coop(s).inspection?.caught).toBe(1);
     leave(s,1);
-    walk(s,4);
+    walk(s,routes(campus.warden)[LOCKERS[3]]);
     expect(map(s).out[0]?.downUntil).toBe(31);
     expect(s.players[1].alive).toBe(true);
     tickEvents(s);
@@ -198,11 +199,11 @@ describe("P9-B · 走廊", () => {
     map(s).stunnedUntil = 99;
     leave(s); leave(s,1);
     for (const seat of [0,1]) go(s,SITES[kind]![0],seat);
-    walk(s,12);
+    walk(s,routes(HOME)[SITES[kind]![0]]);
     expect(map(s).out.map(r => r?.treasure)).toEqual([kind === "red" ? 200 : 100,undefined]);
     s.elapsed = ev.until;
     tickEvents(s);
-    go(s,SITES[kind]![1],1); walk(s,14);
+    go(s,SITES[kind]![1],1); walk(s,routes(SITES[kind]![0])[SITES[kind]![1]]);
     expect(map(s).out[1]?.treasure).toBeUndefined();
   });
 
@@ -214,7 +215,7 @@ describe("P9-B · 走廊", () => {
     go(s,SITES[kind]![0]);
     walk(s,1);
     expect(coop(s).event).toBeDefined();
-    walk(s,6);
+    walk(s,routes(HOME)[SITES[kind]![0]]-1);
     expect(coop(s).event).toBeUndefined();
     expect(s.dorms[0].lightning).toBe(kind === "outage" ? 12 : 0);
     expect(s.duo!.team.rapidUntil).toBe(kind === "help" ? 10 : 0);
@@ -224,7 +225,7 @@ describe("P9-B · 走廊", () => {
     const s = play(), ev = event(s,"meteor");
     leave(s);
     go(s,SITES.meteor![1]);
-    walk(s,3);
+    walk(s,routes(HOME)[SITES.meteor![1]]-1);
     s.elapsed = ev.until;
     walk(s,1);
     expect(map(s).out[0]?.cell).toBe(SITES.meteor![1]);
@@ -239,7 +240,7 @@ describe("P9-B · 走廊", () => {
       s.eventSecret!.danger = danger;
       map(s).stunnedUntil = 99;
       leave(s);
-      go(s,SITES.vault![0]); walk(s,5);
+      go(s,SITES.vault![0]); walk(s,routes(HOME)[SITES.vault![0]]);
       expect(s.players[0].alive).toBe(!danger);
       if (danger) continue;
       go(s,HIDDEN); walk(s,3);
@@ -255,11 +256,11 @@ describe("P9-B · 走廊", () => {
     leave(s);
     go(s,SITES.meteor![1]); walk(s,5);
     expect(map(s).out[0]?.treasure).toBe(100);
-    // 出生点 (10,3) 到下一颗 (2,1) 共 10 格，每 5 步走一格。
-    walk(s,44);
+    // 首次移动后最近的剩余流星在西南，每 5 步走一格。
+    walk(s,5 * routes(ev.thief!)[SITES.meteor![2]] - 1);
     expect(ev.taken).toBe(2);
     walk(s,1);
-    expect(ev.taken).toBe(3);
+    expect(ev.taken).toBe(6);
     expect(map(s).out[0]?.treasure).toBe(100);
   });
 
@@ -267,15 +268,15 @@ describe("P9-B · 走廊", () => {
     const s = play(), ev = event(s,kind);
     expect(() => respond(s,4)).toThrow();
     leave(s);
-    map(s).patrol = cell(4,5);
+    map(s).patrol = PLATES[0];
     map(s).chase = 0;
     respond(s,4);
     expect(() => respond(s,4)).toThrow();
     expect(map(s).chase).toBeUndefined();
     expect(ev.diversion?.until).toBe(5);
-    go(s,cell(4,5)); walk(s,8);
+    go(s,PLATES[0]); walk(s,8);
     expect(s.players[0].alive).toBe(true);
-    expect(map(s).patrol).not.toBe(cell(4,5));
+    expect(map(s).patrol).not.toBe(PLATES[0]);
   });
 
   it("捉迷藏鬼只点一次名，柜内安全，站在路上的人倒下", () => {
@@ -295,8 +296,8 @@ describe("P9-B · 走廊", () => {
     const s = play();
     const ev = event(s,"mimic");
     leave(s);
-    ev.fake = cell(5,5);
-    go(s,cell(5,5)); walk(s,1);
+    ev.fake = TRANSFER;
+    go(s,TRANSFER); walk(s,1);
     expect(coop(s).chased).toBe(true);
     expect(map(s).out[0]?.downUntil).toBe(24);
   });
@@ -305,7 +306,7 @@ describe("P9-B · 走廊", () => {
     const s = play();
     leave(s); go(s,FINDS[2].at); walk(s,25);
     expect(coop(s).chased).toBe(true);
-    leave(s,1); go(s,FINDS[2].at,1); walk(s,6);
+    leave(s,1); go(s,FINDS[2].at,1); walk(s,routes(HOME)[FINDS[2].at]);
     action(s,{type:"carry"},1);
     expect(coop(s).carried).toBe(true);
     expect(map(s).stunnedUntil).toBe(11);
@@ -316,7 +317,7 @@ describe("P9-B · 走廊", () => {
     leave(s); go(s,FINDS[2].at); walk(s,25);
     const aid = () => action(s,{type:"gesture",kind:"aid"},1);
     expect(aid).toThrow();
-    leave(s,1); go(s,FINDS[2].at,1); walk(s,6);
+    leave(s,1); go(s,FINDS[2].at,1); walk(s,routes(HOME)[FINDS[2].at]);
     aid();
     expect(s.players[0]).toMatchObject({alive:true,inBed:false});
     expect(map(s).out[0]?.downUntil).toBeUndefined();

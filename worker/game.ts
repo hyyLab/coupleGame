@@ -2670,7 +2670,7 @@ export function applyAction(s: MatchState, id: string, a: ClientAction, now = s.
     if (s.duo) {
       for (const h of humans) seatDuo(s, h);
       s.status = "playing";
-      if (a.night) return beginNight(s, a.blind, a.p9, a.p9b);
+      if (a.night) return beginNight(s, a.blind, a.p9, a.p9b, a.p10);
       s.interLeft = DUO_WAVES[0];
       pushLog(s, "两人已入住，每人 80 金币。快升级床铺、建造防线！");
     } else startMatch(s);

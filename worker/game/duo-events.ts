@@ -1,8 +1,8 @@
 import {
-  BEATS, CHEST, EVENTS, GESTURES, HIDDEN, INCIDENTS, JOBS, PLATES, SITES, TRANSFER,
+  BEATS, EVENTS, GESTURES, INCIDENTS, JOBS,
   type Cooperation, type Incident, type NightEvent,
 } from "../../src/game/coop";
-import { adjacent, cell, HOME, nextCell, routes } from "../../src/game/explore";
+import { mapFor } from "../../src/game/explore";
 import type { ClientAction, DuoSeat, Explorer, MatchState, PlayerState } from "../../src/game/types";
 import { nextRand, pushLog } from "./shared";
 
@@ -46,8 +46,9 @@ function start(s: MatchState, c: Cooperation) {
     secret.code = Array.from({ length: 3 }, () => Math.floor(nextRand(s) * 3));
     ev.step = 0;
   }
-  if (kind === "meteor") ev.thief = cell(10, 3);
-  if (kind === "mimic") ev.fake = cell(10, 3);
+  const { patrolEnd } = mapFor(s.duo!.night!.explore!);
+  if (kind === "meteor") ev.thief = patrolEnd;
+  if (kind === "mimic") ev.fake = patrolEnd;
   c.event = ev;
   c.next = s.elapsed + 36;
   pushLog(s, EVENTS[kind][0] + " · " + duration + " 秒");
@@ -84,7 +85,7 @@ export function tickEvents(s: MatchState) {
     }
   } else if (s.elapsed >= c.inspectReady && out.every(r => r && !r.downUntil)
       && c.event?.kind !== "relay" && c.event?.kind !== "freeze") {
-    c.inspection = { at: s.elapsed + 6, cell: cell(5, 1) };
+    c.inspection = { at: s.elapsed + 6, cell: mapFor(n.explore!).warden };
     c.inspectReady = s.elapsed + 65;
     pushLog(s, "宿管查寝！所有人立即回床！");
   }
@@ -96,6 +97,7 @@ function gesture(s: MatchState, c: Cooperation, p: PlayerState, kind: keyof type
   if (!p.alive || !other?.connected || (!other.alive && kind !== "aid")) throw new Error("需要两位在线的守夜人");
   if (s.elapsed < c.ready[seat]) throw new Error("互动冷却中");
   const e = s.duo!.night!.explore!, team = s.duo!.team, d = s.dorms[0];
+  const { adjacent } = mapFor(e);
   const a = e.out[seat], b = e.out[seat ? 0 : 1];
   if (kind === "aid") {
     if (c.jobs[seat] !== "nurse" || !a || a.carry || a.hidden || !b?.downUntil || !adjacent(a.cell, b.cell)) {
@@ -158,7 +160,7 @@ export function coopAction(s: MatchState, p: PlayerState,
     const e = n.explore!, r = e.out[seat];
     if (!r || !p.alive || r.carry || r.hidden || ev.diversion) throw new Error("请在走廊使用，每次事件限一次");
     const food = ev.kind === "help";
-    const east = cell(10, 3), west = cell(0, 3);
+    const { routes, patrolEnd: east, patrolStart: west } = mapFor(e);
     const dist = routes(r.cell);
     ev.diversion = { cell: food || dist[east] > dist[west] ? east : west, until: s.elapsed + 5 };
     delete e.chase;
@@ -253,6 +255,7 @@ export function arrive(s: MatchState, seat: DuoSeat, r: Explorer) {
   const c = s.duo!.night!.coop;
   if (!c) return;
   const ev = c.event;
+  const { CHEST, HIDDEN, SITES } = mapFor(s.duo!.night!.explore!);
   const stash = (gold: number) => {
     r.treasure = (r.treasure ?? 0) + gold;
     pushLog(s, "宝物入包 · 回家可领 " + gold + " 金");
@@ -312,6 +315,7 @@ export function stepCoop(s: MatchState, step: number, hit: (i: DuoSeat, source: 
   const n = s.duo!.night!, c = n.coop;
   if (!c) return;
   const e = n.explore!, out = e.out, ev = c.event;
+  const { PLATES, TRANSFER, HOME, SITES, routes, nextCell } = mapFor(e);
   if (together(s) && out.every(r => r && !r.hidden && !r.carry && r.target === undefined)) {
     if (c.chest === "locked" && PLATES.every(at => out.some(r => r!.cell === at))) {
       c.chest = "open";

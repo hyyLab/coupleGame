@@ -6,9 +6,11 @@
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
  * --events 两端选职、送金、双人机关、查寝和默契暗选。加 --caught 故意躲柜被宿管抓到。
  * --explore 点格拾取、藏柜重连、追击、背起搭档并冲刺回家。
+ * --p10 双端大地图、组件升级、矿机离床产金与门耐久。
  * --loot 场景开四盒、搬塔、启动和进化奇物。与 --rescue 组合可继续到结算和重开。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
  */
+import { campus } from "../src/game/explore.ts";
 import { probe } from "./stress.mjs";
 import { reader } from "./replica.mjs";
 import { chromium } from "playwright-core";
@@ -21,6 +23,7 @@ const checkClassic = args.includes("--classic");
 const checkLoot = args.includes("--loot");
 const caught = args.includes("--caught");
 const checkEvents = args.includes("--events") || caught;
+const checkPolish = args.includes("--p10");
 const checkExplore = args.includes("--explore");
 const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
@@ -35,7 +38,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore", "--events", "--caught"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore", "--events", "--caught", "--p10"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -117,6 +120,22 @@ async function hallClick(c, x, y) {
   await c.canvas.click({ position });
 }
 
+async function overview(c) {
+  await c.page.locator(".map-overview").click();
+  await c.page.waitForFunction(h => {
+    const canvas = document.querySelector(".exploring canvas");
+    return canvas?.width === 640 && canvas.height === h;
+  }, campus.height);
+}
+async function mapClick(c, cell) {
+  const r = await c.canvas.boundingBox();
+  await c.canvas.click({position:{x:r.width*campus.px(cell)/640, y:r.height*campus.py(cell)/campus.height}});
+}
+function mines(c) {
+  return c.snapshot.dorms[0].buildings.reduce((sum, b) =>
+    sum + (b.kind === "mine" ? [4,9,15,22,30][b.level-1] : 0), 0);
+}
+
 async function verifyGame(a, b, matched, restart = false) {
   const both = [a, b];
   const previous = step;
@@ -143,7 +162,7 @@ async function verifyGame(a, b, matched, restart = false) {
     }
     pass();
   }
-  const picks = restart || checkNight ? [] : [0, 3];
+  const picks = restart || checkNight || checkPolish ? [] : [0, 3];
   step = "窄屏拖动不拾取，回中后轻点走向物品，到达才领取";
   const r = await b.canvas.boundingBox();
   await b.page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
@@ -173,7 +192,7 @@ async function verifyGame(a, b, matched, restart = false) {
   await until(() => both.every(c => c.inDorm && c.snapshot.pickLeft === 0));
   for (const c of both) {
     const n = c.snapshot.duo.night, d = c.snapshot.dorms[0], w = n.widths[n.room];
-    check(n.seats.every((t,i) => t.side === i && !t.carrying && !t.advanced) &&
+    check(n.explore?.p10 && n.seats.every((t,i) => t.side === i && !t.carrying && !t.advanced) &&
       n.neighbors.length === 2 && w >= 2 && w <= 5 && d.doorMaxHp === 1000 + (5 - w) * 100);
     let ice = 0;
     for (const [i, seat] of carried.entries()) {
@@ -218,12 +237,12 @@ async function events(host, guest) {
   step = "下床分踩左右机关，宿管广播，走廊中央只开一次";
   await guest.page.locator(".duo-skill").click();
   await Promise.all(both.map(c => c.page.locator(".leave-bed").click()));
-  await Promise.all(both.map(c => c.page.waitForFunction(() => document.querySelector(".exploring canvas")?.width === 464)));
-  await Promise.all([hallClick(host, 280, 260), hallClick(guest, 360, 260)]);
+  await Promise.all(both.map(overview));
+  await Promise.all(both.map((c,i) => mapClick(c, campus.PLATES[i])));
   await all(n => n.coop.chest === "open" && n.coop.inspection);
   await guest.page.getByText("宿管查寝！所有人立即回床！", {exact:true}).waitFor();
   await capture(guest.page, "inspection");
-  await hallClick(guest, 320, 180);
+  await mapClick(guest, campus.CHEST);
   await all(n => n.coop.chest === "taken" && n.explore.out[guest.seat]?.treasure === 260);
   pass();
   step = "两人在查寝前回床，金箱到账，搭档互动不挤压小屏";
@@ -274,23 +293,23 @@ async function explore(host, guest) {
   const runner = (c, who = guest) => map(c).out[who.seat];
   const coins = c => c.humans.find(p => p.id === guest.selfId).coins;
   const leave = c => c.page.locator(".leave-bed").click();
-  const at = (x,y) => y * 11 + x;
+  const { HOME, FINDS, LOCKERS, cell, lane } = campus;
   const screenFits = c => c.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 &&
     document.documentElement.scrollHeight <= innerHeight + 1);
 
-  step = "两端协商 P9，下床停产，点医务室沿通道走到才装包";
+  step = "两端协商 P10，下床只保留矿机收入，点医务室沿通道走到才装包";
   check(both.every(c => map(c)?.out.every(r => r === null)));
   const deltas = guest.deltas;
   await leave(guest);
-  await until(() => both.every(c => runner(c)?.cell === at(5,6)));
+  await until(() => both.every(c => runner(c)?.cell === HOME));
   await guest.page.locator(".explore-panel").waitFor();
-  await guest.page.waitForFunction(() => document.querySelector(".exploring canvas")?.width === 464);
+  await overview(guest);
   const start = coins(guest);
   const elapsed = guest.elapsed;
-  await hallClick(guest, 480, 300);
-  await until(() => both.every(c => runner(c)?.target === at(9,6) && runner(c).cell !== at(5,6) && !runner(c).bag.length));
+  await mapClick(guest, FINDS[3].at);
+  await until(() => both.every(c => runner(c)?.target === FINDS[3].at && runner(c).cell !== HOME && !runner(c).bag.length));
   await until(() => both.every(c => runner(c)?.bag[0] === 3));
-  check(both.every(c => coins(c) === start && c.elapsed > elapsed && !c.inDorm));
+  check(both.every(c => coins(c) === start + (c.elapsed - elapsed) * mines(c) && c.elapsed > elapsed && !c.inDorm));
   check(await screenFits(guest));
   await capture(guest.page, "explore-bag");
   pass();
@@ -305,7 +324,7 @@ async function explore(host, guest) {
   step = "点柜子躲藏，刷新恢复藏身位置，窄屏仍可操作";
   await leave(guest);
   await guest.page.locator(".hide").click();
-  await until(() => both.every(c => runner(c)?.hidden && runner(c).cell === at(5,4)));
+  await until(() => both.every(c => runner(c)?.hidden && runner(c).cell === LOCKERS[3]));
   const before = guest.welcomes, id = guest.selfId;
   await guest.page.reload();
   await guest.page.locator(".explore-panel").waitFor();
@@ -315,18 +334,18 @@ async function explore(host, guest) {
   check(await screenFits(guest));
   await capture(guest.page, "explore-hidden");
   await guest.page.setViewportSize({ width:390, height:844 });
-  await until(() => map(guest).patrol === at(9,3), 20000);
+  await until(() => map(guest).patrol === cell(campus.COLS-2,lane), 20000);
   check(both.every(c => runner(c).hidden && map(c).chase === undefined));
   pass();
 
   step = "出柜取邻居宿舍物资，巡逻鬼发现并追击，倒地保留背包";
   await guest.page.locator('[data-site="2"]').click();
   await until(() => both.every(c => runner(c)?.bag[0] === 2));
-  const waiting = coins(guest);
+  const waiting = coins(guest), left = guest.elapsed;
   await until(() => both.every(c => map(c).chase === guest.seat), 20000);
   await capture(guest.page, "explore-chase");
   await until(() => both.every(c => runner(c)?.downUntil && runner(c).bag[0] === 2));
-  check(both.every(c => coins(c) === waiting && !c.humans.find(p => p.id === id).alive));
+  check(both.every(c => coins(c) >= waiting && coins(c) <= waiting + (c.elapsed-left)*mines(c) && !c.humans.find(p => p.id === id).alive));
   pass();
 
   step = "搭档离床接近，背起后同步慢行，一次冲刺把人和物资带回";
@@ -337,7 +356,7 @@ async function explore(host, guest) {
   await until(() => both.every(c => runner(c,host)?.carry));
   await capture(host.page, "explore-carry");
   await host.page.locator(".go-home").click();
-  await until(() => both.every(c => runner(c,host)?.cell === at(1,5) && runner(c)?.cell === at(1,5)));
+  await until(() => both.every(c => runner(c,host)?.cell === campus.nextCell(FINDS[2].at,HOME) && runner(c)?.cell === runner(c,host).cell));
   await host.page.locator(".sprint").click();
   await until(() => both.every(c => runner(c,host)?.carry?.burst > 0));
   await until(() => both.every(c => c.inDorm && map(c).out.every(r => !r)));
@@ -348,6 +367,85 @@ async function explore(host, guest) {
   await recorded(host, "carry");
   await guest.page.locator(".upgrade-bed").click();
   await until(() => both.every(c => c.bedLevel === 2));
+  pass();
+}
+
+async function polish(host, guest) {
+  const both = [host, guest], kit = c => c.snapshot.duo.night.explore.p10;
+  const d = c => c.snapshot.dorms[0], wallet = c => c.humans.find(p => p.id === guest.selfId).coins;
+  const page = guest.page;
+  step = "双端门价与 +350 一致，首盒必得共享奇物";
+  const hp = host.doorHp;
+  await host.page.locator(".upgrade-door").filter({hasText:"+350"}).click();
+  await until(() => both.every(c => c.doorHp === hp + 350 && d(c).doorMaxHp === hp + 350));
+  await page.getByRole("button",{name:"看门"}).click();
+  await sleep(150);
+  const position = await guest.canvas.evaluate(c => {
+    const r = c.getBoundingClientRect();
+    return {x:r.width*(.5+90/c.width), y:r.height*135/c.height};
+  });
+  await guest.canvas.click({position});
+  await page.locator(".open-supply").click();
+  await until(() => both.every(c => Object.values(kit(c).levels).includes(1)));
+  const key = Object.keys(kit(host).levels).find(k => kit(host).levels[k]);
+  check(kit(guest).levels[key] === 1);
+  pass();
+  step = "首趟引导、拖动不走路、跟随和全图、医务室回床才给组件";
+  await page.locator(".leave-bed").click();
+  await page.locator('[data-site="3"][data-guide="true"]').waitFor();
+  await page.waitForFunction(() => document.querySelector(".exploring canvas")?.width < 640);
+  const rect = await guest.canvas.boundingBox();
+  const startX = rect.x + rect.width/2, startY = rect.y + rect.height/2;
+  await page.mouse.move(startX,startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 100,startY + 30,{steps:8});
+  await page.mouse.up();
+  await sleep(300);
+  check(both.every(c => {
+    const r = c.snapshot.duo.night.explore.out[guest.seat];
+    return r.cell === campus.HOME && r.target === undefined;
+  }));
+  await page.locator(".map-follow").click();
+  await overview(guest);
+  await mapClick(guest,campus.FINDS[3].at);
+  await page.locator('.go-home[data-guide="true"]').waitFor();
+  check(both.every(c => !kit(c).parts));
+  await capture(page,"components");
+  await page.locator(".go-home").click();
+  await until(() => both.every(c => c.inDorm && kit(c).parts === 1));
+  pass();
+  step = "房主用搭档带回的组件升级，刷新保留等级，已完成引导不重复";
+  await host.page.locator(".night-mirror").click();
+  await host.page.locator('[data-relic="'+key+'"]').click();
+  await until(() => both.every(c => kit(c).levels[key] === 2 && !kit(c).parts));
+  await host.page.locator(".dismiss").click();
+  const before = guest.welcomes;
+  await page.reload();
+  await guest.canvas.waitFor();
+  await until(() => guest.welcomes > before && kit(guest).levels[key] === 2);
+  await page.locator(".night-mirror").click();
+  await page.locator(".relic-list").filter({hasText:"Lv2"}).waitFor();
+  await capture(page,"relics");
+  await page.locator(".dismiss").click();
+  pass();
+  step = "建造矿石机后下床产金，守家提示双端可见";
+  const build = async (slot, kind) => {
+    await page.locator(".night-layout").click();
+    await page.locator('[data-cell="'+slot+'"]').click();
+    await page.locator(".build-option-"+kind+":enabled").click({timeout:35000});
+    await until(() => both.every(c => d(c).buildings.some(b => b.kind === kind)));
+  };
+  await build(9,"console");
+  await build(10,"mine");
+  await page.locator(".leave-bed").click();
+  await page.locator(".explore-panel").waitFor();
+  check(await page.locator('[data-guide="true"]').count() === 0);
+  await host.page.locator(".sortie[data-safe=false]").waitFor();
+  const start = guest.elapsed, gold = wallet(guest);
+  await until(() => both.every(c => c.elapsed >= start + 2));
+  check(both.every(c => wallet(c) === gold + mines(c)*(c.elapsed-start) && c.deltas > 10 && !c.errors));
+  await page.locator(".go-home").click();
+  await until(() => both.every(c => c.inDorm));
   pass();
 }
 
@@ -771,6 +869,7 @@ async function run(browser, origin) {
   await capture(guest.page, "game");
   pass();
 
+  if (checkPolish) return polish(host, guest);
   if (checkEvents) return events(host, guest);
   if (checkNight) return defend(host, guest);
   if (checkExplore) return explore(host, guest);

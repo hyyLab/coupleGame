@@ -1,3 +1,4 @@
+import { legacy, campus } from "../src/game/explore";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Replica, applyDelta, makeDelta, receivedEvents } from "../src/game/wire";
 import { COUNTDOWN_MS, EMPTY_RESET_MS, GameRoom, GRACE_MS, LOGIC_TICK_MS, MOVE_SYNC_MS } from "../worker/game-room";
@@ -296,7 +297,7 @@ describe("Durable Object 房间生命周期", () => {
       await room.alarm();
     }
     await send(room, a, { type:"leave-bed" });
-    await send(room, a, { type:"explore-move", cell:75 });
+    await send(room, a, { type:"explore-move", cell:legacy.FINDS[3].at });
     const replica = new Replica();
     await send(room, b, { type:"resync" });
     replica.accept(JSON.parse(b.sent.at(-1)!));
@@ -352,6 +353,50 @@ describe("Durable Object 房间生命周期", () => {
     expect(game.eventSecret).toBeUndefined();
   });
 
+  it.each([true,false])("P10 需双方协商，旧端接管时保包、撤销旧目标并切回小图 %s", async both => {
+    const state = new FakeState();
+    const room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const connect = (modern: boolean) => room.fetch(new Request("https://room.internal/ws?night=1&walk=1&blind=1&p9=1&p9b=1" +
+      (modern ? "&p10=1" : ""), {
+      headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + crypto.randomUUID() },
+    }));
+    await connect(true);
+    await connect(both);
+    const [a,b] = state.sockets;
+    await start(room);
+    const map = () => lastState(a).duo!.night!.explore!;
+    expect(!!map().p10).toBe(both);
+    if (!both) return;
+    await send(room,a,{type:"check-in",room:"loft"});
+    for (let i=0; i<20 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    await send(room,a,{type:"leave-bed"});
+    await send(room,a,{type:"explore-move",cell:campus.FINDS[3].at,wide:true});
+    for (let i=0; i<7; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    expect(map().out[0]?.bag).toEqual([3]);
+    await send(room,a,{type:"explore-move",cell:campus.HOME,wide:true});
+    await send(room,b,{type:"leave"});
+    await connect(false);
+    expect(lastState(a).duo!.night!.coop).toBeDefined();
+    expect(map().p10).toBeUndefined();
+    expect(map().out[0]?.target).toBeUndefined();
+    expect(map().out[0]?.bag).toEqual([3]);
+    expect(legacy.walkable(map().out[0]!.cell)).toBe(true);
+    await send(room,a,{type:"explore-move",cell:legacy.HOME});
+    for (let i=0; i<10 && map().out[0]; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    expect(map().out[0]).toBeNull();
+    expect(lastState(a).players[0].coins).toBeGreaterThanOrEqual(190);
+  });
+
   it("P9 双断暂停与休眠重建，重连不能补走离线的时间", async () => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);
@@ -371,7 +416,7 @@ describe("Durable Object 房间生命周期", () => {
       await room.alarm();
     }
     await send(room, a, { type:"leave-bed" });
-    await send(room, a, { type:"explore-move", cell:75 });
+    await send(room, a, { type:"explore-move", cell:legacy.FINDS[3].at });
     for (const ws of [a,b]) {
       state.closeSocket(ws);
       await room.webSocketClose(ws as unknown as WebSocket);
@@ -380,11 +425,11 @@ describe("Durable Object 房间生命周期", () => {
     const restored = new GameRoom(state as unknown as DurableObjectState);
     await connect(restored, 0);
     const ws = state.sockets[0];
-    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:71, target:75 });
+    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:legacy.HOME, target:legacy.FINDS[3].at });
     vi.advanceTimersByTime(200);
     await restored.alarm();
     expect(lastState(ws).elapsed).toBe(0);
-    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:60, target:75, bag:[] });
+    expect(lastState(ws).duo?.night?.explore?.out[0]).toMatchObject({ cell:legacy.TRANSFER, target:legacy.FINDS[3].at, bag:[] });
   });
 
   it("新版全量与增量端协商选房，休眠后拾取和床位保持一致", async () => {

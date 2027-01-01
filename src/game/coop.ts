@@ -1,5 +1,6 @@
-import { cell, BAG_LIMIT } from "./explore";
-import type { DuoNight, DuoSeat } from "./types";
+import { BAG_LIMIT } from "./explore";
+import { duoIncome, mineRate } from "./duo";
+import type { DormState, DuoState, DuoNight, DuoSeat } from "./types";
 
 export const JOBS = {
   engineer: ["工程师", "建造金币八五折，自己的维修站快 50%"],
@@ -23,7 +24,7 @@ export const INCIDENTS = {
   red: ["红月降临", "猛鬼伤害提高 20%。中路两只宝箱，每只带回 200 金。捉迷藏鬼会在倒数 4 秒时点名，提前躲柜或回家！"],
   meteor: ["幸运流星雨", "走廊落下三颗星，每颗带回 100 金。小偷鬼也在捡，先到先得！"],
   help: ["邻居求救", "出门可往东扔一次夜宵引开贪吃鬼，再赶到西侧走廊救邻居，换 10 秒双倍射速。"],
-  leak: ["宿舍漏水", "床上收入减半。两人在床各做一步排水，完成得 15 电。"],
+  leak: ["宿舍漏水", "卧床收益减半。两人在床各做一步排水，完成得 15 电。"],
   mimic: ["真假搭档", "冒牌搭档会追人，碰到就倒地。灵媒可以识破它。"],
   freeze: ["时间冻结", "进攻的鬼和巡逻鬼停止行动，趁机去开宝箱！"],
   auction: ["午夜拍卖", "两人在床，各付 60 金。同意同一件才成交，可改选。"],
@@ -38,13 +39,6 @@ export const CHALLENGES = {
 export const EVENTS = { ...INCIDENTS, ...CHALLENGES };
 export type Incident = keyof typeof INCIDENTS;
 export type EventKind = keyof typeof EVENTS;
-export const PLATES = [cell(4, 5), cell(6, 5)];
-export const CHEST = cell(5, 3), HIDDEN = cell(5, 0), TRANSFER = cell(5, 5);
-const west = cell(2, 3), east = cell(8, 3);
-export const SITES: Partial<Record<EventKind, number[]>> = {
-  outage: [east], red: [west, east], meteor: [cell(2, 1), cell(8, 5), cell(2, 5)],
-  help: [west], vault: [cell(5, 2)], relay: [west],
-};
 export const BEATS = [4, 7, 10, 13];
 export const SYMBOLS = ["月", "星", "心"];
 export interface NightEvent {
@@ -91,4 +85,11 @@ export function price<T extends { cost: number }>(item: T, n: DuoNight | undefin
 export function income(base: number, n: DuoNight | undefined, seat: DuoSeat) {
   const rate = base + (n?.coop?.jobs[seat] === "merchant" ? 2 : 0);
   return n?.coop?.event?.kind === "leak" ? Math.round(rate * 5) / 10 : rate;
+}
+
+// P10 矿石机独立于床产出，不随离床、漏水或职业变化。开花奖励由战斗秒另发。
+export function personalRate(d: DormState, duo: DuoState, seat: DuoSeat, inBed: boolean) {
+  const n = duo.night;
+  const direct = n?.explore?.p10 ? mineRate(d) : 0;
+  return direct + (inBed ? income(duoIncome(d, duo) - direct, n, seat) : 0);
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { supplyHit } from "../src/game/duo";
 import { DuoCamera } from "../src/game/duoCamera";
+import { campus } from "../src/game/explore";
 import { exploreHit } from "../src/game/exploreArt";
 import { hallHit } from "../src/game/hallArt";
 import { padsFor } from "../src/game/sceneFeedback";
@@ -61,6 +62,24 @@ describe("拖动画布", () => {
     view.down(touch(100,100));
     view.drag(touch(200,100),rect);
     expect(view.left).toBeLessThan(320 - view.width / 2);
+  });
+  it.each([[320,138],[376,389],[920,580]])("%ix%i 大地图跟随、拖动、全图与点击共用投影", (w,h) => {
+    const view = new DuoCamera();
+    view.resize(w,h,false,false,campus.height);
+    expect(w / view.width * 40).toBeGreaterThan(33);
+    view.follow(40,60);
+    expect([view.left,view.top]).toEqual([0,0]);
+    view.down(touch(100,100));
+    view.drag(touch(-1000,-1000),rect);
+    expect(view.up(touch(-1000,-1000),rect)).toBeUndefined();
+    view.follow(40,60);
+    expect([view.left,view.top]).toEqual([640-view.width,campus.height-view.height]);
+    view.resize(w,h,false,true,campus.height);
+    expect([view.width,view.height]).toEqual([640,440]);
+    for (let i=0;i<campus.COLS*campus.MAP.length;i++) {
+      const hit = exploreHit(campus.px(i),campus.py(i),campus);
+      expect(hit && campus.cell(hit.x,hit.y)).toBe(campus.walkable(i) ? i : null);
+    }
   });
   it("放大后的竖屏能看到门旁盲盒，热区不占门、第一排或音效按钮", () => {
     const view = new DuoCamera();

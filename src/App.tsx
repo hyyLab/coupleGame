@@ -4,7 +4,7 @@ import { useFirstNight } from "./components/useFirstNight";
 import { MoonRoom } from "./components/MoonRoom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameScene } from "./game/GameScene";
-import { cell } from "./game/explore";
+import { mapFor } from "./game/explore";
 import { DUO_MAP, duoFloor, DUO_LAYOUT, HALL_GATES, SUPPLY } from "./game/duo";
 import { DuoMatch } from "./components/DuoMatch";
 import { RoomClient, queueMatch, type ConnState } from "./game/client";
@@ -514,7 +514,7 @@ export default function App() {
     if (!s || s.status !== "playing") return;
     const n = s.duo?.night;
     if (n?.explore && me && n.explore.out[me.duoSeat!]) {
-      if (alive && !n.explore.out[me.duoSeat!]?.carry?.burst) act({ type: "explore-move", cell: cell(x, y) });
+      if (alive && !n.explore.out[me.duoSeat!]?.carry?.burst) act({ type: "explore-move", cell: mapFor(n.explore).cell(x, y), wide: !!n.explore.p10 });
       return;
     }
     if (n?.widths && inPickPhase && me && alive) {

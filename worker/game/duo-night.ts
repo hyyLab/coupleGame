@@ -1,14 +1,14 @@
 import { buildingMaxHp, PLAYER_SPEED } from "../../src/game/catalog";
 import {
   BOXES, BOX_RECOVERY, DUO_LAYOUT, DUO_WAVES, MIRROR_CD, MIRROR_DURATION, MIRRORS, MODS, PICK_LIMIT, PICK_SECONDS, ROOMS,
-  ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, hallCell, roomPlan,
+  ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, RELICS, RELIC_KEYS, RELIC_MAX, hallCell, roomPlan,
 } from "../../src/game/duo";
 import type { ClientAction, DuoNight, DuoSeat, HallItem, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
 import { price } from "../../src/game/coop";
 import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -17,7 +17,7 @@ export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false
   };
   const n = s.duo!.night;
   if (blind) n.blind = true;
-  if (blind && p9) n.explore = newExplore();
+  if (blind && p9) n.explore = newExplore(p9b && p10);
   if (n.explore && p9b) {
     n.coop = { jobs: ["guardian", "medium"], next: 18, round: 0, inspectReady: 1, chest: "locked", ready: [0, 0] };
     s.eventSecret = { pool: [] };
@@ -305,6 +305,18 @@ function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
     n.mirror = 1;
     reward += " + " + MIRRORS[1];
   }
+  const kit = n.explore?.p10;
+  if (kit && (index === 0 || index === 2)) {
+    const pool = RELIC_KEYS.filter(key => !kit.levels[key]);
+    if (pool.length) {
+      const key = pool[Math.floor(nextRand(s) * pool.length)];
+      kit.levels[key] = 1;
+      reward += " + " + RELICS[key].name;
+    } else {
+      d.lightning += 5;
+      reward += " + 5 电";
+    }
+  }
   if (index === 3) reward += " + " + mod(s, n);
   return reward;
 }
@@ -334,6 +346,17 @@ export function useNight(s: MatchState, p: PlayerState, a: ClientAction) {
     seat.boxes++;
     if (index === BOXES.length - 1) seat.nextBoxAt = s.elapsed + BOX_RECOVERY;
     pushLog(s, p.name + " 打开" + (n.blind ? "补给盒" : box.name) + "，获得" + seat.prize);
+    return;
+  }
+  if (a.type === "upgrade-relic") {
+    const kit = n.explore?.p10;
+    if (!kit || !RELIC_KEYS.includes(a.relic)) throw new Error("本局没有这件奇物");
+    const level = kit.levels[a.relic];
+    if (!level || level >= RELIC_MAX || level !== a.expectedLevel) throw new Error("请确认奇物等级");
+    if (kit.parts < level) throw new Error("组件不足，探索带回物资可得");
+    kit.parts -= level;
+    kit.levels[a.relic]++;
+    pushLog(s, p.name + " 将" + RELICS[a.relic].name + "升至 Lv" + (level + 1));
     return;
   }
   if (!n.mirror) throw new Error("请先获得绯枝铃");
