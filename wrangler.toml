@@ -2,6 +2,11 @@ name = "couplegame-api"
 main = "worker/index.ts"
 compatibility_date = "2026-12-15"
 
+# 国内可直连的自定义域名（Cloudflare 免费版代理）；zone 托管在同一账号。
+routes = [
+  { pattern = "hyylab.dpdns.org", custom_domain = true }
+]
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "GameRoom"
