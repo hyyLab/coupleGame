@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyAction, createMatch, normalizeMatchState, syncMovement, tick } from "../worker/game";
 import { BATTLE, BOSS_AT, BOSS_LIFE, GOODS, PREP, REST, evolved, interest, refund, stock } from "../src/game/run";
-import { DUO_LAYOUT } from "../src/game/duo";
+import { DUO_LAYOUT, duoFloor, freeFloor, occupied, fixtureAt } from "../src/game/duo";
 import { personalRate } from "../src/game/coop";
 import { campus } from "../src/game/explore";
 import type { ClientAction, MatchState } from "../src/game/types";
@@ -237,6 +237,51 @@ describe("P12 集市和结算", () => {
     expect(evolved(r,d)).toBe(false);
     d.buildings[0].level=5;
     expect(evolved(r,d)).toBe(true);
+  });
+
+  it("新局商店成品跳过奇物，最后一格竞争失败不锁货、不扣款、不占编号", () => {
+    // 正常货架里找一份可负担的成品。
+    let s = room(1,false,true,true);
+    for (let seed=2; !s.duo!.run!.shops[0].offers.includes("rig") && seed<100; seed++)
+      s = room(seed,false,true,true);
+    const duo=s.duo!, d=s.dorms[0], n=duo.night!, shop=duo.run!.shops[0];
+    const slot=shop.offers.indexOf("rig");
+    expect(slot).toBeGreaterThanOrEqual(0);
+    act(s,{type:"night-box",expected:0});
+    expect(refund(d.buildings[0])).toEqual({cost:0,bolt:0});
+    const floor=duoFloor(duo), free=freeFloor(d,duo);
+    expect(free.length+occupied(d,n)).toBe(floor.length);
+    const action={type:"market",op:"buy",revision:shop.revision,slot} as const;
+    const full=structuredClone(s);
+    full.dorms[0].buildings.push(...free.map((cell,i)=>({...d.buildings[0],...cell,id:"existing-"+i})));
+    const before=structuredClone(full);
+    expect(()=>act(full,action)).toThrow("满");
+    expect(full).toEqual(before);
+    act(s,action);
+    const rig=d.buildings[1];
+    expect(rig.kind).toBe("mine");
+    expect(fixtureAt(n,floor.findIndex(c=>c.x===rig.x && c.y===rig.y))).toBeUndefined();
+    expect(refund(rig)).toEqual({cost:97,bolt:0});
+  });
+
+  it("八波守夜后第四盒仍是终点，重开才重新安放", () => {
+    const match=Array.from({length:8},(_,i)=>simulate(i+1,"fire")).find(g=>
+      g.win && g.s.players[0].inBed && g.s.duo!.night!.seats[0].boxes===4);
+    expect(match).toBeDefined();
+    const s=match!.s;
+    const fixtures=structuredClone(s.duo!.night!.fixtures);
+    act(s,{type:"endless"});
+    advance(s,21);
+    expect(()=>act(s,{type:"night-box",expected:4})).toThrow("已开完");
+    expect(s.duo!.night!.fixtures).toEqual(fixtures);
+    s.dorms[0].bedHp=0;
+    advance(s,1);
+    act(s,{type:"restart"});
+    for (const p of s.players) p.ready=true;
+    act(s,{type:"start",night:true,blind:true,p9:true,p9b:true,p10:true,p12:true,mix:true,field:true});
+    expect(s.duo!.night!.fixtures).toEqual({});
+    expect(s.duo!.night!.seats.map(t=>t.boxes)).toEqual([0,0]);
+    expect(s.duo!.run!.expedition).toMatchObject({active:0,queued:0,receipts:[null,null]});
   });
 
   it("利息整百取整且封顶", () => {

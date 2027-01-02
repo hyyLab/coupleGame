@@ -1,9 +1,9 @@
 import Phaser from "phaser";
 import { buildingStats } from "./catalog";
-import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, SUPPLY, supplyHit } from "./duo";
+import { DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, SUPPLY, supplyHit, BOXES } from "./duo";
 import type { SceneSelection } from "./GameScene";
-import type { Building, GhostState, PublicMatchState } from "./types";
-import { paintChest, paintHelper, paintPlum } from "./nightArt";
+import type { Building, Fixture, GhostState, PublicMatchState } from "./types";
+import { paintChest, paintFixture, paintHelper, paintPlum } from "./nightArt";
 import { PaintClock, paintRate, refreshRate } from "./refresh";
 import { DuoCamera } from "./duoCamera";
 import { HallActors, hallHit, paintHall } from "./hallArt";
@@ -78,6 +78,8 @@ export class DuoStage {
   private sampling = 0;
   private clock = new PaintClock();
   private nextBoxAt = 0;
+  private finished = false;
+  private fixtures: (Fixture | undefined)[] = [];
   private notice = "";
   private noticeUntil = 0;
   private gestureAt = -Infinity;
@@ -214,6 +216,11 @@ export class DuoStage {
       const map = exploring ? mapFor(n!.explore!) : undefined;
       const switched = inHall !== !!this.hall || map !== this.outside?.map;
       this.nextBoxAt = seat === undefined ? 0 : n?.seats[seat].nextBoxAt ?? 0;
+      this.finished = seat !== undefined && !!n?.fixtures && n.seats[seat].boxes >= BOXES.length;
+      if (n?.fixtures !== this.state?.duo?.night?.fixtures) {
+        this.fixtures = [];
+        if (n?.fixtures) for (const key of Object.keys(n.fixtures) as Fixture[]) this.fixtures[n.fixtures[key]!] = key;
+      }
       if (switched || (!inHall && n?.room && (n.room !== this.state?.duo?.night?.room ||
         n.widths?.[n.room] !== this.state?.duo?.night?.widths?.[n.room]))) {
         const bg = this.scene.textures.get(backdrop) as Phaser.Textures.CanvasTexture;
@@ -331,7 +338,7 @@ export class DuoStage {
     if (this.outside || this.hall) {
       if (this.outside) {
         const seat = s.players.find(p => p.id === this.selfId)!.duoSeat!;
-        this.outside.draw(c, s.duo!.night!.explore!, seat, s.elapsed, now, reduced, this.frame.bind(this), s.duo!.night!.coop);
+        this.outside.draw(c, s.duo!.night!.explore!, seat, s.elapsed, now, reduced, this.frame.bind(this), s.duo!.night!.coop, s.duo!.run?.cache?.site);
       } else this.hall!.draw(c, s, now, reduced, this.selfId, this.frame.bind(this));
       c.restore();
       this.canvas.refresh();
@@ -399,16 +406,19 @@ export class DuoStage {
     if (n?.blind && s.status === "playing") {
       const { x, y, width, height } = SUPPLY;
       const rest = this.nextBoxAt - s.elapsed;
-      c.drawImage(this.frame(rest > 0 ? "supply-wait" : "supply", width, height, p => {
+      c.drawImage(this.frame(this.finished ? "supply-done" : rest > 0 ? "supply-wait" : "supply", width, height, p => {
         panel(p, 2, 2, 60, 52, ink, 6);
         panel(p, 4, 4, 56, 48, "#834261", 5);
         panel(p, 6, 6, 52, 44, "#492d55", 4);
-        if (rest <= 0) label(p, width / 2, height / 2 + 14, "开盲盒", gold, 11);
+        if (this.finished) {
+          label(p, width / 2, height / 2 + 14, "已完 4/4", mint, 11);
+          p.globalAlpha = .45;
+        } else if (rest <= 0) label(p, width / 2, height / 2 + 14, "开盲盒", gold, 11);
         p.translate(14, 5);
         paintChest(p);
       }), x - width / 2, y - height / 2);
-      if (rest <= 0) star(c, x + 19, y - 14 + Math.round(2 * Math.sin(time / 300)), 3, gold);
-      else label(c, x, y + 14, rest + "s", gold, 11);
+      if (!this.finished && rest <= 0) star(c, x + 19, y - 14 + Math.round(2 * Math.sin(time / 300)), 3, gold);
+      else if (!this.finished) label(c, x, y + 14, rest + "s", gold, 11);
     }
     this.drawPads(c, s, time);
     this.drawBed(c, s, time);
@@ -495,6 +505,14 @@ export class DuoStage {
       if (!selected && (x < this.view.left - 36 || x > this.view.left + this.view.width + 36 ||
           y < this.view.top - 36 || y > this.view.top + this.view.height + 36)) continue;
       const b = this.buildings[i];
+      const key = this.fixtures[i];
+      if (key) {
+        const n = s.duo!.night!;
+        const rank = key === "mirror" ? n.mirror : n.explore!.p10!.levels[key];
+        c.drawImage(this.frame("relic-" + key + rank, 40, 40, p => paintFixture(p, key, rank)), x-20, y-20);
+        if (selected) focus(c, x, y, 21, 21, gold);
+        continue;
+      }
       if (b) this.drawTower(c, b, x, y, time, s.duo!.team.rapidUntil > s.elapsed);
       else if (s.duo?.night) {
         c.drawImage(this.frame("floor", 40, 42, p => {

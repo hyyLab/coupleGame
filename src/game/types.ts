@@ -271,6 +271,8 @@ export interface NightSeat {
   pickups: number;
   boxes: number;
   nextBoxAt?: number;
+  /** 是否额外需要铃的格位，在上一盒成交或入住时确定。 */
+  bell?: boolean;
   prize?: string;
 }
 export interface NeighborRoom {
@@ -283,6 +285,8 @@ export interface NeighborRoom {
 export interface Explorer {
   cell: number;
   target?: number;
+  /** 预选路线只在抵达原目标后返程，途中改道或遇险取消。 */
+  returnTrip?: boolean;
   bag: number[];
   treasure?: number;
   hidden?: boolean;
@@ -303,7 +307,10 @@ export interface ExploreState {
   taken: number;
 }
 
+export type Fixture = Relic | "mirror";
 export interface DuoNight {
+  /** 双端 field 局按地板下标定位。被动等级与铃的形态沿用原字段。 */
+  fixtures?: Partial<Record<Fixture, number>>;
   coop?: Cooperation;
   explore?: ExploreState;
   neighbors?: NeighborRoom[];
@@ -335,11 +342,12 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean; mix?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean; mix?: boolean; field?: boolean }
   | { type: "job"; job: Job }
   | { type: "gesture"; kind: Gesture; building?: string }
   | { type: "event"; at: number; value: number; step?: number }
-  | { type: "leave-bed" | "carry" | "sprint" }
+  | { type: "leave-bed"; site?: number }
+  | { type: "carry" | "sprint" }
   | { type: "explore-move"; cell: number; wide?: boolean }
   | { type: "spectate"; dormId: string | null }
   // 旧版指令不带等级。双人守夜强制比较玩家点按时看到的等级。

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { sortie, firstStop } from "../src/game/sortie";
-import { campus, legacy } from "../src/game/explore";
+import { room } from "./run-sim";
+import { closeLedger } from "../worker/game/run";
+import { sortie, firstStop, routeOptions } from "../src/game/sortie";
+import { ARMOR, SALVO, campus, legacy } from "../src/game/explore";
 const { FINDS, HOME, LOCKERS, cell, walkable, MAP, COLS, adjacent } = legacy;
 import type { ClientAction, MatchState } from "../src/game/types";
 import { applyAction, autoAssignDorm, createMatch, normalizeMatchState, releaseSeats, syncMovement, tick } from "../worker/game";
@@ -366,5 +368,105 @@ describe("P10 · 扩大地图与组件", () => {
     }
     expect(map(s).out).toEqual([null,null]);
     expect(map(s).p10!.parts).toBe(Number(rescue));
+  });
+});
+
+describe("实物局 · 路线预览、往返与交货",()=>{
+  const trip=(s:MatchState,site:number,id="a")=>act(s,{type:"leave-bed",site},id);
+  it("预览按实际走距和职业估时，非法目标拒绝离床，改道取消自动返程",()=>{
+    const s=room(7,false,true,true);
+    const routes=()=>routeOptions({...s,countdown:0,matched:false},0);
+    const normal=routes();
+    expect(normal[0].seconds).toBeGreaterThan(normal[3].seconds);
+    expect(normal[1]).toMatchObject({bolt:20,parts:2,tactics:ARMOR,wave:1,late:false});
+    s.duo!.night!.coop!.jobs[0]="scout";
+    expect(routes()[1].seconds).toBeLessThan(normal[1].seconds);
+    s.interLeft=2;
+    expect(routes()[0]).toMatchObject({wave:2,late:true});
+    const before=structuredClone(s);
+    for(const i of [-1,4,1.2,NaN]) expect(()=>trip(s,i)).toThrow("路线");
+    expect(s).toEqual(before);
+    trip(s,0);
+    go(s,campus.LOCKERS[3]);
+    walk(s,6);
+    expect(map(s).out[0]).toMatchObject({hidden:true,bag:[]});
+    expect(map(s).out[0]?.returnTrip).toBeUndefined();
+    go(s,campus.FINDS[3].at);
+    walk(s,7);
+    expect(map(s).out[0]?.target).toBeUndefined();
+    expect(()=>trip(room(1),1)).toThrow("路线");
+  });
+  it.each([0,1,2,3])("地点 %i 拿到后不提前入账，重连自动返程只发一次",site=>{
+    let s=room(7,false,true,true);
+    map(s).stunnedUntil=10;
+    const d=s.dorms[0];
+    d.doorHp-=60;
+    const option=routeOptions({...s,countdown:0,matched:false},0)[site];
+    trip(s,site);
+    const steps=campus.routes(campus.HOME)[campus.FINDS[site].at];
+    walk(s,steps);
+    expect(map(s).out[0]).toMatchObject({bag:[site],target:campus.HOME});
+    expect(s.duo!.run!.expedition).toEqual({queued:0,active:0,receipts:[null,null]});
+    expect([s.players[0].coins,d.lightning,map(s).p10!.parts]).toEqual([160,0,0]);
+    s=normalizeMatchState(JSON.parse(JSON.stringify(s)))!;
+    walk(s,steps);
+    const r=s.duo!.run!, exp=r.expedition!;
+    expect(exp.receipts[0]).toMatchObject({gold:option.gold,parts:option.parts,bolt:option.bolt,
+      fixed:site===3 ? 60 : 0,tactics:option.tactics,wave:1});
+    expect([s.players[0].coins,s.dorms[0].lightning,r.crystals]).toEqual([160+option.gold,option.bolt,option.parts]);
+    const home=structuredClone(s);
+    expect(()=>trip(s,site,"b")).toThrow("路线");
+    expect(s).toEqual(home);
+    act(s,{type:"summon",wave:1});
+    expect(exp).toMatchObject({queued:0,active:option.tactics});
+    closeLedger(s,false);
+    expect(exp.active).toBe(0);
+  });
+  it("双端同时出发只领一份，抢开后才回家则延至下一波",()=>{
+    const s=room(7,false,true,true), exp=s.duo!.run!.expedition!;
+    map(s).stunnedUntil=20;
+    trip(s,0); trip(s,0,"b"); walk(s,30);
+    expect(map(s).out).toEqual([null,null]);
+    expect(exp.receipts.filter(Boolean)).toHaveLength(1);
+    expect(exp.queued).toBe(SALVO);
+    trip(s,1);
+    act(s,{type:"summon",wave:1},"b");
+    walk(s,30);
+    expect(exp).toMatchObject({active:SALVO,queued:ARMOR});
+    expect(exp.receipts[0]?.wave).toBe(2);
+    closeLedger(s,true);
+    act(s,{type:"summon",wave:2});
+    expect(exp).toMatchObject({active:ARMOR,queued:0});
+  });
+  it("倒地撤销路线，丢包后没有奖励或回执",()=>{
+    const s=room(7,false,true,true);
+    trip(s,0);
+    const e=map(s);
+    e.patrol=campus.nextCell(campus.HOME,campus.FINDS[0].at);
+    walk(s,1);
+    expect(e.out[0]?.downUntil).toBe(24);
+    expect(e.out[0]?.returnTrip).toBeUndefined();
+    s.elapsed=24; walk(s,1);
+    expect(s.duo!.run!.expedition).toEqual({active:0,queued:0,receipts:[null,null]});
+    expect(e.out[0]).toBeNull();
+  });
+
+  it("炮伤和门床减伤作用于实战，未激活不生效",()=>{
+    const battle=(mask:number,broken=false)=>{
+      const s=room(7,false,true,true),d=s.dorms[0];
+      act(s,{type:"build",kind:"turret",x:31,y:16});
+      s.duo!.run!.expedition!.queued=mask;
+      act(s,{type:"summon",wave:1});
+      s.elapsed=5;
+      if(broken) d.doorHp=0;
+      const g=Object.assign(s.ghosts[0],{hp:10000,maxHp:10000,attack:100,y:broken ? 21 : 14});
+      fightDuo(s);
+      return {shot:10000-g.hp,door:d.doorMaxHp-d.doorHp,bed:d.bedMaxHp-d.bedHp};
+    };
+    const base=battle(0),buff=battle(SALVO|ARMOR);
+    expect(buff.shot).toBeGreaterThan(base.shot);
+    expect([base.door,buff.door]).toEqual([100,80]);
+    // 单秒床伤先封顶 80，再结算路线减伤。
+    expect([battle(0,true).bed,battle(ARMOR,true).bed]).toEqual([80,64]);
   });
 });

@@ -3,7 +3,7 @@ import { arrive, expireEvent, leaveMap, stepCoop } from "./duo-events";
 import { repairDoor } from "./run";
 import { equipped } from "../../src/game/run";
 import { capacity } from "../../src/game/coop";
-import { campus, legacy, mapFor, WALK_MS } from "../../src/game/explore";
+import { campus, cargo, tacticsText, legacy, mapFor, WALK_MS } from "../../src/game/explore";
 import type { ClientAction, DuoSeat, Explorer, ExploreState, MatchState, PlayerState } from "../../src/game/types";
 import { pushLog } from "./shared";
 
@@ -53,21 +53,29 @@ function home(s: MatchState, e: ExploreState, seat: DuoSeat, safe: boolean) {
   const name = "name" in p ? p.name : "空席";
   leaveMap(s, seat, safe);
   if (safe && (runner.bag.length || runner.treasure)) {
-    const { gold: base, bolt, repair, parts } = mapFor(e).contents(runner.bag);
+    const run = s.duo!.run, expedition = run?.expedition, d = s.dorms[0];
+    const stored = run?.mix?.parcels ?? 0;
+    const { gold: base, bolt, repair, parts, tactics } = cargo(e,runner.bag,d.doorMaxHp,!!expedition);
     if (e.p10 && parts) {
       e.p10.parts += parts;
-      const run = s.duo!.run;
       if (run) run.crystals += parts;
       if (run?.mix && equipped(run, "lantern")) run.mix.parcels = Math.min(3, run.mix.parcels + parts);
       e.p10.delivered |= 1 << seat;
     }
     const gold = base + (runner.treasure ?? 0);
-    const d = s.dorms[0];
     const fixed = repairDoor(s, repair);
     d.lightning += bolt;
     p.coins = (p.coins ?? 0) + gold;
     stats.income += gold;
     stats.repair += fixed;
+    if (expedition) {
+      const wave = s.interLeft ? (run!.last?.wave ?? 0) + 1 : s.wave + 1;
+      const added = tactics & ~expedition.queued;
+      expedition.queued |= tactics;
+      expedition.receipts[seat] = { at:s.elapsed, gold, bolt, fixed, parts, wave, tactics:added,
+        parcels:(run!.mix?.parcels ?? 0) - stored };
+      if (added) pushLog(s, "第 " + wave + " 波 · " + tacticsText(added));
+    }
     pushLog(s, name + " 带回 " + gold + " 金 · " + bolt + " 电 · 修门 " + fixed + (parts ? " · 组件 +" + parts : ""));
   }
   if (runner.carry) {
@@ -113,8 +121,15 @@ export function exploreAction(s: MatchState, p: PlayerState, a: ClientAction, no
   if (!p.alive) throw new Error("倒下后请等待救援");
   if (a.type === "leave-bed") {
     if (r || !p.inBed) throw new Error("已经出门");
+    const runner: Explorer = { cell: HOME, bag: [] };
+    if (a.site !== undefined) {
+      if (!s.duo!.run?.expedition || !Number.isInteger(a.site) || !campus.FINDS[a.site] || e.taken & (1 << a.site))
+        throw new Error("该路线已取完，请重选");
+      runner.target = campus.FINDS[a.site].at;
+      runner.returnTrip = true;
+    }
     s.exploreClock ??= { at: now, step: 0 };
-    e.out[seat] = { cell: HOME, bag: [] };
+    e.out[seat] = runner;
     p.inBed = false;
     p.dormId = null;
     delete p.x;
@@ -128,12 +143,14 @@ export function exploreAction(s: MatchState, p: PlayerState, a: ClientAction, no
     if (a.wide && !e.p10) throw new Error("地图已切换，请重新选择");
     if (!walkable(a.cell)) throw new Error("请选择通道或房间地板");
     if (r.carry?.burst) throw new Error("正在冲刺回家");
+    delete r.returnTrip;
     delete r.hidden;
     r.target = a.cell;
     const c = s.duo!.night!.coop;
     if (c?.hands && other) {
       if (c.hands.leader !== seat || c.hands.until <= s.elapsed) delete c.hands;
       else {
+        delete other.returnTrip;
         delete other.hidden;
         other.target = a.cell;
       }
@@ -142,6 +159,7 @@ export function exploreAction(s: MatchState, p: PlayerState, a: ClientAction, no
     if (r.carry || !other?.downUntil || !adjacent(r.cell, other.cell)) {
       throw new Error("请走到倒下的搭档身边");
     }
+    delete r.returnTrip;
     delete r.target;
     delete r.hidden;
     r.carry = {};
@@ -180,6 +198,10 @@ function move(s: MatchState, e: ExploreState, seat: DuoSeat, step: number) {
     if (e.chase === seat) delete e.chase;
     return;
   }
+  if (r.returnTrip) {
+    delete r.returnTrip;
+    r.target = HOME; // 另一席抢先取走也照常回家。
+  }
   const i = FINDS.findIndex(f => f.at === r.cell);
   if (i < 0 || (e.taken & (1 << i)) || r.bag.length >= capacity(s.duo!.night!, seat)) return;
   e.taken |= 1 << i;
@@ -196,6 +218,7 @@ function move(s: MatchState, e: ExploreState, seat: DuoSeat, step: number) {
 function knock(s: MatchState, e: ExploreState, seat: DuoSeat, r: Explorer, source = "巡逻鬼") {
   leaveMap(s, seat, false);
   delete r.hidden;
+  delete r.returnTrip;
   delete r.target;
   delete r.carry;
   r.downUntil = s.elapsed + 24;

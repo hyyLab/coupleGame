@@ -244,6 +244,25 @@ describe("效果按实际战果计一次", () => {
     expect([m.rewinds,team.readyAt.guard]).toEqual([1,20]);
   });
 
+  it("换装只影响自己的所选槽，非法或过期选择不会动储备和伙伴装备", () => {
+    const {s,a,b,m}=battle("lantern","spring","rime","watch");
+    Object.assign(m,{ward:80,parcels:2,frostUntil:10,charge:47,rewinds:3});
+    const offer= a.offers.findIndex(k=>k && wearable(k) && GOODS[k].cost <= s.players[0].coins!);
+    expect(offer).toBeGreaterThanOrEqual(0);
+    const key=a.offers[offer]!;
+    const buy={type:"market",op:"buy",revision:a.revision,slot:offer} as const;
+    const original = structuredClone(s);
+    for (const replace of [-1,2,.5,undefined]) expect(()=>act(s,{...buy,replace})).toThrow("替换");
+    expect(s).toEqual(original);
+    act(s,{...buy,replace:1});
+    expect(a.gear).toEqual(["lantern",key]);
+    expect(b.gear).toEqual(["rime","watch"]);
+    expect(m).toMatchObject({ward:80,parcels:2,frostUntil:10,charge:0,rewinds:3});
+    const result = structuredClone(s);
+    expect(()=>act(s,{...buy,replace:0})).toThrow("更新");
+    expect(s).toEqual(result);
+  });
+
   it("探索组件到家才蓄盾，整挡不反伤，部分挡按余伤，下一波重置", () => {
     const s=room(5), run=s.duo!.run!, m=run.mix!, d=s.dorms[0];
     run.shops[1].gear=["lantern","spikes"];

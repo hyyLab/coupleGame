@@ -3,14 +3,14 @@ import { PREP } from "../../src/game/run";
 import { buildingMaxHp, PLAYER_SPEED } from "../../src/game/catalog";
 import {
   BOXES, BOX_RECOVERY, DUO_LAYOUT, DUO_WAVES, MIRROR_CD, MIRROR_DURATION, MIRRORS, MODS, PICK_LIMIT, PICK_SECONDS, ROOMS,
-  ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, RELICS, RELIC_KEYS, RELIC_MAX, hallCell, roomPlan,
+  ADVANCED_CHANCE, HALL_COINS, HALL_GATES, HALL_ITEMS, NEIGHBORS, freeFloor, supplySpace, RELICS, RELIC_KEYS, RELIC_MAX, hallCell, roomPlan,
 } from "../../src/game/duo";
-import type { ClientAction, DuoNight, DuoSeat, HallItem, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
+import type { ClientAction, DuoNight, DuoSeat, Fixture, HallItem, NightSeat, NightRoom, MatchState, Mod, PlayerState } from "../../src/game/types";
 import { price } from "../../src/game/coop";
 import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false, p12 = false, mix = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false, p12 = false, mix = false, field = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -25,6 +25,10 @@ export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false
     s.eventSecret = { pool: [] };
   }
   if (n.explore?.p10 && p12) s.duo!.run = newRun(mix);
+  if (s.duo!.run?.mix && field) {
+    n.fixtures = {};
+    s.duo!.run.expedition = { queued: 0, active: 0, receipts: [null, null] };
+  }
   n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];
@@ -80,6 +84,7 @@ export function finishHall(s: MatchState) {
   if (n.widths) unpack(s, n);
   s.interLeft = s.duo!.run ? PREP : DUO_WAVES[0];
   if (s.duo!.run) restock(s);
+  if (n.fixtures) for (const seat of n.seats) reserveBell(s, n, seat);
   pushLog(s, room.name + "亮灯！室友小栗每 6 秒帮忙修门或补刀。点地板建造。");
 }
 
@@ -292,22 +297,40 @@ function mod(s: MatchState, n: DuoNight) {
   return MODS[key];
 }
 
-// 先检查容量和余额，再掷骰。炮塔尽量靠近入口，矿石机从后排外侧向内放。
+// 额外占格的铃在报价时只抽一次，等待、重连或腾格重试都不重抽。
+function reserveBell(s: MatchState, n: DuoNight, seat: NightSeat) {
+  if (n.mirror) {
+    for (const other of n.seats) delete other.bell;
+  } else seat.bell = seat.boxes === 2 || nextRand(s) < .1;
+}
+
+// 容量和余额通过才抽建筑及具体奇物。其他席位已领的奇物不再占新格。
+
 function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
   const d = s.dorms[0];
   const { limit, cells } = roomPlan(n);
-  const free = cells.filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y));
+  const seat = n.seats[p.duoSeat!];
+  const free = freeFloor(d, s.duo!);
+  const needed = supplySpace(n, seat);
+  if (n.fixtures && free.length < needed) throw new Error("本盒需要 " + needed + " 个空格");
   if (d.buildings.length >= limit || !free.length) throw new Error("房内建筑已满");
   const box = price(BOXES[index], n, p.duoSeat!, "box");
   payNight(s, p, box.cost, box.bolt);
   const kind = nextRand(s) < 0.5 ? "turret" : "mine";
   const dist = (c: { x: number; y: number }) => (c.x - 32) ** 2 + (c.y - DUO_LAYOUT.entry.y) ** 2;
-  const cell = free.sort((a, b) => kind === "turret" ? dist(a) - dist(b) : b.y - a.y || dist(b) - dist(a))[0];
+  const back = (a: typeof free[number], b: typeof free[number]) => b.y - a.y || dist(b) - dist(a);
+  const cell = free.sort(kind === "turret" ? (a,b) => dist(a) - dist(b) : back).shift()!;
+  const install = (key: Fixture) => {
+    if (!n.fixtures) return "";
+    const slot = cells.indexOf(free.sort(back).shift()!);
+    n.fixtures[key] = slot;
+    return "（" + (slot + 1) + "号位）";
+  };
   place(s, kind, 1, p.duoSeat!, cell.x, cell.y);
   let reward = HALL_ITEMS[kind] + " · " + (cells.indexOf(cell) + 1) + "号位";
-  if (!n.mirror && (index === 2 || nextRand(s) < 0.1)) {
+  if (!n.mirror && (n.fixtures ? seat.bell : index === 2 || nextRand(s) < 0.1)) {
     n.mirror = 1;
-    reward += " + " + MIRRORS[1];
+    reward += " + " + MIRRORS[1] + install("mirror");
   }
   const kit = n.explore?.p10;
   if (kit && (index === 0 || index === 2)) {
@@ -315,7 +338,7 @@ function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
     if (pool.length) {
       const key = pool[Math.floor(nextRand(s) * pool.length)];
       kit.levels[key] = 1;
-      reward += " + " + RELICS[key].name;
+      reward += " + " + RELICS[key].name + install(key);
     } else {
       d.lightning += 5;
       reward += " + 5 电";
@@ -330,9 +353,10 @@ export function useNight(s: MatchState, p: PlayerState, a: ClientAction) {
   if (!n || !p.alive || !p.inBed) throw new Error("当前无法使用道具");
   const seat = n.seats[p.duoSeat!];
   if (a.type === "night-box") {
+    if (n.fixtures && seat.boxes >= BOXES.length) throw new Error("本局已开完 4/4");
     if (seat.boxes !== a.expected) throw new Error("盲盒已开启");
     if ((seat.nextBoxAt ?? 0) > s.elapsed) throw new Error("下一轮盲盒还在补货");
-    const index = seat.boxes % BOXES.length;
+    const index = n.fixtures ? seat.boxes : seat.boxes % BOXES.length;
     const box = BOXES[index];
     if (n.blind) seat.prize = openSupply(s, n, p, index);
     else {
@@ -340,7 +364,8 @@ export function useNight(s: MatchState, p: PlayerState, a: ClientAction) {
       seat.prize = index < 2 ? gear(s, n) : index === 2 ? item(s, n, p) : mod(s, n);
     }
     seat.boxes++;
-    if (index === BOXES.length - 1) seat.nextBoxAt = s.elapsed + BOX_RECOVERY;
+    if (n.fixtures) reserveBell(s, n, seat);
+    else if (index === BOXES.length - 1) seat.nextBoxAt = s.elapsed + BOX_RECOVERY;
     pushLog(s, p.name + " 打开" + (n.blind ? "补给盒" : box.name) + "，获得" + seat.prize);
     return;
   }

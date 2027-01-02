@@ -3,7 +3,7 @@ import {
 } from "../../src/game/catalog";
 import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
-import { exposed } from "../../src/game/explore";
+import { exposed, ARMOR, SALVO, TACTIC_PERCENT } from "../../src/game/explore";
 import { BOSS_AT, BOSS_LIFE, BOSS_POWER, IMP_LIFE, ammoPower, equipped, evolved, springPower, voltage } from "../../src/game/run";
 import { groupReward, repairDoor } from "./run";
 import { awardDuo } from "./duo-economy";
@@ -194,6 +194,7 @@ function fire(s: MatchState) {
       power *= 1 + ammoPower(run, d) / 100;
     }
   }
+  if (run?.expedition && (run.expedition.active & SALVO)) power *= 1 + TACTIC_PERCENT / 100;
   const comet = run && equipped(run, "comet") && s.duo!.team.rapidUntil > 0 && s.duo!.team.rapidUntil >= s.elapsed;
   for (const [g, { damage, first }] of hits) {
     const ice = chill.has(g) && hasBoon(s.duo, "ice") ? 1.35 : 1;
@@ -270,6 +271,10 @@ function divertImp(s: MatchState, g: GhostState) {
   return true;
 }
 
+function armor(s: MatchState) {
+  return ((s.duo?.run?.expedition?.active ?? 0) & ARMOR) ? 1 - TACTIC_PERCENT / 100 : 1;
+}
+
 function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   if (s.duo!.team.guardUntil > 0 && s.duo!.team.guardUntil >= s.elapsed) return;
   const red = s.duo!.night?.coop?.event?.kind === "red";
@@ -277,7 +282,7 @@ function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   const t = s.duo!.team;
   const run = s.duo!.run, m = run?.mix;
   const before = d.doorHp;
-  let incoming = Math.round(amount);
+  let incoming = Math.round(amount * armor(s));
   if (m?.ward) {
     const blocked = Math.min(incoming, m.ward);
     m.ward -= blocked;
@@ -479,7 +484,7 @@ export function fightDuo(s: MatchState): void {
       const hit = Math.min(s.duo!.night?.coop?.event?.kind === "red" ? Math.round(g.attack * 1.2) : g.attack, damageLeft);
       damageLeft -= hit;
       const crisis = team.crisisUntil > 0 && team.crisisUntil >= s.elapsed;
-      d.bedHp = Math.max(0, d.bedHp - (crisis ? Math.ceil(hit / 4) : hit));
+      d.bedHp = Math.max(0, d.bedHp - Math.ceil(hit * armor(s) / (crisis ? 4 : 1)));
       if (d.bedHp <= 0) break;
       // 多只鬼会叠加啃床伤害，每秒只推进一只鬼的击倒计时。
       const victim = s.players.find(p => p.alive && p.inBed);

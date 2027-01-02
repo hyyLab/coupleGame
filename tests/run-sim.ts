@@ -1,14 +1,14 @@
 import { applyAction, createMatch, syncMovement, setSeed, tick } from "../worker/game";
-import { BOXES, DUO_BUILDINGS, duoFloor, upgradePrice, type DuoKind } from "../src/game/duo";
-import { campus } from "../src/game/explore";
+import { BOXES, DUO_BUILDINGS, RELIC_KEYS, freeFloor, occupied, supplySpace, duoFloor, upgradePrice, type DuoKind } from "../src/game/duo";
+import { campus, patrolDistance } from "../src/game/explore";
 import { BOSS_AT, FOCUS, GOODS, equipped, evolved, rerollCost, type Focus, type Good } from "../src/game/run";
 import type { ClientAction, DuoBoon, MatchState } from "../src/game/types";
 
-export function room(seed: number, loot = false, mix = true) {
+export function room(seed: number, loot = false, mix = true, field = false) {
   const s = createMatch("PLAY", "duo");
   setSeed(s, seed);
   s.players = ["a", "b"].map(id => ({ id, name: id, connected: true, alive: true, ready: true }));
-  applyAction(s, "a", { type: "start", night: true, blind: true, p9: true, p9b: true, p10: true, p12: true, mix });
+  applyAction(s, "a", { type: "start", night: true, blind: true, p9: true, p9b: true, p10: true, p12: true, mix, field });
   if (loot) {
     for (const i of [0, 1]) applyAction(s, s.players[i].id, { type: "pickup-loot", lootId: "hall-" + (4 + i) });
     for (let i = 1; i <= 8; i++) syncMovement(s, 200 * i);
@@ -41,7 +41,7 @@ const strategies = {
   },
   winter: {
     gear: ["watch", "rime", "ice", "comet"], boons: ["ice", "double", "sync"],
-    plan: ["turret", "console", "laser", "frost", "laser", "repair", "laser", "laser", "mine", "generator"],
+    plan: ["turret", "console", "laser", "frost", "laser", "repair", "laser", "laser", "mine", "generator", "laser", "laser", "laser"],
   },
   scout: {
     gear: ["lantern", "vein", "spring", "magazine"], boons: ["sleep", "double", "lastStand"],
@@ -51,7 +51,8 @@ const strategies = {
 export type Style = keyof typeof strategies | "idle";
 
 // 只读公开战况。每人 7 秒一次操作机会，抢修、主动技和花钱会互相挤占。
-function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
+export type Trips = "stay" | "south" | "north" | "lantern";
+function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1, trips:Trips) {
   const { gear, boons, plan } = strategies[style];
   const duo = s.duo!, run = duo.run!, n = duo.night!, t = duo.team, shop = run.shops[seat];
   const d = s.dorms[0], p = s.players[seat], money = p.coins!;
@@ -64,8 +65,14 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
     const cell = runner.bag.length || site === undefined ? campus.HOME : campus.FINDS[site].at;
     return act({type:"explore-move",cell,wide:true});
   }
-  if (style === "scout" && seat === 1 && p.alive && equipped(run, "lantern") &&
-      s.interLeft >= 23 && (taken & 12) !== 12) return act({type:"leave-bed"});
+  if (style === "scout" && seat === 1 && p.alive && trips !== "stay" && s.interLeft >= 23 &&
+      (trips !== "lantern" || equipped(run,"lantern"))) {
+    const order = trips==="north" ? [0,1] : d.doorHp < d.doorMaxHp ? [3,2] : [2,3];
+    const available = order.filter(i=>!(taken & (1<<i)));
+    const site = available.find(i=>patrolDistance(n.explore!,i) > (s.wave>=7 ? 6 : 4)) ?? available[0];
+    if (site !== undefined && run.expedition?.receipts[seat]?.wave !== (run.last?.wave ?? 0)+1)
+      return act({type:"leave-bed",site});
+  }
   if (t.offer?.seat === seat) {
     const choices = t.offer.choices;
     return act({type:"pick-boon", wave:s.wave, boon:boons.find(k => choices.includes(k)) ?? choices[0]});
@@ -84,7 +91,7 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
   const canDoor = d.doorHp && afford(upgradePrice("door",d.doorLevel,duo));
   if (canDoor && d.doorHp < d.doorMaxHp * .55) return door();
   if (boss && n.mirror && n.readyAt <= s.elapsed) return act({type:"mirror"});
-  const free = duoFloor(duo).filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y));
+  const free = freeFloor(d,duo);
   function build(kind: DuoKind) {
     const attack = ["turret","laser","frost"].includes(kind);
     const distance = (x:number,y:number) => (x-32)**2 + (y-15)**2;
@@ -95,6 +102,8 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
   if (d.bedLevel < 5 && afford(upgradePrice("bed",d.bedLevel,duo)))
     return act({type:"upgrade-bed",expectedLevel:d.bedLevel});
   if (!d.buildings.some(b=>b.kind==="console") && free.length && money >= 200) return build("console");
+  if (style === "winter" && free.length && money >= DUO_BUILDINGS.laser.cost &&
+      d.buildings.filter(b=>b.kind==="laser").length<2) return build("laser");
   const wanted = gear.filter(k=>!equipped(run,k));
   const mixed = style === "workshop" || style === "volley" || style === "winter" || style === "scout";
   if (shop.gear.length < 2 && wanted.length) {
@@ -110,7 +119,11 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
     }
   }
   const count = n.seats[seat].boxes;
-  if (free.length && count < (style === "defense" ? 0 : seat === 0 ? 4 : 1) && afford(BOXES[count]))
+  const kit = n.explore!.p10!;
+  const relic = RELIC_KEYS.find(k=>kit.levels[k] && kit.levels[k]<3 && kit.parts>=kit.levels[k]);
+  if (relic && (style==="scout" || style==="winter") && !boss) return act({type:"upgrade-relic",relic,expectedLevel:kit.levels[relic]});
+  const limit = style==="defense" ? 0 : seat===0 ? 4 : style==="winter" ? 0 : 1;
+  if (free.length >= supplySpace(n,n.seats[seat]) && count < limit && afford(BOXES[count]))
     return act({type:"night-box",expected:count});
   if (n.mirror === 1 && n.treeUntil <= s.elapsed && money >= 120 && d.lightning >= 10)
     return act({type:"evolve-mirror"});
@@ -127,18 +140,35 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
   if (b) return act({type:"upgrade-building",x:b.x,y:b.y,expectedId:b.id,expectedLevel:b.level});
 }
 
-export function simulate(seed: number, style: Style) {
-  const s = room(seed, true), run = s.duo!.run!;
+export function simulate(seed: number, style: Style, trips:Trips="lantern") {
+  const s = room(seed, true, true, true), run = s.duo!.run!;
+  const small = duoFloor(s.duo).length === 12;
+  const stages = Array.from({length:3},()=>({away:0, deliveries:0, gold:0, bolt:0, repair:0, parts:0, buffs:0, lost:0}));
+  let lastReceipt = -1;
   let kills = 0, wave = 0, first = 0;
   const triggered = new Set<Good>();
   const income = () => s.duo!.team.stats.reduce((sum, t)=>sum+t.income,0);
   for (let i = 0; i < 900 && s.status === "playing"; i++) {
     if (style !== "idle" && i % 7 === 0) {
-      play(s,style,0);
-      play(s,style,1);
+      play(s,style,0,trips);
+      play(s,style,1,trips);
     }
     const m = run.mix!, ammo = m.ammo;
+    const e = s.duo!.night!.explore!, outside = e.out[1];
+    const stage = stages[Math.min(2, Math.floor((run.last?.wave ?? 0)/3))];
+    if (outside) stage.away++;
     tick(s, i * 1000 + 7000);
+    const receipt = run.expedition!.receipts[1];
+    if (receipt && receipt.at !== lastReceipt) {
+      lastReceipt = receipt.at;
+      stage.deliveries++;
+      stage.gold += receipt.gold;
+      stage.bolt += receipt.bolt;
+      stage.repair += receipt.fixed;
+      stage.parts += receipt.parts;
+      if (receipt.tactics) stage.buffs++;
+    } else if (outside && !e.out[1]) stage.lost++;
+    if (occupied(s.dorms[0],s.duo!.night) > duoFloor(s.duo).length) throw Error("格位溢出");
     if (m.counter) triggered.add("spring");
     if (m.sparks) triggered.add("dynamo");
     if (m.ward) triggered.add("lantern");
@@ -151,5 +181,5 @@ export function simulate(seed: number, style: Style) {
       if (wave===1) first=income();
     }
   }
-  return { s, kills, first, triggered, gold: income(), evolved:evolved(run,s.dorms[0]), win:s.endReason==="dawn"||s.endReason==="boss-defeated" };
+  return { s, kills, first, triggered, small, stages, gold: income(), evolved:evolved(run,s.dorms[0]), win:s.endReason==="dawn"||s.endReason==="boss-defeated" };
 }

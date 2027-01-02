@@ -1,5 +1,5 @@
 import { buildingMaxHp } from "../../src/game/catalog";
-import { DUO_FINAL_WAVE, duoFloor } from "../../src/game/duo";
+import { DUO_FINAL_WAVE, freeFloor } from "../../src/game/duo";
 import {
   BATTLE, FOCUS, GOODS, LOCK_COST, REST, baseStock, equipped, interest, rare, rerollCost, stock, wearable,
   type Good, type Run, type Shop,
@@ -73,6 +73,8 @@ export function restock(s: MatchState) {
   const wave = (run.last?.wave ?? 0) + 1;
   if (wave === 3 || wave === 5) e.taken = 0;
   e.taken &= ~(1 << site);
+  // 同一侧补齐一条近线和一条远线，不改变星标和货架的随机序列。
+  if (run.expedition) e.taken &= ~(1 << (site ^ 2));
   run.cache = { site, gold: 80 * wave + Math.floor(nextRand(s) * 4) * 40 };
   for (const shop of run.shops) {
     shop.rolls = 0;
@@ -83,7 +85,7 @@ export function restock(s: MatchState) {
 function buildOffer(s: MatchState, p: PlayerState, key: Good) {
   const d = s.dorms[0], kind = key === "rig" ? "mine" : "turret";
   const distance = (v: {x:number; y:number}) => (v.x - 32) ** 2 + (v.y - 15) ** 2;
-  const cell = duoFloor(s.duo).filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y))
+  const cell = freeFloor(d, s.duo!)
     .sort((a, b) => (distance(a) - distance(b)) * (kind === "mine" ? -1 : 1))[0];
   if (!cell) throw new Error("房间已满，先腾出一格");
   const hp = buildingMaxHp(kind, 2);
@@ -182,6 +184,10 @@ export function beginLedger(s: MatchState, early: number) {
   run.start = duo.team.stats.map(st => ({ ...st }));
   run.hurt = s.dorms[0].doorHp <= 0;
   run.early = early;
+  if (run.expedition) {
+    run.expedition.active = run.expedition.queued;
+    run.expedition.queued = 0;
+  }
   run.drops = 0;
   const m = run.mix;
   if (m) {
@@ -221,6 +227,7 @@ export function closeLedger(s: MatchState, defeated: boolean, failed = false) {
   run.last = { wave: s.wave, at: s.elapsed, defeated, early: run.early, drops: run.drops, flawless, bounty, speed,
     interest: gains, stats: duo.team.stats.map((st, i) => difference(st, run.start[i])) };
   if (run.mix) run.mix.ward = 0;
+  if (run.expedition) run.expedition.active = 0;
   if (failed) return;
   pushLog(s, "第 " + s.wave + " 波 · " + (defeated ? "击杀首领 +" + bounty + " · 速杀 +" + speed : "守住了") +
     (flawless ? " · 无伤 +" + flawless : "") + " · 利息 " + gains.join("/"));

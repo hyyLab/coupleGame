@@ -1,5 +1,6 @@
+import { room } from "./run-sim";
 import { describe, expect, it } from "vitest";
-import { DUO_DAWN, upgradePrice, duoIncome, boltRate, duoFloor, roomPlan, duoDoorCost, duoUpgradeCost } from "../src/game/duo";
+import { DUO_DAWN, supplySpace, upgradePrice, duoIncome, boltRate, duoFloor, roomPlan, duoDoorCost, duoUpgradeCost } from "../src/game/duo";
 import type { ClientAction, MatchState, NightRoom } from "../src/game/types";
 import { applyAction, autoAssignDorm, createMatch, normalizeMatchState, releaseSeats, setSeed, syncMovement, tick } from "../worker/game";
 import { fightDuo, spawnDuoWave } from "../worker/game/duo-combat";
@@ -659,5 +660,112 @@ describe("P10 · 宿舍", () => {
     s.players[1].alive = false;
     tick(s);
     expect(s.players[1].coins).toBe(169);
+  });
+});
+
+describe("实物奇物与四盒终点", () => {
+  function prepared(seed = 7) {
+    const s = room(seed, false, true, true);
+    run(s, 8);
+    applyAction(s, "b", { type: "build", kind: "console", x: 30, y: 18 });
+    run(s, 29);
+    return s;
+  }
+  it("每席四盒，换波、等待、恢复与补位都不补货", () => {
+    const s = prepared();
+    for (let i = 0; i < 4; i++) box(s, i);
+    const n = s.duo!.night!;
+    expect(n.seats[0].nextBoxAt).toBeUndefined();
+    expect(supplySpace(n,n.seats[0])).toBe(0);
+    expect(() => box(s, 4)).toThrow("已开完");
+    run(s, 21);
+    expect(s.interLeft).toBe(0);
+    const t = normalizeMatchState(structuredClone(s))!;
+    expect(() => box(t, 4)).toThrow("已开完");
+    releaseSeats(t, new Set(["a"]), "leave");
+    const p = { id:"c", name:"c", connected:true, ready:true, alive:true };
+    t.players.push(p);
+    autoAssignDorm(t, p);
+    const before = structuredClone(t);
+    expect(() => applyAction(t, "c", { type:"night-box", expected:4 })).toThrow("已开完");
+    expect(t).toEqual(before);
+    applyAction(t, "b", { type:"night-box", expected:0 });
+    expect(t.duo!.night!.seats.map(v=>v.boxes)).toEqual([4,1]);
+    expect(Object.keys(t.duo!.night!.fixtures!)).toHaveLength(4);
+  });
+  it("最小房每件占一个不同的合法格，不能建造、搬入或出售，进化不换格", () => {
+    const s = prepared(), d = s.dorms[0], n = s.duo!.night!;
+    expect(duoFloor(s.duo)).toHaveLength(12);
+    for (let i=0; i<3; i++) box(s,i);
+    const fixtures = structuredClone(n.fixtures!);
+    expect(Object.keys(fixtures)).toHaveLength(3);
+    const slots = Object.values(fixtures);
+    const floor = duoFloor(s.duo);
+    expect(new Set(slots).size).toBe(3);
+    for (const i of slots) {
+      const cell = floor[i];
+      expect(cell).toBeDefined();
+      expect(d.buildings.some(b=>b.x===cell.x && b.y===cell.y)).toBe(false);
+      const before = structuredClone(s);
+      const b = d.buildings[0];
+      expect(()=>applyAction(s,"b",{ type:"build",kind:"turret",...cell })).toThrow("奇物");
+      expect(()=>applyAction(s,"b",{ type:"relocate",id:b.id,fromX:b.x,fromY:b.y,...cell })).toThrow("奇物");
+      expect(()=>applyAction(s,"b",{ type:"sell",expectedId:b.id,expectedLevel:1,...cell })).toThrow();
+      expect(s).toEqual(before);
+    }
+    applyAction(s,"a",{type:"evolve-mirror"});
+    expect(n.fixtures).toEqual(fixtures);
+    expect(normalizeMatchState(structuredClone(s))!.duo!.night!.fixtures).toEqual(fixtures);
+  });
+  it("双方各开四盒，第四次被动转电，场上仅有四件，升级不新增格位",()=>{
+    const s=prepared(), d=s.dorms[0], n=s.duo!.night!;
+    for(let i=0;i<4;i++) box(s,i);
+    const power=d.buildings.find(b=>b.kind==="console")!;
+    // 利用正常生产与回收留出第十二格。
+    run(s,29);
+    applyAction(s,"b",{type:"sell",x:power.x,y:power.y,expectedId:power.id,expectedLevel:power.level});
+    for(let i=0;i<4;i++) {
+      const bolt=d.lightning;
+      applyAction(s,"b",{type:"night-box",expected:i});
+      if(i===2) expect(d.lightning).toBe(bolt-8+5);
+    }
+    expect(d.buildings).toHaveLength(8);
+    expect(new Set(Object.values(n.fixtures!)).size).toBe(4);
+    expect(n.seats.map(v=>v.boxes)).toEqual([4,4]);
+    const kit=n.explore!.p10!, occupied=structuredClone(n.fixtures);
+    applyAction(s,"b",{type:"leave-bed",site:3},70000);
+    for(let i=1;i<=15;i++) syncMovement(s,70000+i*200);
+    const action={type:"upgrade-relic",relic:"lens",expectedLevel:1} as const;
+    applyAction(s,"a",action);
+    const before=structuredClone(s);
+    expect(()=>applyAction(s,"b",action)).toThrow("等级");
+    expect(s).toEqual(before);
+    expect(n.fixtures).toEqual(occupied);
+    expect(kit.levels.lens).toBe(2);
+  });
+  it.each([0,1,2])("仅剩 %i 格，按实际奖品一次成交，拒绝不改变任何状态", left => {
+    const seen = new Set<number>();
+    for (let seed=1; seed<=100 && seen.size<2; seed++) {
+      const s = room(seed, false, true, true), d = s.dorms[0], n = s.duo!.night!;
+      const needed = supplySpace(n,n.seats[0]);
+      expect([2,3]).toContain(needed);
+      seen.add(needed);
+      const floor = duoFloor(s.duo);
+      d.buildings = floor.slice(left).map((c,i)=>({ ...c, id:"existing-"+i, builtBy:1, kind:"turret", level:1, hp:1, maxHp:1 }));
+      const before = structuredClone(s);
+      if (left < needed) {
+        expect(()=>box(s,0)).toThrow("空格");
+        expect(()=>box(s,0)).toThrow("空格");
+        expect(s).toEqual(before);
+        d.buildings.splice(0,needed-left);
+      }
+      box(s,0);
+      expect(Object.keys(n.fixtures!)).toHaveLength(needed-1);
+      expect(d.buildings.length+needed-1).toBe(floor.length);
+      const full = structuredClone(s);
+      expect(()=>applyAction(s,"b",{type:"night-box",expected:0})).toThrow("空格");
+      expect(s).toEqual(full);
+    }
+    expect(seen.size).toBe(2);
   });
 });

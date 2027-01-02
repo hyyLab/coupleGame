@@ -76,7 +76,14 @@ export interface Report {
   drops: number;
 }
 
+export interface Delivery {
+  at: number; gold: number; bolt: number; fixed: number; parts: number; parcels: number;
+  wave: number; tactics: number;
+}
+
 export interface Run {
+  /** 北侧两处物资各用一位。战斗中带回的留到下次开波。 */
+  expedition?: { active: number; queued: number; receipts: [Delivery | null, Delivery | null] };
   // 缺少 mix 的已开局 P12 继续用原目录与抽取顺序。
   mix?: {
     charge: number; ammo: number; parcels: number; ward: number; frostUntil: number;

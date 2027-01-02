@@ -67,7 +67,7 @@ export class RoomClient {
     if (this.stopped) return;
     if (!this.retry) this.events.status(resume ? "reconnecting" : "connecting");
     const { room, name, seat } = this.session;
-    const query = new URLSearchParams({ name, delta: "1", night: "1", walk: "1", blind: "1", p9: "1", p9b: "1", p10: "1", p12: "1", mix: "1" });
+    const query = new URLSearchParams({ name, delta: "1", night: "1", walk: "1", blind: "1", p9: "1", p9b: "1", p10: "1", p12: "1", mix: "1", field: "1" });
     const replica = new Replica();
     let resync = false;
     if (resume) query.set("resume", "1");

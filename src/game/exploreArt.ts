@@ -184,14 +184,15 @@ export class ExploreActors {
     }
   }
 
-  draw(c: Pen, e: ExploreState, self: DuoSeat, elapsed: number, now: number, reduced: boolean, frame: Frame, coop?: Cooperation) {
+  draw(c: Pen, e: ExploreState, self: DuoSeat, elapsed: number, now: number, reduced: boolean, frame: Frame, coop?: Cooperation, cacheSite?: number) {
     const { px, py, FINDS, HOME, PLATES, CHEST, HIDDEN, SITES, TRANSFER } = this.map;
     const bob = reduced ? 0 : Math.round(Math.sin(now / 240) * 2);
     for (let i = 0; i < FINDS.length; i++) {
       if (e.taken & (1 << i)) continue;
       const x = px(FINDS[i].at), y = py(FINDS[i].at);
       c.drawImage(frame("chest", 36, 30, paintChest), x - 18, y - 16 + bob);
-      star(c, x + 14, y - 14 + bob, 4, cream);
+      if (i === cacheSite) label(c, x+17, y-14+bob, "★", gold, 19);
+      else star(c, x + 14, y - 14 + bob, 4, cream);
       if (this.map.wide) {
         panel(c, x - 17, y + 6, 34, 14, ink, 3);
         label(c, x, y + 13, "件+" + FINDS[i].parts, mint, 11);

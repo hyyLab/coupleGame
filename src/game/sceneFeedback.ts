@@ -355,7 +355,12 @@ export class Feedback {
         panel(c, x - 128, top - 17, 256, 34, ink, 5);
         c.translate(x - 125, top - 15);
         paintChest(c);
-        label(c, 141, 15, e.text!, gold, 12);
+        const title = e.text!;
+        const split = title.indexOf(" + ");
+        if (split > 0 && title.length > 18) {
+          label(c, 141, 8, title.slice(0, split), gold, 11);
+          label(c, 141, 22, title.slice(split+3).replaceAll("号位", ""), cream, 11);
+        } else label(c, 141, 15, title, gold, 12);
         for (let j = 0; j < 7; j++) {
           const angle = j * Math.PI * 2 / 7;
           star(c, 18 + 32 * Math.cos(angle + t), 15 + 21 * Math.sin(angle + t), 2, cream);

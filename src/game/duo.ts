@@ -1,6 +1,6 @@
 import { YIELD } from "./run";
 import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, DOOR_UPGRADE_HP, MapView } from "./catalog";
-import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Relic, Mod } from "./types";
+import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, NightSeat, Fixture, Relic, Mod } from "./types";
 
 export const DUO_DAWN = 420;
 export const DUO_WAVES = [8, 48, 90, 135, 180, 225, 270, 315] as const;
@@ -89,6 +89,26 @@ export function roomPlan(n: DuoNight, key = n.room!) {
 export function duoFloor(duo?: DuoState) {
   return duo?.night?.room ? roomPlan(duo.night).cells : DUO_LAYOUT.slots;
 }
+export function fixtureAt(n: DuoNight | undefined, slot: number) {
+  if (!n?.fixtures) return;
+  return (Object.keys(n.fixtures) as Fixture[]).find(key => n.fixtures![key] === slot);
+}
+
+export function occupied(d: DormState, n?: DuoNight) {
+  return d.buildings.length + (n?.fixtures ? Object.keys(n.fixtures).length : 0);
+}
+
+export function freeFloor(d: DormState, duo: DuoState) {
+  return duoFloor(duo).filter((c,i) => !fixtureAt(duo.night, i) && !d.buildings.some(b => b.x === c.x && b.y === c.y));
+}
+
+export function supplySpace(n: DuoNight, seat: NightSeat) {
+  if (!n.fixtures) return 1;
+  if (seat.boxes >= BOXES.length) return 0;
+  const passive = (seat.boxes === 0 || seat.boxes === 2) && RELIC_KEYS.some(key => !n.explore!.p10!.levels[key]);
+  return 1 + Number(passive) + Number(!n.mirror && !!seat.bell);
+}
+
 export function boltRate(d: DormState, duo?: DuoState) {
   return d.buildings.reduce((n, b) => n + (b.kind === "console" ? (duo?.run ? YIELD.console[b.level - 1] : buildingStats("console", b.level).lightning!) : 0),
     duo?.night?.gear.console ?? 0);

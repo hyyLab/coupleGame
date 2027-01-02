@@ -5,18 +5,19 @@ import {
 } from "../game/catalog";
 import {
   DUO_BEDS, DUO_BOONS, DUO_WAVES, DUO_BUILDINGS, DUO_DAWN, DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES,
-  duoFloor, PICK_LIMIT, HALL_ITEMS, ROOMS, roomPlan, upgradePrice, duoBedIncome, duoFactoryIncome, doorGain, mineRate, type DuoKind,
+  duoFloor, occupied, fixtureAt, PICK_LIMIT, HALL_ITEMS, ROOMS, roomPlan, upgradePrice, duoBedIncome, duoFactoryIncome, doorGain, mineRate, type DuoKind,
 } from "../game/duo";
 import type { SceneSelection } from "../game/GameScene";
 import type { Building, BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
+import { GearSlots } from "./Gear";
 import { Market, WaveResult } from "./Market";
-import { BATTLE, BOSS_AT, YIELD, refund, summonBonus } from "../game/run";
-import { FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Rooms } from "./Night";
-import { Explore } from "./Explore";
+import { type Good, BATTLE, BOSS_AT, YIELD, refund, summonBonus } from "../game/run";
+import { FixturePanel, FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Rooms } from "./Night";
+import { Explore, Routes, TripStatus } from "./Explore";
 import { CoopDialog, Inspection } from "./Coop";
 import { capacity, EVENTS, personalRate, price } from "../game/coop";
 import { sortie, firstStop } from "../game/sortie";
-import { exposed, mapFor } from "../game/explore";
+import { cargo, exposed, mapFor, tacticsText } from "../game/explore";
 import { Pixel } from "./MoonRoom";
 import { MetaEntry } from "./MetaEntry"; // P9-C
 import { useFirstNight } from "./useFirstNight";
@@ -60,14 +61,17 @@ function effect(kind: DuoKind, level: number, duo: PublicMatchState["duo"]) {
   return `${base} · ${range?.toFixed(1)} 格`;
 }
 
-type DockProps = Props & { market: () => void; inspect: () => void; open: (b?: Building) => void };
-function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, act, open }: DockProps) {
+type DockProps = Props & { routes: () => void; gear: (item?:Good) => void; market: () => void; inspect: () => void; open: (b?: Building) => void };
+function BuildingPanel(props: DockProps) {
+  const { state, selection, setPreview, canBuild, selfId, clear, act, open } = props;
   const [confirm, setConfirm] = useState<string>();
   const night = state.duo?.night;
   const floor = duoFloor(state.duo);
-  const fullRoom = night?.room && state.dorms[0].buildings.length >= roomPlan(night).limit;
+  const fullRoom = night?.room && occupied(state.dorms[0],night) >= roomPlan(night).limit;
   const slot = floor.findIndex(c => c.x === selection?.x && c.y === selection.y);
   if (slot < 0) return null;
+  const item = fixtureAt(night,slot);
+  if (item) return <FixturePanel {...props} item={item} slot={slot} close={clear} />;
   const { x, y } = floor[slot];
   const coins = state.players.find(p => p.id === selfId)?.coins ?? 0;
   const building = state.dorms[0].buildings.find(b => b.x === x && b.y === y);
@@ -171,6 +175,10 @@ function RoomPanel(props: DockProps) {
       </div>
       {s.duo!.night ? <NightActions {...props} open={() => props.open()} /> :
         <Slots buildings={dorm.buildings} canBuild={canBuild} selectCell={selectCell} />}
+      {s.duo!.run && <div className="battle-gear" aria-label="我的装备">
+        <GearSlots gear={s.duo!.run.shops[me.duoSeat!].gear} open={props.gear} />
+        {s.duo!.night?.fixtures && <button className="secondary route-open" onClick={props.routes}>探索路线</button>}
+      </div>}
     </section>
   );
 }
@@ -273,7 +281,9 @@ const ThreatBar = memo(function ThreatBar({ title, detail, charging, tip, safe }
 
 export function DuoMatch(props: Props) {
   const { state: s, selfId, connected, mountRef, selection, act } = props;
-  const [market, setMarket] = useState(false);
+  const [market, setMarket] = useState<"shop" | "gear">();
+  const [gearItem,setGearItem] = useState<Good>();
+  const [routes, setRoutes] = useState(false);
   const run = s.duo!.run;
   const [grid, setGrid] = useState<{ moving?: Building }>();
   const night = s.duo!.night;
@@ -316,12 +326,12 @@ export function DuoMatch(props: Props) {
   const outcome = coop?.result && coop.result.until > s.elapsed ? coop.result.text : undefined;
   const mySeat = me?.duoSeat ?? 0;
   const openPartner = () => setPanel("partner");
-  useEffect(() => { setPanel(undefined); setMarket(false); }, [picking, ended, !!away, !!me?.alive]);
+  useEffect(() => { setPanel(undefined); setMarket(undefined); setRoutes(false); }, [picking, ended, !!away, !!me?.alive]);
   const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : !partner.connected ? "掉线"
     : friend?.carry ? "背人" : friend?.hidden ? "躲藏" : friend && explore?.chase === partner.duoSeat ? "被追" : friend ? "外出" : "在线";
-  const bag = away && explore && mapFor(explore).contents(away.bag);
+  const bag = away && explore && cargo(explore,away.bag,dorm.doorMaxHp,!!run?.expedition);
   const trail = friend?.downUntil && !away?.downUntil && !away?.carry ? "搭档倒地，快背回家" : away && bag && explore?.p10 && (away.bag.length || away.treasure)
-    ? "带回 " + (bag.gold + (away.treasure ?? 0)) + "金 " + bag.bolt + "电" + (bag.repair ? " 修门" + bag.repair : "")
+    ? "带回 " + (bag.gold + (away.treasure ?? 0)) + "金 " + bag.bolt + "电" + (bag.repair ? " 修门" + bag.repair : "") + (bag.tactics ? " 下波 "+tacticsText(bag.tactics) : "")
     : danger ? "门易损 · 受伤 +50%"
     : away ? away.bag.length >= capacity(night!, mySeat) ? "背包已满，回家入账" : explore?.p10 ? "拖动看路 · 被追点躲近柜" : "点宝箱取物资 · 点柜子躲藏"
     : friend ? "搭档在门外 · 背包 " + friend.bag.length + "/" + capacity(night!, mySeat ? 0 : 1) : undefined;
@@ -357,7 +367,9 @@ export function DuoMatch(props: Props) {
 
   return (
     <>
-      {run && market && me?.inBed && !ended && !picking && <Market {...props} close={() => setMarket(false)} />}
+      {run?.expedition && routes && me?.inBed && !ended && !picking &&
+        <Routes state={s} seat={mySeat} act={a=>{props.clear();setGrid(undefined);act(a);}} close={()=>setRoutes(false)} connected={connected} />}
+      {run && market && me?.inBed && !ended && !picking && <Market {...props} gearOnly={market==="gear"} first={gearItem} view={(mode,item)=>{setGearItem(item);setMarket(mode);}} close={() => setMarket(undefined)} />}
       {night && !picking && !ended && me && (supply || inspecting) && <NightDialog {...props} supply={supply}
         close={() => { setInspecting(false); if (supply) props.clear(); }} />}
       {coop && !ended && panel !== undefined && <CoopDialog {...props} seat={mySeat}
@@ -394,13 +406,14 @@ export function DuoMatch(props: Props) {
         </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && (coop?.inspection ? <Inspection state={s} /> : <Threat state={s} seat={mySeat} act={act} ready={connected && !!me?.inBed} />)}
         <div className="duo-frame">
           <div className="canvas" ref={mountRef} aria-label={away ? "点格子走路，点柜子躲藏，点家门返回" : walking ? "轻点走去拾取，轻点房门一起入住" : night?.blind ? "点门右侧的盲盒，点地板建造，拖动查看宿舍" : "拖动查看宿舍，轻点地板建造"} />
+          {run?.expedition && me?.inBed && !ended && !picking && !grid && !historyOpen && <TripStatus state={s} seat={mySeat} recent />}
           {run && !picking && !ended && !grid && !historyOpen && (
             s.interLeft && run.last && s.elapsed - run.last.at < 6 ?
               <div className="wave-cue" role="status"><WaveResult report={run.last} seat={mySeat} /></div> :
             !s.interLeft && (age < 3 || age >= BOSS_AT && age < BOSS_AT + 2) ?
               <div className="wave-cue" role="status" key={age < 3 ? "wave" : "boss"}>{age < 3
                 ? "◆ 第 " + s.wave + " 波来袭" + (run.early ? " · 抢开 +" + run.early : "")
-                : "首领现身 · 速杀有赏"}</div> : null
+                : "首领现身 · 速杀有赏"}{age < 3 && !!run.expedition?.active && <div>{tacticsText(run.expedition.active)}</div>}</div> : null
           )}
           {picking && !walking && <Hall {...props} />}
           {grid && !ended && !picking && <FloorGrid state={s} moving={grid.moving} close={() => setGrid(undefined)}
@@ -414,6 +427,7 @@ export function DuoMatch(props: Props) {
             <h2>房间 #{s.roomId} · 守夜记录</h2>
             {historyOpen && <>
               {run?.last && <WaveResult report={run.last} seat={mySeat} />}
+              <TripStatus state={s} seat={mySeat} />
               {night && <NightRecord {...props} />}
               <DuoPicks state={s} />
               {s.log.slice(0, 8).map((line, i) => <p key={i}>{line}</p>)}
@@ -471,7 +485,7 @@ export function DuoMatch(props: Props) {
       ) : (
         <aside className="duo-dock">
           {showChoices ? <DuoBoons {...props} /> : away && me ?
-            <Explore {...props} seat={me.duoSeat!} /> : <RoomPanel {...props} market={() => setMarket(true)} inspect={() => setInspecting(true)} open={moving => {
+            <Explore {...props} seat={me.duoSeat!} /> : <RoomPanel {...props} routes={()=>setRoutes(true)} gear={item=>{setGearItem(item);setMarket("gear");}} market={() => setMarket("shop")} inspect={() => setInspecting(true)} open={moving => {
             props.clear();
             setHistoryOpen(false);
             setGrid({ moving });

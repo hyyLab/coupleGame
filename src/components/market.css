@@ -82,3 +82,44 @@
   .duo-match .duo-bar time { white-space: nowrap; }
   .duo-match .duo-results { overflow: auto; max-height: 52dvh; }
 }
+
+/* 低矮视口也把装备放在原操作区内，保留战场高度。 */
+.battle-gear, .gear-slots, .team-slots { display: grid; gap: 5px; }
+.battle-gear:has(.route-open) { grid-template-columns: minmax(0,1fr) minmax(74px,24%); }
+.gear-slots { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.duo-match .gear-slot, .duo-match .route-open {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  min-width: 0; padding: 2px; min-height: 32px; font-size: 13px; color: var(--cream);
+  background: #352744; border: 1px solid #886092; box-shadow: inset 0 -2px #241935;
+}
+.duo-match .route-open { color: var(--mint); border-color: #589795; }
+.gear-icon { width: 21px; height: 21px; flex: none; background: #241b36; border-radius: 3px; vertical-align: middle; }
+.gear-icon[data-rare=true] { outline: 1px solid var(--coin); }
+.team-slots { grid-template-columns: auto 1fr; align-items: center; margin: 5px 0; color: var(--coin); font-size: 12px; }
+.team-slots b:nth-of-type(2) { color: var(--mint); }
+.duo-match .market .gear-slot { font-size: 13px; min-height: 37px; }
+.gear-details article, .swap-new {
+  padding: 8px 10px; margin-top: 7px; background: #392952; border-radius: 5px;
+  font-size: 13px; line-height: 1.45;
+}
+.gear-details b, .swap-new b { color: var(--coin); }
+.gear-details strong, .swap-impact, .swap-old span { color: var(--mint); }
+.market-cards b svg { margin-right: 4px; }
+.swap-gear { font-size: 13px; line-height: 1.35; }
+.swap-new { background: #234148; border-left: 3px solid var(--mint); margin-top: 0; }
+.duo-match .market .swap-old { text-align: left; background: #392952; border: 1px solid #845e98; box-shadow: none; }
+.duo-match .market .swap-old[aria-pressed=true] { background: #532c45; border-color: #f79993; }
+.duo-match .market .swap-old small { font-weight: 400; }
+.swap-old span { font-size: 12px; }
+.swap-impact > :first-child { color: #ffb4b2; }
+.swap-gear footer {
+  position: sticky; bottom: 0; background: #211935;
+  display: grid; grid-template-columns: 1fr 2fr; padding-block: 4px; gap: 5px;
+}
+.swap-gear footer small { grid-column: 1 / -1; }
+@media (max-width: 380px) {
+  .duo-match .market .swap-old { font-size: 13px; padding: 4px 6px; }
+  .swap-gear, .swap-new { font-size: 12px; line-height: 1.3; }
+  .market-cards article b { font-size: 13px; }
+  .market-cards .gear-icon { width: 16px; height: 16px; }
+}

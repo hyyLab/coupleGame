@@ -1,5 +1,5 @@
 import { DUO_LAYOUT, DUO_WAVES } from "./duo";
-import { exposed } from "./explore";
+import { campus, cargo, WALK_MS, exposed, patrolDistance } from "./explore";
 import type { DuoSeat, ExploreState, PublicMatchState } from "./types";
 
 // 医务室往返约 2.4 秒，留出点选和进出门的时间。只提示，不自动操作。
@@ -36,4 +36,22 @@ export function sortie(s: PublicMatchState, seat: DuoSeat) {
 export function firstStop(e: ExploreState, seat: DuoSeat) {
   if (!e.p10 || e.p10.delivered & (1 << seat)) return;
   return [3, 2, 1, 0].find(i => !(e.taken & (1 << i)));
+}
+
+export function routeOptions(s: PublicMatchState, seat: DuoSeat) {
+  const n = s.duo!.night!, e = n.explore!, run = s.duo!.run!;
+  const speed = n.coop?.jobs[seat] === "scout" && !n.coop.hands ? 1.25 : 1;
+  return campus.FINDS.map((find,site) => {
+    const distance = campus.routes(campus.HOME)[find.at];
+    // 在步行时间上留一秒操作余量，按自然倒计时估计，抢开、改道或遇险可改变结果。
+    const seconds = Math.ceil(distance * 2 * WALK_MS / (1000 * speed)) + 1;
+    const wave = s.interLeft ? (run.last?.wave ?? 0) + 1 : s.wave + 1;
+    const late = s.interLeft > 0 && seconds >= s.interLeft;
+    const loot = cargo(e,[site],s.dorms[0].doorMaxHp,true);
+    const near = e.stunnedUntil <= s.elapsed && n.coop?.event?.kind !== "freeze" &&
+      patrolDistance(e,site) <= (s.wave >= 7 ? 6 : 4);
+    const star = run.cache?.site === site;
+    if (star) loot.gold += run.cache!.gold;
+    return { ...loot, site, near, name:find.name, taken:!!(e.taken & (1<<site)), seconds, star, late, wave:wave + Number(late) };
+  });
 }

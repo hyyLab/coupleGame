@@ -255,3 +255,41 @@
   .duo-match .explore-sites button { font-size: 12px; }
   .duo-match .explore-sites button small { margin-top: 1px; font-size: 10px; }
 }
+
+.duo-match .relic-icon { width: 36px; height: 36px; image-rendering: pixelated; vertical-align: middle; flex: none; }
+.duo-match .fixture-cell { display: grid; place-content: center; justify-items: center; background: #392953; border-color: #ffc36c; }
+.fixture-cell .relic-icon { width: min(6cqw, 12cqh, 36px); height: auto; }
+.duo-match .fixture-cell small { color: var(--cream); font-size: 11px; margin: 0; }
+.relic-row > div, .fixture-panel strong { flex: 1; }
+.supply-done p:first-child { font-size: 19px; color: var(--mint); font-weight: bold; }
+@container (height < 250px) {
+  .duo-match .fixture-cell small { display: none; }
+}
+@media(max-width: 400px) {
+  .duo-match .fixture-panel .relic-icon { width: 28px; height: 28px; }
+  .duo-match .night-dialog .relic-row small { font-size: 12px; }
+}
+
+.duo-match .duo-build:has(.battle-gear) { grid-template-rows: minmax(44px,1fr) minmax(44px,1fr) minmax(34px,.7fr); }
+.duo-match .routes { width: min(418px, calc(100vw - 16px)); max-height: 94dvh; }
+.routes section { padding: 10px; }
+.routes-list { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; margin-block: 8px; }
+.duo-match .routes-list button {
+  display: grid; gap: 4px; text-align: left; padding: 8px; font-size: 13px;
+  background: linear-gradient(135deg, #393256, #352849); border: 1px solid #9975a9;
+  white-space: normal; line-height: 1.3;
+}
+.routes-list button b, .trip-cue b, .trip-history b { color: var(--coin); }
+.routes-list span, .routes b[data-safe=true], .trip-history { color: var(--mint); }
+.duo-match .routes small { font-size: 12px; }
+.routes b[data-safe=false], .duo-match .routes small[data-late=true] { color: #ffb5a1; }
+.trip-history { margin-top: 6px; font-size: 13px; }
+.trip-cue {
+  position: absolute; bottom: 2%; z-index: 1; pointer-events: none; text-align: center;
+  font-size: clamp(11px, 3.6cqw, 14px); line-height: 1.45; color: var(--mint);
+  padding: 4px 10px; background: #1f1731ed; border: 1px solid #79c8be; border-radius: 5px;
+}
+@media(max-width: 365px) {
+  .duo-match .routes-list button { font-size: 12px; padding: 6px; }
+  .duo-match .routes-list button small { font-size: 11px; }
+}

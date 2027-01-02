@@ -111,6 +111,7 @@ function gesture(s: MatchState, c: Cooperation, p: PlayerState, kind: keyof type
   } else if (kind === "hand") {
     if (!a || !b || a.hidden || b.hidden || !adjacent(a.cell, b.cell)) throw new Error("走到搭档身边再牵手");
     c.hands = { leader: seat, until: s.elapsed + 6 };
+    delete b.returnTrip;
     b.target = a.target;
   } else {
     if (!p.inBed || !other.inBed) throw new Error("两人都在床上才能互动");

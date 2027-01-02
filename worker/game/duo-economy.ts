@@ -2,7 +2,7 @@ import {
   buildingMaxHp, buildingStats, MAX_BUILDING_LEVEL,
 } from "../../src/game/catalog";
 import {
-  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, boltRate, roomPlan, doorGain, upgradePrice, type DuoKind,
+  DUO_BEDS, DUO_BUILDINGS, DUO_LAYOUT, DUO_START_COINS, duoIncome, duoFloor, fixtureAt, occupied, boltRate, roomPlan, doorGain, upgradePrice, type DuoKind,
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
 import { personalRate, price } from "../../src/game/coop";
@@ -108,7 +108,9 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
     }
     case "relocate":
     case "build": {
-      if (!duoFloor(s.duo).some(c => c.x === a.x && c.y === a.y)) throw new Error("请选择合法建筑位");
+      const slot = duoFloor(s.duo).findIndex(c => c.x === a.x && c.y === a.y);
+      if (slot < 0) throw new Error("请选择合法建筑位");
+      if (fixtureAt(s.duo!.night, slot)) throw new Error("该位置已有奇物");
       if (d.buildings.some(b => b.x === a.x && b.y === a.y)) throw new Error("该位置已有建筑");
       if (a.type === "relocate") {
         const b = d.buildings.find(b => b.id === a.id && b.x === a.fromX && b.y === a.fromY);
@@ -118,7 +120,7 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
         return;
       }
       if (!isDuoKind(a.kind) || (!room && (a.kind === "mine" || a.kind === "console"))) throw new Error("此建筑不可用");
-      if (room && d.buildings.length >= roomPlan(s.duo!.night!).limit) throw new Error("房内建筑已满");
+      if (room && occupied(d, s.duo!.night) >= roomPlan(s.duo!.night!).limit) throw new Error("房内建筑已满");
       const info = price(DUO_BUILDINGS[a.kind], s.duo!.night, p.duoSeat!, "build");
       const hp = buildingMaxHp(a.kind, 1);
       payNight(s, p, info.cost, info.bolt ?? 0);

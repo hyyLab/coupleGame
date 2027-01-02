@@ -104,3 +104,37 @@ export const legacy = layout(false);
 export const campus = layout(true);
 export type ExploreMap = typeof campus;
 export const mapFor = (e: ExploreState) => e.p10 ? campus : legacy;
+
+export const SALVO = 1;
+export const ARMOR = 2;
+export const TACTIC_PERCENT = 20;
+export function tacticsText(mask: number) {
+  return [mask & SALVO && "炮伤 +"+TACTIC_PERCENT+"%", mask & ARMOR && "门床减伤 "+TACTIC_PERCENT+"%"].filter(Boolean).join(" · ");
+}
+
+// 普通物资在回家时按当时的门上限结算。路线、背包预览和 Worker 共用一份报价。
+export function cargo(e: ExploreState, bag: number[], maxHp: number, field: boolean) {
+  const value = mapFor(e).contents(bag);
+  let tactics = 0;
+  if (field) for (const site of bag) {
+    if (site === 0) tactics |= SALVO;
+    if (site === 1) tactics |= ARMOR;
+    if (site === 2) value.bolt += 12;
+    if (site === 3) value.repair += Math.max(0, Math.ceil(maxHp * .18) - 120);
+  }
+  return { ...value, tactics };
+}
+
+// 沿去程与原路返回时的实际寻路格看最近距离。只提示当前巡逻位置，不预判下一次转向。
+export function patrolDistance(e: ExploreState, site: number) {
+  const distance = campus.routes(e.patrol);
+  const goal = campus.FINDS[site].at;
+  let cell = campus.HOME, closest = Infinity;
+  for (const to of [goal,campus.HOME]) {
+    while (cell !== to) {
+      cell = campus.nextCell(cell,to);
+      if (cell !== campus.HOME) closest = Math.min(closest,distance[cell]);
+    }
+  }
+  return closest;
+}
