@@ -33,6 +33,7 @@ export function Explore({ state: s, seat, connected, act }: {
     : r.carry ? (moving ? "冲刺中" : "背人减速") + " · 余 " + (other!.downUntil! - s.elapsed) + "s" : r.hidden ? "柜内 · 点格出柜"
     : e.chase === seat ? "追你了！快躲柜" : e.chase !== undefined ? "正在追搭档" :
       c?.hands ? "牵手同行" : step ?? (loaded && e.p10 ? "回床结算 · 组件升奇物" : c?.chest === "locked" ? "分踩双板开金箱" : c?.chest === "open" ? "中路金箱已开" : "点格移动 · 回家入账");
+  const cache = s.duo!.run?.cache;
   const bag = contents(r.bag);
   bag.gold += r.treasure ?? 0;
   return <section className="duo-build explore-panel" aria-label="探索与逃生">
@@ -43,7 +44,7 @@ export function Explore({ state: s, seat, connected, act }: {
     <div className="explore-sites">
       {FINDS.map((f,i) => <button className="secondary" key={f.at} data-site={i} disabled={disabled}
         data-guide={!!step && !loaded && first === i} aria-pressed={r.target === f.at} onClick={() => go(f.at)}>
-        {f.name}<small>{e.taken & (1 << i) ? "已取" : rewards(f)}</small>
+        {cache?.site === i && "★"}{f.name}<small>{e.taken & (1 << i) ? "已取" : cache?.site === i ? "宝藏 +" + cache.gold : rewards(f)}</small>
         {e.p10 && <small className="parts">{e.taken & (1 << i) ? "空箱" : "组件 +" + f.parts}</small>}
       </button>)}
     </div>

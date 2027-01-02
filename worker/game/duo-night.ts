@@ -1,3 +1,5 @@
+import { newRun, nextBuilding, payNight, restock } from "./run";
+import { PREP } from "../../src/game/run";
 import { buildingMaxHp, PLAYER_SPEED } from "../../src/game/catalog";
 import {
   BOXES, BOX_RECOVERY, DUO_LAYOUT, DUO_WAVES, MIRROR_CD, MIRROR_DURATION, MIRRORS, MODS, PICK_LIMIT, PICK_SECONDS, ROOMS,
@@ -8,7 +10,7 @@ import { price } from "../../src/game/coop";
 import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false, p12 = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -22,6 +24,7 @@ export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false
     n.coop = { jobs: ["guardian", "medium"], next: 18, round: 0, inspectReady: 1, chest: "locked", ready: [0, 0] };
     s.eventSecret = { pool: [] };
   }
+  if (n.explore?.p10 && p12) s.duo!.run = newRun();
   n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];
@@ -75,7 +78,8 @@ export function finishHall(s: MatchState) {
   for (const p of s.players) positionResident(s, p);
   s.groundLoot = [];
   if (n.widths) unpack(s, n);
-  s.interLeft = DUO_WAVES[0];
+  s.interLeft = s.duo!.run ? PREP : DUO_WAVES[0];
+  if (s.duo!.run) restock(s);
   pushLog(s, room.name + "亮灯！室友小栗每 6 秒帮忙修门或补刀。点地板建造。");
 }
 
@@ -203,7 +207,7 @@ function unpack(s: MatchState, n: DuoNight) {
 function place(s: MatchState, kind: Exclude<HallItem, "ice">, level: number, builtBy: DuoSeat, x: number, y: number) {
   const buildings = s.dorms[0].buildings;
   const hp = buildingMaxHp(kind, level);
-  buildings.push({ id: "base-" + buildings.length, x, y, kind, level, builtBy, hp, maxHp: hp });
+  buildings.push({ id: nextBuilding(s), x, y, kind, level, builtBy, hp, maxHp: hp });
 }
 
 export function hallAction(s: MatchState, p: PlayerState, a: ClientAction, now: number) {
@@ -319,14 +323,6 @@ function openSupply(s: MatchState, n: DuoNight, p: PlayerState, index: number) {
   }
   if (index === 3) reward += " + " + mod(s, n);
   return reward;
-}
-
-export function payNight(s: MatchState, p: PlayerState, gold: number, bolt: number) {
-  const d = s.dorms[0];
-  if (p.coins === undefined || p.coins < gold) throw new Error("金币不足");
-  if (d.lightning < bolt) throw new Error("共享闪电不足");
-  p.coins -= gold;
-  d.lightning -= bolt;
 }
 
 export function useNight(s: MatchState, p: PlayerState, a: ClientAction) {

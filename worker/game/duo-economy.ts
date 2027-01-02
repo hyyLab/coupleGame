@@ -6,8 +6,10 @@ import {
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
 import { personalRate, price } from "../../src/game/coop";
-import { payNight, positionResident } from "./duo-night";
-import { pushLog } from "./shared";
+import { nextBuilding, payNight } from "./run";
+import { equipped, refund } from "../../src/game/run";
+import { positionResident } from "./duo-night";
+import { nextRand, pushLog } from "./shared";
 
 export function seatDuo(s: MatchState, p: PlayerState): void {
   const seat = s.duo!.vacancies.shift();
@@ -46,7 +48,12 @@ export function produceDuo(s: MatchState): void {
     const seat = p.duoSeat!;
     const total = tenths[seat] + Math.round(personalRate(d, s.duo!, seat, !!p.inBed) * 10);
     tenths[seat] = total % 10;
-    const earned = Math.floor(total / 10);
+    let earned = Math.floor(total / 10);
+    const run = s.duo!.run;
+    if (run && earned > 0 && nextRand(s) < (equipped(run, "vein") ? 0.20 : 0.08)) {
+      earned *= 2;
+      run.rich[seat] = s.elapsed;
+    }
     p.coins = (p.coins ?? 0) + earned;
     s.duo!.team.stats[seat].income += earned;
   }
@@ -68,6 +75,7 @@ export function produceDuo(s: MatchState): void {
 function upgrade(s: MatchState, p: PlayerState, kind: DuoKind | "bed" | "door", level: number) {
   const { cost, bolt } = upgradePrice(kind, level, s.duo);
   payNight(s, p, cost, bolt);
+  return { cost, bolt };
 }
 
 function checkLevel(expected: number | undefined, current: number): void {
@@ -85,6 +93,19 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
   if (!p.alive || !p.inBed || p.dormId !== d.id) throw new Error("仅躺下的存活玩家可以操作");
   const room = s.duo!.night?.room;
   switch (a.type) {
+    case "sell": {
+      if (!s.duo!.run) throw new Error("本局不支持出售");
+      const index = d.buildings.findIndex(b => b.id === a.expectedId && b.x === a.x && b.y === a.y);
+      const b = d.buildings[index];
+      if (!b || b.builtBy !== p.duoSeat) throw new Error("只能出售自己的原建筑");
+      checkLevel(a.expectedLevel, b.level);
+      const back = refund(b);
+      d.buildings.splice(index, 1);
+      p.coins! += back.cost;
+      d.lightning += back.bolt;
+      pushLog(s, p.name + " 出售建筑，返还 " + back.cost + " 金 " + back.bolt + " 电");
+      return;
+    }
     case "relocate":
     case "build": {
       if (!duoFloor(s.duo).some(c => c.x === a.x && c.y === a.y)) throw new Error("请选择合法建筑位");
@@ -101,17 +122,22 @@ export function spendDuo(s: MatchState, p: PlayerState, a: ClientAction): void {
       const info = price(DUO_BUILDINGS[a.kind], s.duo!.night, p.duoSeat!, "build");
       const hp = buildingMaxHp(a.kind, 1);
       payNight(s, p, info.cost, info.bolt ?? 0);
-      d.buildings.push({ builtBy: p.duoSeat, id: room ? "base-" + d.buildings.length : `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
+      d.buildings.push({ builtBy: p.duoSeat, ...(s.duo!.run && { paid: { cost: info.cost, bolt: info.bolt ?? 0 } }), id: room ? nextBuilding(s) : `duo-${a.x}-${a.y}`, kind: a.kind, x: a.x, y: a.y, level: 1, hp, maxHp: hp });
       pushLog(s, `${p.name} 建造了${info.name}`);
       return;
     }
     case "upgrade-building": {
       const b = d.buildings.find(b => b.x === a.x && b.y === a.y);
       if (!b || !isDuoKind(b.kind)) throw new Error("这里没有建筑");
-      if (a.expectedId !== undefined && b.id !== a.expectedId) throw new Error("建筑已搬迁，请重新选择");
+      if ((s.duo!.run || a.expectedId !== undefined) && b.id !== a.expectedId) throw new Error("建筑已搬迁，请重新选择");
       checkLevel(a.expectedLevel, b.level);
       if (b.level >= MAX_BUILDING_LEVEL) throw new Error("建筑已满级");
-      upgrade(s, p, b.kind, b.level);
+      const paid = upgrade(s, p, b.kind, b.level);
+      if (s.duo!.run) {
+        b.paid ??= { cost: 0, bolt: 0 };
+        b.paid.cost += paid.cost;
+        b.paid.bolt += paid.bolt;
+      }
       b.level++;
       b.hp = b.maxHp = buildingMaxHp(b.kind, b.level);
       pushLog(s, `${p.name} 把${DUO_BUILDINGS[b.kind].name}升到了 Lv${b.level}`);

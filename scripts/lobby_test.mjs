@@ -2,7 +2,8 @@
  * node scripts/lobby_test.mjs [http://127.0.0.1:8787] [--screenshots] [--timeout] [--rescue]
  * 在同一 Edge 浏览器上下文中用两个标签页验证联机和双人宿舍。仅连接本机。
  * --classic 使用本地 scripts/classic-worker.ts 生成的旧存档。
- * --night 真人时钟守满 420 秒，再进入无尽第 9、10、11 波。
+ * --night P12 真实时钟八波，继续无尽。
+ * --p12 独立账号、商店、回收、抢开、首领、换波与强化。
  * --timeout 额外等待第二波的免费强化以及真人队列的服务端超时。
  * --events 两端选职、送金、双人机关、查寝和默契暗选。加 --caught 故意躲柜被宿管抓到。
  * --explore 点格拾取、藏柜重连、追击、背起搭档并冲刺回家。
@@ -25,6 +26,7 @@ const caught = args.includes("--caught");
 const checkEvents = args.includes("--events") || caught;
 const checkPolish = args.includes("--p10");
 const checkExplore = args.includes("--explore");
+const checkRun = args.includes("--p12");
 const checkNight = args.includes("--night");
 const checkTimeout = args.includes("--timeout");
 let step = "检查本地地址";
@@ -38,7 +40,7 @@ function pass() {
 }
 
 function localOrigin() {
-  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore", "--events", "--caught", "--p10"].includes(arg));
+  const positionals = args.filter(arg => !["--screenshots", "--timeout", "--rescue", "--night", "--classic", "--loot", "--explore", "--events", "--caught", "--p10", "--p12"].includes(arg));
   const u = new URL(positionals[0] ?? "http://127.0.0.1:8787");
   check(positionals.length <= 1 && ["http:", "https:"].includes(u.protocol)
     && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
@@ -133,7 +135,7 @@ async function mapClick(c, cell) {
 }
 function mines(c) {
   return c.snapshot.dorms[0].buildings.reduce((sum, b) =>
-    sum + (b.kind === "mine" ? [4,9,15,22,30][b.level-1] : 0), 0);
+    sum + (b.kind === "mine" ? [1,2,4,6,9][b.level-1] : 0), 0);
 }
 
 async function verifyGame(a, b, matched, restart = false) {
@@ -162,7 +164,7 @@ async function verifyGame(a, b, matched, restart = false) {
     }
     pass();
   }
-  const picks = restart || checkNight || checkPolish ? [] : [0, 3];
+  const picks = restart || checkNight || checkRun || checkPolish ? [] : [0, 3];
   step = "窄屏拖动不拾取，回中后轻点走向物品，到达才领取";
   const r = await b.canvas.boundingBox();
   await b.page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
@@ -192,7 +194,7 @@ async function verifyGame(a, b, matched, restart = false) {
   await until(() => both.every(c => c.inDorm && c.snapshot.pickLeft === 0));
   for (const c of both) {
     const n = c.snapshot.duo.night, d = c.snapshot.dorms[0], w = n.widths[n.room];
-    check(n.explore?.p10 && n.seats.every((t,i) => t.side === i && !t.carrying && !t.advanced) &&
+    check(c.snapshot.duo.run?.shops.length === 2 && n.explore?.p10 && n.seats.every((t,i) => t.side === i && !t.carrying && !t.advanced) &&
       n.neighbors.length === 2 && w >= 2 && w <= 5 && d.doorMaxHp === 1000 + (5 - w) * 100);
     let ice = 0;
     for (const [i, seat] of carried.entries()) {
@@ -215,11 +217,24 @@ async function verifyGame(a, b, matched, restart = false) {
   check([a.seat, b.seat].sort().join() === "0,1");
 }
 
+async function accountData(c) {
+  return c.page.evaluate(() => new Promise((resolve,reject) => {
+    const req = indexedDB.open("couplegame.local",1);
+    req.onsuccess = () => {
+      const db = req.result;
+      const all = db.transaction("accounts").objectStore("accounts").getAll();
+      all.onsuccess = () => { resolve(all.result); db.close(); };
+      all.onerror = reject;
+    };
+    req.onerror = reject;
+  }));
+}
 async function recorded(c, event) {
-  await c.page.waitForFunction(([room, key]) => {
-    const save = JSON.parse(localStorage.getItem("couplegame.meta.v1") || "{}");
-    return save.nights?.some(n => n.room === room && n.events.includes(key));
-  }, [c.room, event]);
+  const started = Date.now();
+  while (!(await accountData(c)).some(row => row.profile.nights.some(n=>n.room===c.room && n.events.includes(event)))) {
+    check(Date.now()-started < 6000);
+    await sleep(60);
+  }
 }
 
 async function events(host, guest) {
@@ -235,6 +250,7 @@ async function events(host, guest) {
   await capture(guest.page, "gift");
   pass();
   step = "下床分踩左右机关，宿管广播，走廊中央只开一次";
+  await host.page.locator(".rush-wave").click();
   await guest.page.locator(".duo-skill").click();
   await Promise.all(both.map(c => c.page.locator(".leave-bed").click()));
   await Promise.all(both.map(overview));
@@ -309,7 +325,7 @@ async function explore(host, guest) {
   await mapClick(guest, FINDS[3].at);
   await until(() => both.every(c => runner(c)?.target === FINDS[3].at && runner(c).cell !== HOME && !runner(c).bag.length));
   await until(() => both.every(c => runner(c)?.bag[0] === 3));
-  check(both.every(c => coins(c) === start + (c.elapsed - elapsed) * mines(c) && c.elapsed > elapsed && !c.inDorm));
+  check(both.every(c => coins(c) >= start + (c.elapsed - elapsed) * mines(c) && coins(c) <= start + 2*(c.elapsed-elapsed)*mines(c) && c.elapsed > elapsed && !c.inDorm));
   check(await screenFits(guest));
   await capture(guest.page, "explore-bag");
   pass();
@@ -345,7 +361,7 @@ async function explore(host, guest) {
   await until(() => both.every(c => map(c).chase === guest.seat), 20000);
   await capture(guest.page, "explore-chase");
   await until(() => both.every(c => runner(c)?.downUntil && runner(c).bag[0] === 2));
-  check(both.every(c => coins(c) >= waiting && coins(c) <= waiting + (c.elapsed-left)*mines(c) && !c.humans.find(p => p.id === id).alive));
+  check(both.every(c => coins(c) >= waiting && coins(c) <= waiting + 2*(c.elapsed-left)*mines(c) && !c.humans.find(p => p.id === id).alive));
   pass();
 
   step = "搭档离床接近，背起后同步慢行，一次冲刺把人和物资带回";
@@ -443,7 +459,7 @@ async function polish(host, guest) {
   await host.page.locator(".sortie[data-safe=false]").waitFor();
   const start = guest.elapsed, gold = wallet(guest);
   await until(() => both.every(c => c.elapsed >= start + 2));
-  check(both.every(c => wallet(c) === gold + mines(c)*(c.elapsed-start) && c.deltas > 10 && !c.errors));
+  check(both.every(c => wallet(c) >= gold + mines(c)*(c.elapsed-start) && wallet(c) <= gold + 2*mines(c)*(c.elapsed-start) && c.deltas > 10 && !c.errors));
   await page.locator(".go-home").click();
   await until(() => both.every(c => c.inDorm));
   pass();
@@ -463,7 +479,8 @@ async function cooperate(host, guest) {
   pass();
 
   step = "双方在 3 秒内释放技能并触发合击";
-  await until(() => both.every(c => c.elapsed >= 8));
+  if (host.snapshot.interLeft) await host.page.locator(".rush-wave").click();
+  await until(() => both.every(c => c.snapshot.ghosts.length));
   await host.page.locator(".duo-skill").click();
   await guest.page.locator(".duo-skill").filter({ hasText: "立即合击" }).waitFor();
   await guest.page.locator(".duo-skill").click();
@@ -484,14 +501,24 @@ function checkCooldown(c, before) {
 }
 
 async function pickBoon(host, guest) {
-  step = "第二波展示同一组三选一，只有轮到的玩家能选择，双方同步强化记录";
   const both = [host, guest];
-  await until(() => both.every(c => c.team.offer?.wave === 2), 65000);
+  step = "首波进入战斗后等待结算";
+  if (!host.snapshot.duo.run.last && host.snapshot.interLeft) {
+    await host.page.locator(".rush-wave").click();
+    await until(()=>both.every(c=>!c.snapshot.interLeft));
+  }
+  if (host.snapshot.wave === 1 && !host.snapshot.interLeft)
+    await until(() => both.every(c => c.snapshot.interLeft || c.snapshot.wave===2), 85000);
+  step = "第二波开波后同步选项";
+  if (host.snapshot.interLeft) await host.page.locator(".rush-wave").click();
+  await until(() => both.every(c => c.team.offer?.wave === 2));
   const offer = host.team.offer;
   check(offer.seat === guest.team.offer.seat && new Set(offer.choices).size === 3);
   check(offer.choices.join() === guest.team.offer.choices.join());
   const chooser = host.seat === offer.seat ? host : guest;
   const partner = chooser === host ? guest : host;
+  step = "两端主动展开强化，只有轮到的玩家能选择";
+  for (const c of both) await c.page.locator(".boon-toggle").click();
   const options = chooser.page.locator(".duo-boon-choice");
   await options.nth(2).waitFor();
   check(await options.count() === 3 && await partner.page.locator(".duo-boon-choice:enabled").count() === 0);
@@ -503,7 +530,12 @@ async function pickBoon(host, guest) {
     const pick = c.team.picks[0];
     return !c.team.offer && pick?.wave === 2 && !pick.auto && pick.seat === chooser.seat && pick.boon === offer.choices[1];
   }));
-  await Promise.all(both.map(c => c.page.locator(".duo-picks").filter({ hasText: name }).waitFor()));
+  step = "记录保留已选强化";
+  for (const c of both) {
+    await c.page.locator(".journal-toggle").click();
+    await c.page.locator(".history-picks").filter({hasText:name}).waitFor();
+    await c.page.locator(".journal-toggle").click();
+  }
   check(both.every(c => !c.errors));
   pass();
 }
@@ -567,6 +599,13 @@ async function lootGame(host, guest) {
   check(both.every(c => night(c).mirror === 1 && night(c).seats[guest.seat].boxes === 1));
   pass();
 
+  let extra = 0;
+  if (!buildings(host).some(b=>b.kind==="turret")) {
+    await tile(host.page,1);
+    await host.page.locator(".build-option-turret:enabled").click({timeout:30000});
+    await until(()=>both.every(c=>buildings(c).some(b=>b.kind==="turret")));
+    extra++;
+  }
   await pickBoon(host, guest);
   step = "搭档查看绯枝铃说明后启动，双方同步灼烧和冷却";
   const rect = await guest.canvas.boundingBox();
@@ -575,7 +614,7 @@ async function lootGame(host, guest) {
   check(!night(guest).readyAt && JSON.stringify(rect) === JSON.stringify(await guest.canvas.boundingBox()));
   await guest.page.locator(".use-mirror:enabled").click();
   await until(() => both.every(c => night(c).treeUntil > c.elapsed && night(c).caster === guest.seat &&
-    c.snapshot.ghosts[0].hp < c.snapshot.ghosts[0].maxHp));
+    c.snapshot.ghosts.some(g => g.hp < g.maxHp)));
   await capture(guest.page, "mirror");
   check(both.every(c => night(c).readyAt === night(host).readyAt));
   pass();
@@ -601,7 +640,7 @@ async function lootGame(host, guest) {
   await guest.canvas.waitFor();
   await until(() => guest.welcomes > welcome && guest.inDorm);
   check(night(guest).mirror === night(host).mirror && night(guest).seats[host.seat].boxes === 4 &&
-    night(guest).neighbors.length === 2 && buildings(guest).length === initial + 6 && both.every(c => !c.errors));
+    night(guest).neighbors.length === 2 && buildings(guest).length === initial + 6 + extra && both.every(c => !c.errors));
   await guest.page.locator(".journal-toggle").click();
   await guest.page.locator(".night-record").waitFor();
   await capture(guest.page, "equipment");
@@ -711,97 +750,220 @@ async function classic(host, guest) {
 
 // UI-only defense strategy. Snapshots are read-only and the local Worker
 // advances the same clocks as a regular pair of browsers.
+async function checkMarket(host, guest) {
+  const both = [host,guest], run = c=>c.snapshot.duo.run, shop = c=>run(c).shops[guest.seat];
+  const d = c=>c.snapshot.dorms[0], page = guest.page;
+  const tile = async (c,slot) => {
+    await c.page.locator(".night-layout").click();
+    await c.page.locator('[data-cell="'+slot+'"]').click();
+  };
+  step = "标签页 A、B 分档，手机货架锁定后刷新不影响搭档";
+  const data = await accountData(host);
+  check(data.length === 2 && data[1].name==="月亮" && data[0].name!==data[1].name);
+  check(both.every(c=>c.snapshot.interLeft + c.elapsed === 40));
+  const before = JSON.stringify(run(host).shops[host.seat]), first = shop(host).offers[0];
+  await page.setViewportSize({width:320,height:568});
+  await page.locator(".open-market").click();
+  await page.locator(".market-lock").first().click();
+  await until(()=>both.every(c=>shop(c).locked===1));
+  await page.locator(".reroll").click();
+  await until(()=>both.every(c=>shop(c).rolls===1));
+  check(both.every(c=>shop(c).offers[0]===first && JSON.stringify(run(c).shops[host.seat])===before));
+  check(await page.locator(".market").evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.clientWidth<=innerWidth));
+  await capture(page,"p12-market");
+  await page.locator(".market .dismiss").click();
+  pass();
+
+  step = "双端同步出售，重造使用新编号";
+  await tile(host,1);
+  await host.page.locator(".build-option-turret").click();
+  await until(()=>both.every(c=>d(c).buildings.length===1));
+  const id = d(host).buildings[0].id;
+  await tile(host,1);
+  const sale = host.page.locator(".sell");
+  await sale.filter({hasText:"52金"}).click();
+  await sale.filter({hasText:"确认出售"}).click();
+  await until(()=>both.every(c=>d(c).buildings.length===0));
+  await tile(host,1);
+  await host.page.locator(".build-option-turret").click();
+  await until(()=>both.every(c=>d(c).buildings.length===1 && d(c).buildings[0].id!==id));
+  pass();
+
+  step = "手机刷新保留 B 席和锁货，提前开波各获金币，消费幂等";
+  const prev = guest.welcomes;
+  await page.reload();
+  await until(()=>guest.welcomes > prev && guest.inDorm);
+  check(shop(guest).locked===1 && await page.evaluate(()=>sessionStorage.getItem("couplegame.account")==="B"));
+  await page.locator(".rush-wave").click();
+  await until(()=>both.every(c=>run(c).early>0 && !c.snapshot.interLeft && c.snapshot.ghosts.length));
+  step = "抢开后主机升塔";
+  await tile(host,1);
+  await host.page.locator(".upgrade-building:enabled").click();
+  await until(()=>both.every(c=>d(c).buildings[0].level===2));
+  await host.page.locator(".back-to-room").click();
+  step = "搭档建炮";
+  await tile(guest,2);
+  await page.locator(".build-option-turret:enabled").click();
+  await until(()=>both.every(c=>d(c).buildings.length===2));
+  await page.locator(".open-market").click();
+  step = "锁货重连与开波后正常购买，货位只消费一次";
+  // 先靠自然入账等待可以买的货品，货架全为高价品时再付费刷新。
+  for (let i=0; i<2 && !await page.locator(".market-buy:enabled").count() &&
+      !shop(guest).offers.some(k=>["cell","gun","rig","surge","scrap","vault"].includes(k)); i++) {
+    const previousRevision = shop(guest).revision;
+    await page.locator(".reroll:enabled").click();
+    await until(()=>shop(guest).revision!==previousRevision);
+  }
+  const rev = shop(guest).revision;
+  await page.locator(".market-buy:enabled").first().click({timeout:33000});
+  await until(()=>both.every(c=>shop(c).revision===rev+1 && shop(c).offers.includes(null)));
+  await page.locator(".market .dismiss").click();
+  pass();
+
+  if (host.elapsed < host.snapshot.duo.waveStartedAt+35) {
+    await tile(host,1);
+    await host.page.locator(".upgrade-building:enabled").click({timeout:20000});
+    await host.page.locator(".back-to-room").click();
+  }
+  step = "真实击杀首领，战报、速杀、掉落、下一波货架与强化同步";
+  await until(()=>both.every(c=>c.snapshot.ghosts.some(g=>!g.summonKind) || run(c).last),46000);
+  await page.locator(".duo-skill").click();
+  await until(()=>both.every(c=>run(c).last?.wave===1),43000);
+  check(both.every(c=>run(c).last.defeated && run(c).last.speed && run(c).last.drops && run(c).last.early &&
+    !shop(c).rolls && c.snapshot.interLeft && !c.errors));
+  check(JSON.stringify(run(host).last)===JSON.stringify(run(guest).last));
+  await page.locator(".wave-cue .wave-result").waitFor();
+  await capture(page,"p12-receipt");
+  pass();
+  await pickBoon(host, guest);
+}
+
 async function defend(host, guest) {
-  const both = [host, guest];
-  step = "空手入住，造炮塔与游戏机";
-  const tower = (slot, kind, price) => [1, 1, 2, 4, 7].map((n, i) => ({
-    slot, kind, cost: price * n, level: i + 1,
-  }));
-  const turret = tower(1, "turret", 80);
-  const queues = [
-    [{cost:80}, {slot:7, kind:"console", cost:200, level:1}, ...[180,400,900].map(cost => ({cost})), ...tower(2,"frost",110), ...tower(3,"repair",100)],
-    [turret[0], tower(8,"generator",120)[0], ...turret.slice(1), ...tower(6,"repair",100)],
+  const both = [host, guest], dorm = c => c.snapshot.dorms[0];
+  const positions = [[31,16],[33,16],[30,16],[34,16],[31,17],[33,17],[30,17],[34,17],[30,18],[34,18],[30,19],[34,19]];
+  const locate = slot => dorm(host).buildings.find(b=>b.x===positions[slot-1][0] && b.y===positions[slot-1][1]);
+  const plan = [
+    [1,"turret",80], [11,"console",200], [12,"generator",120], [2,"turret",80], [3,"laser",200],
+    [5,"frost",110], [10,"repair",100], [4,"laser",200], [6,"laser",200], [7,"laser",200],
+    [8,"mine",0], [9,"mine",0],
   ];
-  const dorm = c => c.snapshot.dorms[0];
-  let wave = 0;
-  const started = performance.now();
-  const seen = [];
-  const building = (c, slot) => dorm(c).buildings.find(b =>
-    slot === 9 ? b.x === 30 && b.y === 18 : b.x === [31,33,30,34][(slot-1)%4] && b.y === (slot > 4 ? 17 : 16));
-  async function buy(c, order) {
+  const gear = ["scope","ice","spikes","ruby"];
+  const wallet = c => c.humans.find(p=>p.id===c.selfId).coins;
+  const run = c => c.snapshot.duo.run;
+  const market = c => run(c).shops[c.seat];
+  async function purchase(c) {
+    const shop = market(c), rev = shop.revision, owned = run(c).shops.flatMap(t=>t.gear);
+    if (shop.gear.length===2) return false;
+    const i = shop.offers.findIndex(k=>gear.includes(k) && !owned.includes(k));
+    if (i<0 && (shop.rolls>=3 || wallet(c)<850)) return false;
+    step = "市集组装流派，第 " + host.snapshot.wave + " 波";
+    await c.page.locator(".open-market").click();
+    if (i>=0) await c.page.locator(".market-cards article,.empty-offer").nth(i).locator(".market-buy").click();
+    else await c.page.locator(".reroll").click();
+    await until(()=>market(c).revision>rev);
+    await c.page.locator(".market .dismiss").click();
+    return true;
+  }
+  async function act(c) {
+    const d = dorm(c), coins = wallet(c), {doorLevel:L,bedLevel:B} = d;
     const { page } = c;
-    if (!order.slot) {
-      const before = c.bedLevel;
-      await page.locator(".upgrade-bed").click();
-      await until(() => both.every(p => p.bedLevel === before + 1));
+    if (!c.humans.find(p=>p.id===c.selfId).alive) return;
+    const boss = c.snapshot.ghosts.some(g=>!g.summonKind);
+    const skill = c.team.skills[c.seat];
+    if (boss && c.team.readyAt[skill]<=c.elapsed && c.elapsed-c.snapshot.duo.waveStartedAt>=44 &&
+        (skill==="rapid" || d.doorHp<d.doorMaxHp*.7)) {
+      await page.locator(".duo-skill").click();
       return;
     }
+    if (d.doorHp && (d.doorHp<d.doorMaxHp*.68 || L<Math.min(16,Math.max(1,c.snapshot.wave*2-1))) &&
+        coins>=150*L+30*Math.max(0,L-3)**2 && d.lightning>=8*(L-2)) {
+      step = "门升级至 " + (L+1);
+      await page.locator(".upgrade-door").click();
+      return until(()=>both.every(t=>dorm(t).doorLevel===L+1));
+    }
+    if (B<5 && coins>=[80,180,400,900][B-1] && d.lightning>=8*(B-2)) {
+      step = "升床至 " + (B+1);
+      await page.locator(".upgrade-bed").click();
+      return until(()=>both.every(t=>t.bedLevel===B+1));
+    }
+    if (boss && c.snapshot.duo.night.mirror && c.snapshot.duo.night.readyAt<=c.elapsed) {
+      await page.locator(".night-mirror").click();
+      await page.locator(".use-mirror").click();
+      await until(()=>both.every(t=>t.snapshot.duo.night.readyAt>t.elapsed));
+      return;
+    }
+    if (coins>=400 && await purchase(c)) return;
+    if (c===host && c.snapshot.wave>1 && coins<450 && d.doorHp>d.doorMaxHp*.7) return;
+    if (c===guest && locate(1) && !locate(11) && coins<200) return;
+    const options = plan.map(([slot,kind,base])=>({slot,kind,base,lv:locate(slot)?.level??0}))
+      .filter(({kind,base,lv})=> lv<5 && coins>=base*[1,1,2,7,18][lv] &&
+        (kind==="mine" ? d.lightning>=[20,20,45,90,160][lv] : kind==="console" || d.lightning>=8*(lv-2)))
+      .sort((a,b)=>a.lv-b.lv);
+    if (!options.length) return;
+    const {slot,kind,lv} = options[0];
+    step = "地板 " + slot + " 建造或升级 " + kind + " 到 " + (lv+1);
     await page.locator(".night-layout").click();
-    await page.locator('[data-cell="' + order.slot + '"]').click();
-    if (order.level === 1) await page.locator(".build-option-" + order.kind).click();
+    await page.locator('[data-cell="'+slot+'"]').click();
+    if (!lv) await page.locator(".build-option-"+kind).click();
     else {
       await page.locator(".upgrade-building").click();
       await page.locator(".back-to-room").click();
     }
-    await until(() => both.every(p => building(p, order.slot)?.level === order.level));
+    await until(()=>locate(slot)?.level===lv+1);
   }
-
-  let last = -1;
-  while (wave < 11) {
+  let last = -1, wave = 0;
+  const seen = [], kills = [];
+  while (wave<11) {
     step = "长局同步，第 " + wave + " 波，已过 " + last + " 秒";
-    await until(() => both.every(c => c.elapsed > last && c.elapsed === host.elapsed));
+    await until(()=>both.every(c=>c.elapsed>last && c.elapsed===host.elapsed || c.status==="ended"));
     last = host.elapsed;
-    check(both.every(c => !c.errors && c.snapshot.wave === host.snapshot.wave) && last < 800);
-    if (host.status === "ended") {
-      step = "双端均守到第 420 秒天亮，贡献一致";
-      check(last === 420 && both.every(c => c.endReason === "dawn" && dorm(c).buildings.length === 6));
-      check(JSON.stringify(host.team.stats) === JSON.stringify(guest.team.stats));
-      for (const c of both) await c.page.locator(".duo-results").filter({hasText:"天亮了"}).waitFor();
-      await capture(guest.page, "dawn");
-      console.log("dawn", host.snapshot.duo.path, "wall seconds", Math.round((performance.now()-started)/1000));
+    check(last<1250 && both.every(c=>!c.errors && c.snapshot.wave===host.snapshot.wave));
+    const report = run(host).last;
+    if (report && report.wave>kills.length) kills.push(report.defeated);
+    if (host.status==="ended") {
+      step = "八波守夜成功，两个账号各结算一局";
+      check(wave===8 && both.every(c=>["boss-defeated","dawn"].includes(c.endReason)));
+      check(JSON.stringify(host.team.stats)===JSON.stringify(guest.team.stats));
+      for (const c of both) await c.page.locator(".meta-reward b").waitFor();
+      const data = await accountData(host);
+      check(data.length===2 && data.every(row=>row.profile.games===1 && row.profile.stars>0 && row.profile.album.length===1));
+      await capture(guest.page,"p12-win");
+      console.log("win",host.endReason,last,host.snapshot.duo.path,"kills",kills.filter(Boolean).length);
       pass();
-      step = "继续无尽，防线和余额保留";
-      const ids = dorm(host).buildings.map(b => b.id).join();
-      const wallets = host.humans.map(p => p.coins).join();
+      step = "继续无尽，建筑、余额和装备保留";
+      const ids=dorm(host).buildings.map(b=>b.id).join(), wallets=host.humans.map(p=>p.coins).join();
+      const items=run(host).shops.flatMap(t=>t.gear).join();
       await guest.button("继续无尽").click();
-      await until(() => both.every(c => c.snapshot.duo.endless && c.status === "playing"));
-      check(both.every(c => dorm(c).buildings.map(b => b.id).join() === ids && c.humans.map(p => p.coins).join() === wallets));
+      await until(()=>both.every(c=>c.snapshot.duo.endless && c.status==="playing"));
+      check(both.every(c=>dorm(c).buildings.map(b=>b.id).join()===ids && c.humans.map(p=>p.coins).join()===wallets &&
+        run(c).shops.flatMap(t=>t.gear).join()===items));
       pass();
-      queues[0].push(...tower(4,"laser",200), ...tower(5,"laser",200));
-      queues[1].push(...tower(9,"laser",200));
     }
-    if (wave !== host.snapshot.wave) {
-      wave = host.snapshot.wave;
+    if (host.snapshot.interLeft && (wave>0 ? host.snapshot.interLeft<=20 : last>=25)) {
+      await host.page.locator(".rush-wave").click();
+      await until(()=>both.every(c=>!c.snapshot.interLeft));
+    }
+    if (wave!==host.snapshot.wave && !host.snapshot.interLeft) {
+      wave=host.snapshot.wave;
       seen.push(wave);
-      console.log("wave", wave, "elapsed", last, "buildings", dorm(host).buildings.length, "door", host.doorHp);
-      if (wave === 8) await capture(host.page, "late");
-      if (wave === 11) break;
+      console.log("wave",wave,"elapsed",last,"buildings",dorm(host).buildings.length,"door",host.doorHp,"gear",run(host).shops.flatMap(t=>t.gear).join("/"));
+      if (wave===8) await capture(host.page,"late");
+      if (wave===11) break;
     }
     if (host.team.offer) {
-      const {seat, choices} = host.team.offer;
-      const pick = ["sleep","sync","lastStand","shelter","supply","ice","thorns","double","rally"].find(b => choices.includes(b));
-      await both.find(c => c.seat === seat).page.locator(".duo-boon-choice").nth(choices.indexOf(pick)).click();
-      await until(() => both.every(c => !c.team.offer));
+      const { seat, choices } = host.team.offer;
+      const pick = ["double","ice","thorns","sleep","lastStand","sync","shelter","rally","supply"].find(b=>choices.includes(b));
+      const chooser = both.find(c=>c.seat===seat);
+      await chooser.page.locator(".boon-toggle").click();
+      await chooser.page.locator(".duo-boon-choice").nth(choices.indexOf(pick)).click();
+      await until(()=>both.every(c=>!c.team.offer));
     }
-    for (const [i,c] of both.entries()) {
-      const d = dorm(c);
-      const coins = c.humans.find(p => p.id === c.selfId).coins;
-      const order = queues[i][0];
-      if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6 && d.lightning >= 8 * (d.doorLevel - 2) && coins >= d.doorLevel * 150 + 30 * Math.max(0, d.doorLevel - 3) ** 2) {
-        step = "升级门，第 " + wave + " 波";
-        await c.page.locator(".upgrade-door").click();
-        await until(() => both.every(p => dorm(p).doorLevel === d.doorLevel + 1));
-      } else if (order && coins >= order.cost && d.lightning >= 8 * ((order.level ?? c.bedLevel + 1) - 3)) {
-        step = "购买 " + (order.kind || "bed") + " 第 " + last + " 秒";
-        await buy(c, queues[i].shift());
-      }
-    }
+    for (const c of both) if (c.status==="playing") await act(c);
   }
   step = "无尽连续通过第 9 和 10 波，双端进入第 11 波";
-  check(seen.join() === "1,2,3,4,5,6,7,8,9,10,11" &&
-    both.every(c => c.snapshot.duo.endless && dorm(c).buildings.length === 9 && !c.errors));
-  await Promise.all(both.map(c => c.page.getByText("无尽 · 第 11 波").waitFor()));
-  await capture(host.page, "endless");
+  check(seen.join()==="1,2,3,4,5,6,7,8,9,10,11" && both.every(c=>c.snapshot.duo.endless && !c.errors));
+  for (const c of both) await c.page.getByText("无尽 · 第 11 波").waitFor();
+  await capture(host.page,"endless");
   pass();
 }
 
@@ -855,6 +1017,10 @@ async function run(browser, origin) {
   await guest.page.setViewportSize({ width: 390, height: 844 });
   await guest.page.goto(link);
   await guest.button("一起守夜").waitFor();
+  if (checkRun || checkNight) {
+    await guest.button("本地账号 B").click();
+    await guest.page.getByLabel("玩家昵称").fill("月亮");
+  }
   const info = await context.request.get(origin + "/api/rooms/" + host.room);
   check(info.ok() && (await info.json()).players.length === 1 && !guest.welcomes);
   pass();
@@ -869,6 +1035,7 @@ async function run(browser, origin) {
   await capture(guest.page, "game");
   pass();
 
+  if (checkRun) return checkMarket(host,guest);
   if (checkPolish) return polish(host, guest);
   if (checkEvents) return events(host, guest);
   if (checkNight) return defend(host, guest);
@@ -899,8 +1066,7 @@ async function run(browser, origin) {
   await host.page.locator(".upgrade-bed").click();
   await until(() => host.bedLevel === 2 && guest.bedLevel === 2);
   const n = guest.snapshot.duo.night;
-  const from = 2 + Math.max(0, 4 - n.widths[n.room]) + guest.snapshot.dorms[0].buildings.reduce((sum,b) =>
-    sum + (b.kind === "mine" ? b.level === 2 ? 9 : 4 : 0), 0);
+  const from = 3 + Math.max(0, 4 - n.widths[n.room]) + mines(guest);
   await guest.page.locator(".duo-bed-up").filter({ hasText: "+" + from + " → +" + (from + 2) }).waitFor();
   check(guest.team.bedUp?.seat === host.seat && guest.team.bedUp.from === from && guest.team.bedUp.to === from + 2);
   pass();

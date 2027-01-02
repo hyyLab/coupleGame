@@ -1,0 +1,64 @@
+.duo-match .night-tools .open-market { background: #38505b; border-color: #8ae3ce; color: var(--mint); }
+.duo-match .night-dialog.market {
+  width: min(468px, calc(100vw - 16px));
+  max-height: 94dvh;
+  border-color: #a58ac6;
+  background: linear-gradient(#302344, #211935);
+}
+.market section { padding: 12px; }
+.market .duo-line { color: var(--coin); }
+.market-bank { display: flex; align-items: center; justify-content: space-between; margin: 9px 0; }
+.market-bank b { color: var(--mint); }
+.market-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-block: 10px; }
+.market-cards article, .empty-offer {
+  display: grid; gap: 3px; padding: 8px;
+  grid-template-rows: auto auto 1fr auto;
+  background: #3a2b50; box-shadow: inset 0 -3px #231a30;
+  border: 1px solid #805e96; border-radius: 5px;
+  font-size: 12px; line-height: 1.35;
+}
+.market-cards article b { color: #ffdb9b; font-size: 15px; }
+.market-cards article[data-rare=true] { background: linear-gradient(135deg,#733e53,#3d253d); border-color: var(--coin); }
+.market-cards article[data-rare=true] small { color: var(--coin); }
+.market-cards article[data-locked=true] { border-color: var(--mint); }
+.market-cards .empty-offer { place-content: center; display: flex; align-items: center; color: var(--dim); }
+.market-cards footer { display: grid; gap: 4px; grid-template-columns: 1.3fr 1fr; margin-top: 5px; }
+.duo-match .market-cards button { padding: 3px 0; font-size: 13px; }
+.market-cards button[aria-pressed=true] { color: var(--mint); }
+.swap-gear { display: grid; gap: 5px; }
+.market-loadout { border-top: 1px dashed var(--rim); padding-top: 9px; margin-top: 9px; font-size: 13px; }
+.market-loadout b, .wave-result b { color: var(--coin); }
+.market-loadout summary { color: var(--mint); cursor: pointer; padding-block: 6px; }
+.duo-match .market small { font-size: 12px; }
+.duo-match .duo-threat .rush-wave {
+  margin-left: auto; flex: none; padding: 2px 9px; color: var(--coin); background: #31213f;
+  border: 1px solid #b68371; box-shadow: none; min-height: 27px; font-size: 12px;
+}
+.duo-match .duo-threat:has(.rush-wave) { padding-block: 2px; }
+.wave-result { font-size: 12px; line-height: 1.55; }
+.wave-cue {
+  position: absolute; pointer-events: none; top: 7%; padding: 7px 12px; text-align: center;
+  background: #211932eb; border: 1px solid var(--coin); box-shadow: 0 3px #160e26;
+  color: var(--cream); border-radius: 4px; font-weight: bold; animation: wave-in .28s steps(5);
+}
+.wave-cue .wave-result { font-weight: 500; font-size: clamp(10px, 3.5cqw, 14px); }
+@keyframes wave-in { from { opacity: .15; transform: translateY(-10px); } }
+@media (prefers-reduced-motion: reduce) { .wave-cue { animation: none; } }
+.duo-match .sale-row { display: flex; gap: 5px; }
+.sale-row .upgrade-building { flex: 1; }
+.duo-match .sale-row .sell { color: #ffcea1; font-size: 12px; }
+@media (max-width: 380px) {
+  .duo-match .market section { padding: 8px; }
+  .market-cards article { padding: 6px; }
+  .duo-match .market-cards button { font-size: 12px; }
+  .duo-match .duo-threat .rush-wave { font-size: 11px; padding-inline: 4px; }
+}
+
+/* 让开波、战斗和查寝共用一行高度，避免短屏上挪动画布。 */
+@media (max-width: 450px) and (max-height: 710px) {
+  .duo-match .duo-threat:has(.rush-wave) { padding-block: 0; }
+  .duo-match .duo-threat .rush-wave { min-height: 23px; }
+  .duo-match .duo-hud { padding-block: 1px; }
+  .duo-match .duo-bar time { white-space: nowrap; }
+  .duo-match .duo-results { overflow: auto; max-height: 52dvh; }
+}

@@ -1,3 +1,4 @@
+import { accounts, activeAccount, meta, selectAccount, type Account } from "../meta/accounts";
 import { Pixel } from "./MoonRoom";
 import { MetaEntry } from "./MetaEntry"; // P9-C
 import { useEffect, useRef, useState } from "react";
@@ -31,15 +32,30 @@ function Waiting({ until, cancel }: { until: number; cancel: () => void }) {
 }
 
 export function Entrance({ busy, error, queueUntil, cancel, enter }: EntranceProps) {
-  const [name, setName] = useState("玩家");
+  const [account, setAccount] = useState(activeAccount);
+  const [name, setName] = useState(meta.name);
+  function switchTo(id: Account) {
+    if (account === id) return;
+    void accounts[account].rename(name);
+    selectAccount(id);
+    setAccount(id);
+    setName(accounts[id].name());
+  }
   const [code, setCode] = useState(invitationRoom);
   const [mode, setMode] = useState<"home" | "invite" | "manual">(code ? "invite" : "home");
-  const go = (action: EntryAction) => enter(action, name.trim() || "玩家", code.trim().toUpperCase());
+  const go = (action: EntryAction) => {
+    void meta.rename(name);
+    enter(action, name.trim() || "玩家", code.trim().toUpperCase());
+  };
   return (
     <section className="connect panel connect-card entry-options">
       {queueUntil !== null ? <Waiting until={queueUntil} cancel={cancel} /> : (
         <>
           {mode === "invite" && <h2>搭档邀请你加入房间 #{code}</h2>}
+          <div className="local-accounts" role="group" aria-label="本地账号">
+            {(["A","B"] as const).map(id => <button key={id} className="secondary" disabled={busy}
+              aria-pressed={account === id} onClick={() => switchTo(id)}>本地账号 {id}</button>)}
+          </div>
           <label>
             玩家昵称
             <input disabled={busy} value={name} maxLength={12} onChange={e => setName(e.target.value)} />
@@ -55,7 +71,7 @@ export function Entrance({ busy, error, queueUntil, cancel, enter }: EntrancePro
                 <span>快速匹配</span><small>寻找在线真人搭档</small>
               </button>
               {/* P9-C · 首页宿舍入口 */}
-              <MetaEntry busy={busy} />
+              <MetaEntry key={account} busy={busy} />
               <button data-entry="code" disabled={busy} className="entry-link" onClick={() => setMode("manual")}>
                 <Pixel name="code" />
                 <span>输入房间号</span><small>已有邀请 · 5 位房号</small>

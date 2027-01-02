@@ -239,7 +239,7 @@ async function benchmark(browser, origin) {
   await setupScene(clients);
   if (stress) {
     step = "stress and scene teardown";
-    await until(() => clients.every(c => c.ghosts > 0), 15000);
+    await until(() => clients.every(c => c.ghosts > 0), 47000);
     return runStress(clients, enterMatch, args.includes("--screenshots"), args.includes("--rush"), args.includes("--pan"));
   }
   const result = { browserVersion: browser.version(), scenario: "duo-bed-lv2-one-turret", quick, sampleMs,
@@ -248,7 +248,7 @@ async function benchmark(browser, origin) {
   for (const phase of quick ? ["preparation"] : ["preparation", "battle"]) {
     step = "wait for " + phase;
     if (phase === "battle") {
-      await until(() => clients.every((c) => c.phase === phase && c.ghosts > 0), 15000);
+      await until(() => clients.every((c) => c.phase === phase && c.ghosts > 0), 47000);
       await sleep(1300);
     }
     step = "sample " + phase;
@@ -269,7 +269,7 @@ try {
       : { channel: process.env.CG_BROWSER_CHANNEL || "msedge" }),
   });
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Deadline")), stress ? 120000 : quick ? 35000 : 85000);
+    timer = setTimeout(() => reject(new Error("Deadline")), stress ? 160000 : quick ? 35000 : 85000);
   });
   const result = await Promise.race([benchmark(browser, origin), deadline]);
   console.log(JSON.stringify(result, null, 2));

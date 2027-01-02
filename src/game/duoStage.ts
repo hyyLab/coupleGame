@@ -13,7 +13,7 @@ import { paintGesture, paintWater } from "./coopArt";
 import { paintRoom } from "./roomArt";
 import { paintBed, type SleepPose } from "./bedArt";
 import { paintGhost } from "./ghostArt";
-import { box, cream, gold, ink, paintBarrel, paintDoor, paintTower, panel, star } from "./defenseArt";
+import { box, coin, cream, gold, ink, paintBarrel, paintDoor, paintTower, panel, star } from "./defenseArt";
 import { Feedback, label, laneY, padsFor, route } from "./sceneFeedback";
 import { SceneSound } from "./sceneSound";
 
@@ -488,6 +488,10 @@ export class DuoStage {
   private drawPads(c: Pen, s: PublicMatchState, time: number) {
     const sel = this.selection;
     for (const [i, { x, y, cell }] of padsFor(s.duo).entries()) {
+      // 未选中的屏外地板不提交绘制，选中塔仍需投影门外射程。
+      const selected = sel?.kind === "slot" && sel.x === cell.x && sel.y === cell.y;
+      if (!selected && (x < this.view.left - 36 || x > this.view.left + this.view.width + 36 ||
+          y < this.view.top - 36 || y > this.view.top + this.view.height + 36)) continue;
       const b = this.buildings[i];
       if (b) this.drawTower(c, b, x, y, time, s.duo!.team.rapidUntil > s.elapsed);
       else if (s.duo?.night) {
@@ -499,7 +503,7 @@ export class DuoStage {
         }), x - 20, y - 21);
       }
       else c.drawImage(this.frame("pad" + i, 44, 44, p => padArt(p, i + 1)), x - 22, y - 22);
-      if (sel?.kind !== "slot" || sel.x !== cell.x || sel.y !== cell.y) continue;
+      if (!selected) continue;
       focus(c, x, y, 23, 23, "#fff997");
       const kind = b?.kind ?? sel.preview;
       if (!kind) continue;
@@ -545,7 +549,7 @@ export class DuoStage {
       c.drawImage(this.frame("tube" + kind + lv, 48, 48, p => paintBarrel(p, kind === "laser", lv)), -24, -24 + Math.round(kick));
       c.restore();
       if (this.state?.duo?.night?.coop?.event?.kind === "outage") label(c, x, y, "停电", gold);
-      else if (rapid) focus(c, x, y, 19, 19, "#ffb142");
+      else if (rapid) c.drawImage(this.frame("rapid-frame", 48, 48, p => focus(p, 24, 24, 19, 19, "#ffb142")), x - 24, y - 24);
     }
     if (b.frozen) {
       panel(c, x - 19, y - 18, 38, 35, "#8bf2ff99", 5);
@@ -589,7 +593,19 @@ export class DuoStage {
     c.drawImage(art, x - size / 2, y - size / 2, size, size);
     if (time >= a.hit && time < a.hit + 130) focus(c, x, y, size / 2, size / 2, cream);
     bar(c, x, y - size / 2 - 7, size, g.hp / g.maxHp, color);
-    if (kind === "clone") label(c, x, y - 32, "分身", color, 10);
+    if (g.treasure === "gold") {
+      coin(c, x, y - 2);
+      star(c, x + 12, y - 10, 3, gold);
+      c.drawImage(this.frame("gold-tag", 46, 16, p => label(p, 23, 8, "黄金鬼", gold, 10)), x - 23, y - 37);
+    } else if (g.treasure === "chest") {
+      c.save();
+      c.translate(x - 9, y - 5);
+      c.scale(.6,.6);
+      paintChest(c);
+      c.restore();
+      c.drawImage(this.frame("chest-tag", 46, 16, p => label(p, 23, 8, "宝箱鬼", "#86ffdc", 10)), x - 23, y - 37);
+    }
+    if (kind === "clone") c.drawImage(this.frame("clone-tag"+g.path, 36, 16, p => label(p, 18, 8, "分身", color, 10)), x - 18, y - 40);
     if (!kind) {
       const title = g.chargeLeft ? "蓄力 " + g.chargeLeft + "s" : g.mode === "heal" ? "回血" :
         retreat ? "撤退" : DUO_ROUTES[g.path] + " " + g.evolution;

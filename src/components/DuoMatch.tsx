@@ -9,6 +9,8 @@ import {
 } from "../game/duo";
 import type { SceneSelection } from "../game/GameScene";
 import type { Building, BuildingKind, ClientAction, GhostPath, PublicMatchState } from "../game/types";
+import { Market, WaveResult } from "./Market";
+import { BATTLE, BOSS_AT, YIELD, refund, summonBonus } from "../game/run";
 import { FloorGrid, Hall, NightActions, NightDialog, priceText, NightRecord, Rooms } from "./Night";
 import { Explore } from "./Explore";
 import { CoopDialog, Inspection } from "./Coop";
@@ -44,7 +46,11 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function effect(kind: DuoKind, level: number) {
+function effect(kind: DuoKind, level: number, duo: PublicMatchState["duo"]) {
+  if (duo?.run && (kind === "mine" || kind === "console" || kind === "generator")) {
+    const rate = YIELD[kind][level - 1];
+    return kind === "console" ? "+" + rate + " 电/秒" : "每人 +" + rate + " 金/秒";
+  }
   if (kind === "console") return "+" + buildingStats(kind, level).lightning + " 闪电/秒";
   if (kind === "mine") return "每人 +" + buildingStats(kind, level).coins + " 金币/秒";
   if (kind === "generator") return `每人 +${duoFactoryIncome(level)} 金币/秒`;
@@ -54,8 +60,9 @@ function effect(kind: DuoKind, level: number) {
   return `${base} · ${range?.toFixed(1)} 格`;
 }
 
-type DockProps = Props & { inspect: () => void; open: (b?: Building) => void };
+type DockProps = Props & { market: () => void; inspect: () => void; open: (b?: Building) => void };
 function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, act, open }: DockProps) {
+  const [confirm, setConfirm] = useState<string>();
   const night = state.duo?.night;
   const floor = duoFloor(state.duo);
   const fullRoom = night?.room && state.dorms[0].buildings.length >= roomPlan(night).limit;
@@ -67,6 +74,9 @@ function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, 
   const back = <button className="secondary back-to-room" onClick={clear}>返回</button>;
   if (building) {
     const { level } = building;
+    const offer = building.id + "-" + level;
+    const value = refund(building);
+    const sale = state.duo?.run && building.builtBy === state.players.find(p => p.id === selfId)?.duoSeat;
     const kind = building.kind as DuoKind;
     const full = level >= MAX_BUILDING_LEVEL;
     const price = upgradePrice(kind, level, state.duo);
@@ -80,13 +90,21 @@ function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, 
           {back}
         </div>
         <div className="duo-stats">
-          <b>{effect(kind, level)}</b>{!full && <em> → {effect(kind, level + 1)}</em>}
+          <b>{effect(kind, level, state.duo)}</b>{!full && <em> → {effect(kind, level + 1, state.duo)}</em>}
           <small>{night?.blind && "余额 " + coins + " 金 · " + state.dorms[0].lightning + " 电 ｜ "}{perks.join(" · ") || DUO_BUILDINGS[kind].desc}</small>
         </div>
-        <button className="upgrade-building" disabled={!canBuild || full || coins < price.cost || state.dorms[0].lightning < price.bolt}
-          onClick={() => act({ type: "upgrade-building", x, y, expectedLevel: level, expectedId: building.id })}>
-          {full ? "已满级" : `升级到 Lv${level + 1} · ${priceText(price)}`}
-        </button>
+        <div className="sale-row">
+          {sale && <button className="secondary sell" disabled={!canBuild}
+            onClick={() => {
+              if (confirm !== offer) return setConfirm(offer);
+              act({ type: "sell", x, y, expectedId: building.id, expectedLevel: level });
+              clear();
+            }}>{confirm === offer ? "确认出售" : "出售"} · {value.cost}金{value.bolt ? " " + value.bolt + "电" : ""}</button>}
+          <button className="upgrade-building" disabled={!canBuild || full || coins < price.cost || state.dorms[0].lightning < price.bolt}
+            onClick={() => act({ type: "upgrade-building", x, y, expectedLevel: level, expectedId: building.id })}>
+            {full ? "已满级" : `升级到 Lv${level + 1} · ${priceText(price)}`}
+          </button>
+        </div>
       </section>
     );
   }
@@ -102,7 +120,7 @@ function BuildingPanel({ state, selection, setPreview, canBuild, selfId, clear, 
           const distant = !(k !== "frost" && night?.mods.includes("chase")) && range !== undefined && Math.hypot(x - DUO_LAYOUT.entry.x, y - DUO_LAYOUT.entry.y) > range;
           return (
             <button key={k} className={`secondary build-option-${k}`}
-              disabled={!canBuild || !!fullRoom || coins < info.cost || state.dorms[0].lightning < (info.bolt ?? 0)} title={`${info.desc} · ${effect(k, 1)}`}
+              disabled={!canBuild || !!fullRoom || coins < info.cost || state.dorms[0].lightning < (info.bolt ?? 0)} title={`${info.desc} · ${effect(k, 1, state.duo)}`}
               onMouseEnter={() => setPreview(k)} onMouseLeave={() => setPreview(null)}
               onFocus={() => setPreview(k)} onBlur={() => setPreview(null)}
               onClick={() => { act({ type: "build", kind: k, x, y }); clear(); }}>
@@ -210,21 +228,34 @@ const Durability = memo(function Durability({ kind, hp, max, level }: { kind: "d
   );
 });
 
-function Threat({ state: s, seat }: { state: PublicMatchState; seat: 0 | 1 }) {
+function Threat({ state: s, seat, act, ready }: {
+  state: PublicMatchState; seat: 0 | 1; act: Props["act"]; ready: boolean;
+}) {
   const boss = s.ghosts.find(g => !g.summonKind && g.hp > 0);
   const minions = s.ghosts.filter(g => g.summonKind && g.hp > 0).length;
   const dorm = s.dorms[0];
   const frozen = dorm.buildings.filter(b => (b.frozen ?? 0) > 0).length;
   const charging = boss && (boss.chargeLeft ?? 0) > 0;
+  const run = s.duo?.run;
+  const age = s.elapsed - s.duo!.waveStartedAt;
   const nextWave = DUO_WAVES.find(at => at > s.elapsed);
   const danger = frozen ? `${frozen} 座塔冻结` : dorm.corrosion ? `腐蚀 ${dorm.corrosion} 秒`
     : boss?.mode === "retreat" ? "撤退" : boss?.mode === "heal" ? "回血" : "";
   const title = boss ? DUO_ROUTES[boss.path] + "猛鬼 · " + Math.ceil(boss.hp) + "/" + boss.maxHp
     : minions ? "小鬼 × " + minions : s.duo?.night?.explore?.out.some(Boolean) ? "门前暂无敌人" : "走廊暂时安全";
   const detail = charging ? "蓄力 " + boss.chargeLeft + " 秒 · " + attacks[boss.path]
-    : danger || (boss ? "小鬼 / 分身 × " + minions : s.interLeft ? s.interLeft + " 秒后来袭"
+    : danger || (run && !boss && !s.interLeft ? "首领 " + Math.max(0, BOSS_AT - age) + "s" : boss ? "小鬼 / 分身 × " + minions : s.interLeft ? s.interLeft + " 秒后来袭"
       : nextWave ? "下一波 · " + (nextWave - s.elapsed) + " 秒" : "");
   const tip = s.duo?.night?.explore?.p10 ? sortie(s, seat) : undefined;
+  if (run && s.interLeft) {
+    const wave = (run.last?.wave ?? 0) + 1;
+    return <div className="duo-threat">
+      {tip && <em className="sortie" data-safe={tip.safe}>{tip.text}</em>}
+      <b>{run.cache && ready ? "★ " + mapFor(s.duo!.night!.explore!).FINDS[run.cache.site].name : s.interLeft + "s 后开波"}</b>
+      {ready && <button className="rush-wave" onClick={() => act({type:"summon", wave})}>
+        提前开波 +{summonBonus(s.interLeft, wave)}金</button>}
+    </div>;
+  }
   return <ThreatBar title={title} detail={detail} charging={!!charging} tip={tip?.text} safe={tip?.safe} />;
 }
 
@@ -242,6 +273,8 @@ const ThreatBar = memo(function ThreatBar({ title, detail, charging, tip, safe }
 
 export function DuoMatch(props: Props) {
   const { state: s, selfId, connected, mountRef, selection, act } = props;
+  const [market, setMarket] = useState(false);
+  const run = s.duo!.run;
   const [grid, setGrid] = useState<{ moving?: Building }>();
   const night = s.duo!.night;
   const picking = !!night && s.pickLeft > 0;
@@ -257,7 +290,7 @@ export function DuoMatch(props: Props) {
   const won = s.endReason === "dawn" || s.endReason === "boss-defeated";
   const { endless, team } = s.duo!;
   const offer = team.offer;
-  const showChoices = offer && offer.wave !== deferredWave;
+  const showChoices = offer && (run ? deferredWave === -1 : offer.wave !== deferredWave);
   const timed = !endless && !ended;
   const guide = useFirstNight("duo", !ended && s.elapsed < DUO_WAVES[1]);
   const building = selection?.kind === "slot" && dorm.buildings.find(b => b.x === selection.x && b.y === selection.y);
@@ -283,7 +316,7 @@ export function DuoMatch(props: Props) {
   const outcome = coop?.result && coop.result.until > s.elapsed ? coop.result.text : undefined;
   const mySeat = me?.duoSeat ?? 0;
   const openPartner = () => setPanel("partner");
-  useEffect(() => { setPanel(undefined); }, [picking, ended]);
+  useEffect(() => { setPanel(undefined); setMarket(false); }, [picking, ended, !!away, !!me?.alive]);
   const partnerStatus = !partner ? "空席" : !partner.alive ? "倒下" : !partner.connected ? "掉线"
     : friend?.carry ? "背人" : friend?.hidden ? "躲藏" : friend && explore?.chase === partner.duoSeat ? "被追" : friend ? "外出" : "在线";
   const bag = away && explore && mapFor(explore).contents(away.bag);
@@ -299,10 +332,14 @@ export function DuoMatch(props: Props) {
       : kit.parts > 0 && !Object.values(kit.levels).some(Boolean) ? "点门右盲盒领奇物"
       : kit.parts > 0 && Object.values(kit.levels).includes(1) ? "点奇物 · 用组件升级" : undefined
     : undefined;
-  const direct = explore?.p10 ? mineRate(dorm) : 0;
+  const direct = explore?.p10 ? mineRate(dorm, s.duo) : 0;
+  const age = s.elapsed - s.duo!.waveStartedAt;
+  const cache = run?.cache;
+  const treasure = cache && explore && !away && !selection && s.interLeft > 0
+    ? "★ " + mapFor(explore).FINDS[cache.site].name + " +" + cache.gold + "金" : undefined;
   const latest = team.picks.at(-1);
   const phase = walking && night.room ? "一起入住" : picking ? "选房 · " + s.pickLeft + "s" : ended ? (won ? "守夜成功" : "宿舍失守")
-    : endless ? `无尽 · 第 ${s.wave} 波` : `第 ${s.wave} / ${DUO_FINAL_WAVE} 波`;
+    : run && s.interLeft ? (run.last ? "休整" : "发育") + " · " + ((run.last?.wave ?? 0) + 1) + " 波" : endless ? `无尽 · 第 ${s.wave} 波` : `第 ${s.wave} / ${DUO_FINAL_WAVE} 波`;
 
   // 选中地图上的建筑时，暂收强化面板，倒计时和重开入口留在顶栏。
   useEffect(() => {
@@ -320,6 +357,7 @@ export function DuoMatch(props: Props) {
 
   return (
     <>
+      {run && market && me?.inBed && !ended && !picking && <Market {...props} close={() => setMarket(false)} />}
       {night && !picking && !ended && me && (supply || inspecting) && <NightDialog {...props} supply={supply}
         close={() => { setInspecting(false); if (supply) props.clear(); }} />}
       {coop && !ended && panel !== undefined && <CoopDialog {...props} seat={mySeat}
@@ -327,11 +365,12 @@ export function DuoMatch(props: Props) {
       <header className="duo-bar">
         <h1><Pixel name="moon" /> 双人躺平 <small>#{s.roomId}</small></h1>
         <b>{phase}</b>
-        <time><span>{timed ? "天亮" : "守夜"} </span>{clock(timed ? Math.max(0, DUO_DAWN - s.elapsed) : s.elapsed)}</time>
+        {run && !picking && !ended ? <time>{s.interLeft ? "开波" : "战斗"} {clock(s.interLeft || BATTLE - age)}</time> :
+        <time><span>{timed ? "天亮" : "守夜"} </span>{clock(timed ? Math.max(0, DUO_DAWN - s.elapsed) : s.elapsed)}</time>}
         {!connected && <strong role="status">重连中</strong>}
         {offer && !ended && (
           <button className="boon-toggle" aria-expanded={showChoices}
-            onClick={() => setDeferredWave(showChoices ? offer.wave : undefined)}>
+            onClick={() => setDeferredWave(showChoices ? offer.wave : run ? -1 : undefined)}>
             {showChoices ? away ? "探索" : "建造" : `强化 ${Math.max(0, offer.until - s.elapsed)}s`}
           </button>
         )}
@@ -352,9 +391,17 @@ export function DuoMatch(props: Props) {
         {walking ? <div className="duo-threat">
           <b>{seat?.carrying ? (seat.advanced ? "高级 · " : "抱着 · ") + HALL_ITEMS[seat.carrying] : me?.moveTarget ? "正在走过去…" : night.blind ? "点盲盒走过去" : "点装备抱起来"}</b>
           <span>{other ? "搭档 · " + (night.seats[partner!.duoSeat!].advanced ? "高级" : "") + HALL_ITEMS[other] : "一人选房 · 自动同住"}</span>
-        </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && (coop?.inspection ? <Inspection state={s} /> : <Threat state={s} seat={mySeat} />)}
+        </div> : picking ? <div className="duo-threat"><b>走廊寻宝 · {seat?.pickups}/{PICK_LIMIT}</b><span>共享闪电 {dorm.lightning} · 超时自动入住</span></div> : !ended && (coop?.inspection ? <Inspection state={s} /> : <Threat state={s} seat={mySeat} act={act} ready={connected && !!me?.inBed} />)}
         <div className="duo-frame">
           <div className="canvas" ref={mountRef} aria-label={away ? "点格子走路，点柜子躲藏，点家门返回" : walking ? "轻点走去拾取，轻点房门一起入住" : night?.blind ? "点门右侧的盲盒，点地板建造，拖动查看宿舍" : "拖动查看宿舍，轻点地板建造"} />
+          {run && !picking && !ended && !grid && !historyOpen && (
+            s.interLeft && run.last && s.elapsed - run.last.at < 6 ?
+              <div className="wave-cue" role="status"><WaveResult report={run.last} seat={mySeat} /></div> :
+            !s.interLeft && (age < 3 || age >= BOSS_AT && age < BOSS_AT + 2) ?
+              <div className="wave-cue" role="status" key={age < 3 ? "wave" : "boss"}>{age < 3
+                ? "◆ 第 " + s.wave + " 波来袭" + (run.early ? " · 抢开 +" + run.early : "")
+                : "首领现身 · 速杀有赏"}</div> : null
+          )}
           {picking && !walking && <Hall {...props} />}
           {grid && !ended && !picking && <FloorGrid state={s} moving={grid.moving} close={() => setGrid(undefined)}
             choose={(x, y) => {
@@ -366,6 +413,7 @@ export function DuoMatch(props: Props) {
           <section id="night-log" hidden={!historyOpen} aria-label="守夜记录">
             <h2>房间 #{s.roomId} · 守夜记录</h2>
             {historyOpen && <>
+              {run?.last && <WaveResult report={run.last} seat={mySeat} />}
               {night && <NightRecord {...props} />}
               <DuoPicks state={s} />
               {s.log.slice(0, 8).map((line, i) => <p key={i}>{line}</p>)}
@@ -396,7 +444,7 @@ export function DuoMatch(props: Props) {
               <>
                 {latest && !outcome && !trail && <span className="duo-picks">✦ {DUO_BOONS[latest.boon].name}</span>}
                 <span className={situationHint || objective ? "night-guide" : "latest-event"}>
-                  {outcome ?? trail ?? objective ?? situationHint ?? s.log[0] ?? "守住双人床"}
+                  {outcome ?? trail ?? objective ?? situationHint ?? treasure ?? s.log[0] ?? "守住双人床"}
                 </span>
               </>}
           </div>
@@ -408,6 +456,7 @@ export function DuoMatch(props: Props) {
           <h2><Pixel name={won ? "moon" : "ghost"} /> {won ? "守夜成功" : "宿舍失守"}</h2>
           <p>{s.endReason === "dawn" ? "天亮了" : s.endReason === "boss-defeated" ? "击退最终猛鬼"
             : s.endReason === "bed-destroyed" ? "双人床被摧毁" : "守夜人全部倒下"} · 第 {s.wave} 波 · {clock(s.elapsed)}</p>
+          {run?.last && <WaveResult report={run.last} seat={mySeat} />}
           <DuoResults state={s} selfId={selfId} />
           {night && <small>AI 小栗 · 补刀伤害 {night.helperDamage} · 修门 {night.helperRepair}</small>}
           {/* P9-C · 本机奖励 */}
@@ -422,7 +471,7 @@ export function DuoMatch(props: Props) {
       ) : (
         <aside className="duo-dock">
           {showChoices ? <DuoBoons {...props} /> : away && me ?
-            <Explore {...props} seat={me.duoSeat!} /> : <RoomPanel {...props} inspect={() => setInspecting(true)} open={moving => {
+            <Explore {...props} seat={me.duoSeat!} /> : <RoomPanel {...props} market={() => setMarket(true)} inspect={() => setInspecting(true)} open={moving => {
             props.clear();
             setHistoryOpen(false);
             setGrid({ moving });

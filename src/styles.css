@@ -1217,3 +1217,9 @@ body:has(.entry-shell, .lobby-screen, .duo-match) {
   .entry-hero p { display: none; }
   .entry-shell { padding-block: 14px; gap: 10px; }
 }
+
+.local-accounts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.entry-shell .local-accounts button { padding: 7px 4px; font-size: 14px; }
+.entry-shell .local-accounts button[aria-pressed="true"] {
+  background: #453754; color: var(--coin); border-color: var(--coin);
+}

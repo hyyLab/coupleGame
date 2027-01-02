@@ -50,7 +50,7 @@ function start(s: MatchState, c: Cooperation) {
   if (kind === "meteor") ev.thief = patrolEnd;
   if (kind === "mimic") ev.fake = patrolEnd;
   c.event = ev;
-  c.next = s.elapsed + 36;
+  c.next = s.elapsed + (s.duo?.run ? 84 : 36);
   pushLog(s, EVENTS[kind][0] + " · " + duration + " 秒");
 }
 
@@ -83,10 +83,10 @@ export function tickEvents(s: MatchState) {
       if (!visit.caught) delete c.inspection;
       pushLog(s, visit.caught ? "宿管追来了，躲柜没用，快回床！" : "查寝通过，宿管走了");
     }
-  } else if (s.elapsed >= c.inspectReady && out.every(r => r && !r.downUntil)
+  } else if ((!s.duo?.run || !s.interLeft) && s.elapsed >= c.inspectReady && out.every(r => r && !r.downUntil)
       && c.event?.kind !== "relay" && c.event?.kind !== "freeze") {
     c.inspection = { at: s.elapsed + 6, cell: mapFor(n.explore!).warden };
-    c.inspectReady = s.elapsed + 65;
+    c.inspectReady = s.elapsed + (s.duo?.run ? 150 : 65);
     pushLog(s, "宿管查寝！所有人立即回床！");
   }
 }

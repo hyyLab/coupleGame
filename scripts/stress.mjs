@@ -53,6 +53,7 @@ async function stress({page, state, mobile}, rush, pan) {
     s.wave = 8;
     s.elapsed = 330;
     s.interLeft = 0;
+    s.duo.waveStartedAt = 290;
     s.duo.team.rapidUntil = 400;
     d.bedLevel = 5;
     d.buildings = Array.from({length: 8}, (_, i) => ({
@@ -78,7 +79,7 @@ async function stress({page, state, mobile}, rush, pan) {
       }
     }
     s.ghosts = Array.from({length: 12}, (_, i) => ({
-      ...s.ghosts[0], id: "enemy" + i, path: "shade", level: 8, evolution: 6,
+      ...s.ghosts[0], treasure: i===2 ? "gold" : i===3 ? "chest" : undefined, id: "enemy" + i, path: "shade", level: 8, evolution: 6,
       x: 32, y: 14 - i % 3, hp: 5000, maxHp: 5000, mode: "attack",
       summonKind: !i ? null : i % 4 ? "imp" : "clone",
     }));

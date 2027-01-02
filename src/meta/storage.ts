@@ -72,7 +72,7 @@ export function decode(raw: string | null): Profile {
 }
 
 // 在锁内重新读档，防止两个标签页按各自旧余额覆盖对方的奖励或消费。
-export function createStore(storage: () => StoragePort) {
+export function createStore(storage: () => StoragePort, key = SAVE_KEY) {
   const listeners = new Set<() => void>();
   let current = { profile: newProfile(), temporary: false };
   let raw: string | null | undefined;
@@ -83,7 +83,7 @@ export function createStore(storage: () => StoragePort) {
   function refresh() {
     if (current.temporary) return;
     try {
-      const text = storage().getItem(SAVE_KEY);
+      const text = storage().getItem(key);
       if (text !== raw) {
         raw = text;
         publish(decode(raw), false);
@@ -98,14 +98,14 @@ export function createStore(storage: () => StoragePort) {
       if (!current.temporary) {
         try {
           const text = JSON.stringify(next);
-          storage().setItem(SAVE_KEY, text);
+          storage().setItem(key, text);
           raw = text;
         } catch { return publish(next, true); }
       }
       publish(next, current.temporary);
     }
     if (typeof navigator !== "undefined" && navigator.locks) {
-      return navigator.locks.request(SAVE_KEY, commit).catch(() => commit());
+      return navigator.locks.request(key, commit).catch(() => commit());
     }
     commit();
   }

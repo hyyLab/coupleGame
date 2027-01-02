@@ -1,0 +1,109 @@
+import { applyAction, createMatch, syncMovement, setSeed, tick } from "../worker/game";
+import { BOXES, DUO_BUILDINGS, duoFloor, upgradePrice, type DuoKind } from "../src/game/duo";
+import { BOSS_AT, GOODS, equipped, evolved, rerollCost, type Good } from "../src/game/run";
+import type { ClientAction, DuoBoon, MatchState } from "../src/game/types";
+
+export function room(seed: number, loot = false) {
+  const s = createMatch("PLAY", "duo");
+  setSeed(s, seed);
+  s.players = ["a", "b"].map(id => ({ id, name: id, connected: true, alive: true, ready: true }));
+  applyAction(s, "a", { type: "start", night: true, blind: true, p9: true, p9b: true, p10: true, p12: true });
+  if (loot) {
+    for (const i of [0, 1]) applyAction(s, s.players[i].id, { type: "pickup-loot", lootId: "hall-" + (4 + i) });
+    for (let i = 1; i <= 8; i++) syncMovement(s, 200 * i);
+  }
+  applyAction(s, "a", { type: "check-in", room: "loft" }, 1600);
+  for (let i = 9; i <= 36 && s.pickLeft; i++) syncMovement(s, 200 * i);
+  return s;
+}
+
+const strategies = {
+  economy: {
+    gear: ["vein", "vault", "scope", "ice"], boons: ["sleep", "double", "ice"],
+    plan: ["turret", "console", "mine", "generator", "laser", "repair", "turret", "frost", "mine", "laser"],
+  },
+  fire: {
+    gear: ["scope", "ice", "prism", "vault"], boons: ["double", "ice", "sleep"],
+    plan: ["turret", "console", "laser", "turret", "frost", "laser", "repair", "turret", "laser", "laser"],
+  },
+  defense: {
+    gear: ["spikes", "ruby", "storm", "vault"], boons: ["thorns", "lastStand", "sleep"],
+    plan: ["turret", "console", "repair", "repair", "mine", "repair", "generator", "repair", "mine"],
+  },
+} satisfies Record<string, {gear: Good[]; boons: DuoBoon[]; plan: DuoKind[]}>;
+export type Style = keyof typeof strategies | "idle";
+
+// 只读公开战况。每人 7 秒一次操作机会，抢修、主动技和花钱会互相挤占。
+function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
+  const { gear, boons, plan } = strategies[style];
+  const duo = s.duo!, run = duo.run!, n = duo.night!, t = duo.team, shop = run.shops[seat];
+  const d = s.dorms[0], p = s.players[seat], money = p.coins!;
+  const act = (a: ClientAction) => applyAction(s, p.id, a, s.elapsed * 1000 + 6000);
+  if (t.offer?.seat === seat) {
+    const choices = t.offer.choices;
+    return act({type:"pick-boon", wave:s.wave, boon:boons.find(k => choices.includes(k)) ?? choices[0]});
+  }
+  const boss = s.ghosts.some(g => !g.summonKind);
+  const skill = t.skills[seat];
+  if (boss && t.readyAt[skill] <= s.elapsed && s.elapsed - duo.waveStartedAt >= BOSS_AT + 8 &&
+      (skill === "rapid" || d.doorHp < d.doorMaxHp * .72))
+    return act({type:"skill", skill});
+  if (!p.alive) return;
+  const afford = (cost: {cost:number;bolt?:number}) => money >= cost.cost && d.lightning >= (cost.bolt ?? 0);
+  const door = () => act({type:"upgrade-door",expectedLevel:d.doorLevel});
+  const canDoor = d.doorHp && afford(upgradePrice("door",d.doorLevel,duo));
+  if (canDoor && d.doorHp < d.doorMaxHp * .55) return door();
+  if (boss && n.mirror && n.readyAt <= s.elapsed) return act({type:"mirror"});
+  const free = duoFloor(duo).filter(c => !d.buildings.some(b => b.x === c.x && b.y === c.y));
+  function build(kind: DuoKind) {
+    const attack = ["turret","laser","frost"].includes(kind);
+    const distance = (x:number,y:number) => (x-32)**2 + (y-15)**2;
+    const at = free.sort((a,b) => (attack ? 1 : -1)*(distance(a.x,a.y) - distance(b.x,b.y)))[0];
+    act({ type:"build",kind,x:at.x,y:at.y });
+  }
+  if (!d.buildings.some(b=>b.kind==="turret") && free.length && money >= 80) return build("turret");
+  if (d.bedLevel < 5 && afford(upgradePrice("bed",d.bedLevel,duo)))
+    return act({type:"upgrade-bed",expectedLevel:d.bedLevel});
+  if (!d.buildings.some(b=>b.kind==="console") && free.length && money >= 200) return build("console");
+  const wanted = gear.filter(k=>!equipped(run,k));
+  if (shop.gear.length < 2 && wanted.length) {
+    const buy = wanted.find(k => shop.offers.includes(k) && money >= GOODS[k].cost);
+    if (buy) return act({type:"market",op:"buy",slot:shop.offers.indexOf(buy),revision:shop.revision});
+    if (!wanted.some(k=>shop.offers.includes(k)) && shop.rolls < 3 && money >= rerollCost(shop) + 400)
+      return act({type:"market",op:"roll",revision:shop.revision});
+  }
+  const count = n.seats[seat].boxes;
+  if (free.length && count < (style === "defense" ? 0 : seat === 0 ? 4 : 1) && afford(BOXES[count]))
+    return act({type:"night-box",expected:count});
+  if (n.mirror === 1 && n.treeUntil <= s.elapsed && money >= 120 && d.lightning >= 10)
+    return act({type:"evolve-mirror"});
+  if (canDoor && d.doorLevel < (style === "defense" ? 2*s.wave+1 : s.wave+1)) return door();
+  const missing = plan.find((k,i)=>d.buildings.filter(b=>b.kind===k).length < plan.slice(0,i+1).filter(t=>t===k).length);
+  if (free.length && missing && afford(DUO_BUILDINGS[missing])) return build(missing);
+  function priority(k: DuoKind) {
+    if (style === "economy" && k==="mine" || style==="defense" && k==="repair" || style==="fire" && k==="laser") return -2;
+    return k==="console" || k==="frost" ? 2 : 0;
+  }
+  const b = d.buildings.filter(b=>b.level<5 && afford(upgradePrice(b.kind as DuoKind,b.level,duo)))
+    .sort((a,b)=>priority(a.kind as DuoKind)+a.level-priority(b.kind as DuoKind)-b.level)[0];
+  if (b) return act({type:"upgrade-building",x:b.x,y:b.y,expectedId:b.id,expectedLevel:b.level});
+}
+
+export function simulate(seed: number, style: Style) {
+  const s = room(seed, true), run = s.duo!.run!;
+  let kills = 0, wave = 0, first = 0;
+  const income = () => s.duo!.team.stats.reduce((sum, t)=>sum+t.income,0);
+  for (let i = 0; i < 900 && s.status === "playing"; i++) {
+    if (style !== "idle" && i % 7 === 0) {
+      play(s,style,0);
+      play(s,style,1);
+    }
+    tick(s, i * 1000 + 7000);
+    if (run.last && wave !== run.last.wave) {
+      wave = run.last.wave;
+      if (run.last.defeated) kills++;
+      if (wave===1) first=income();
+    }
+  }
+  return { s, kills, first, gold: income(), evolved:evolved(run,s.dorms[0]), win:s.endReason==="dawn"||s.endReason==="boss-defeated" };
+}

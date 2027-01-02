@@ -90,6 +90,6 @@ export function income(base: number, n: DuoNight | undefined, seat: DuoSeat) {
 // P10 矿石机独立于床产出，不随离床、漏水或职业变化。开花奖励由战斗秒另发。
 export function personalRate(d: DormState, duo: DuoState, seat: DuoSeat, inBed: boolean) {
   const n = duo.night;
-  const direct = n?.explore?.p10 ? mineRate(d) : 0;
+  const direct = n?.explore?.p10 ? mineRate(d, duo) : 0;
   return direct + (inBed ? income(duoIncome(d, duo) - direct, n, seat) : 0);
 }

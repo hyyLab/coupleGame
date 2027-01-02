@@ -1,3 +1,4 @@
+import { evolved } from "./run";
 import { combatEvents, receivedEvents } from "./wire";
 import { buildingStats } from "./catalog";
 import { duoFloor, DUO_LAYOUT, roomPlan } from "./duo";
@@ -11,7 +12,7 @@ type Point = { x: number; y: number };
 type Effect = Point & {
   start: number;
   duration: number;
-  kind: "coin" | "shot" | "laser" | "frost" | "burst" | "chips" | "love" | "combo" | "text" | "cast" | "prize";
+  kind: "drop" | "coin" | "shot" | "laser" | "frost" | "burst" | "chips" | "love" | "combo" | "text" | "cast" | "prize";
   color: string;
   target?: Point;
   text?: string;
@@ -188,6 +189,32 @@ export class Feedback {
           }
         }
       }
+      const run = s.duo!.run, oldRun = prev.duo!.run;
+      if (run && oldRun) {
+        if (run.pulse && run.pulse.at !== oldRun.pulse?.at) {
+          this.add("burst", 320, 84, now, 600, gold);
+          this.add("text", 356, 116, now, 850, gold, undefined, "金潮 " + run.pulse.damage);
+        }
+        if (run.reflected && run.reflected.at !== oldRun.reflected?.at)
+          this.add("text", 278, 124, now, 800, "#ffa5d0", undefined, "反伤 " + run.reflected.damage);
+        if (evolved(run, d) && !evolved(oldRun, before)) {
+          this.add("prize", 320, 211, now, 2100, gold, undefined, "黄金矿脉进化 · 金潮觉醒");
+          this.sound.play("reward");
+        }
+        if (run.crit && run.crit.at !== oldRun.crit?.at) {
+          const a = this.actors.get(run.crit.id);
+          this.add("text", (a?.x ?? 320) - 35, (a?.y ?? 85) + 12, now + 80, 920, "#ffae62", undefined, "暴击 " + run.crit.damage);
+        }
+        if (run.loot && run.loot.at !== oldRun.loot?.at) {
+          const a = this.actors.get(run.loot.id);
+          this.add("drop", a?.x ?? 320, a?.y ?? 72, now, 860, gold, undefined,
+            run.loot.chest ? "+1 组件" : "+" + run.loot.gold + "金");
+        }
+        if (run.last?.defeated && run.last.wave !== oldRun.last?.wave) {
+          this.add("drop", 320, 94, now, 1050, gold, undefined, "首领 +" + (run.last.bounty + run.last.speed));
+          this.sound.play("reward");
+        }
+      }
       const events = receivedEvents.get(s) ?? combatEvents(prev, s);
       if (events.includes("combo")) {
         this.add("combo", 320, 95, now, 1000, "#fff4a9");
@@ -203,6 +230,7 @@ export class Feedback {
       }
       if (before.doorLevel < d.doorLevel) {
         this.add("burst", 320, 135, now, 550, gold);
+        if (run) this.add("text", 320, 140, now, 1280, gold, undefined, "铁门 Lv." + d.doorLevel + "  +" + (d.doorMaxHp - before.doorMaxHp));
         this.sound.play("build", d.doorLevel);
       }
       if (events.includes("door") || events.includes("bed")) {
@@ -215,6 +243,9 @@ export class Feedback {
       for (const seat of [0, 1] as const) {
         const earned = team.stats[seat].income - prior.stats[seat].income;
         if (earned > 0) {
+          if (run && run.rich[seat] !== oldRun?.rich[seat]) {
+            this.add("text", seat ? 390 : 250, 237, now, 950, gold, undefined, "暴富 ×2");
+          }
           this.add("coin", (night?.seats[seat].side ?? seat) ? 390 : 250, 279, now, 750, gold, undefined, "+" + earned);
           this.sound.play("coin");
         }
@@ -248,7 +279,7 @@ export class Feedback {
         x: 320, y, fromY: y, toY: y, moved: now, strike: -Infinity, hit: -Infinity, duration: 1,
       };
       // 同格召唤物只在画面上分列，进门后挤向中间过道，避免完全盖住前排塔。
-      const column = g.summonKind && boss ? side++ : -1;
+      const column = g.summonKind && (boss || s.duo?.run && s.ghosts.length > 1) ? side++ : -1;
       const spread = Math.min(1, Math.max(0, (g.y - gate) / 2));
       const gap = 42 + Math.floor(column / 2) % 3 * 29;
       a.x = column === -1 ? 320 : 320 + (column % 2 ? 1 : -1) * Math.round(gap * (1 - spread * 0.44));
@@ -318,6 +349,13 @@ export class Feedback {
           const angle = j * Math.PI * 2 / 7;
           star(c, 18 + 32 * Math.cos(angle + t), 15 + 21 * Math.sin(angle + t), 2, cream);
         }
+      } else if (kind === "drop") {
+        const u = t * t;
+        const end = centerX - halfWidth * .72;
+        const px = x + (end - x) * u, py = y * (1-u) + 12*u + Math.sin(t*Math.PI)*26;
+        coin(c, px, py);
+        star(c, px + 10, py - 6, 3, cream);
+        label(c, x, y + 28 - t * 18, e.text!, gold, 13);
       } else if (kind === "coin") {
         const top = y - Math.sin(t * Math.PI * 0.81) * 21;
         coin(c, x - 8, top);

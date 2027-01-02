@@ -54,6 +54,7 @@ function home(s: MatchState, e: ExploreState, seat: DuoSeat, safe: boolean) {
     const { gold: base, bolt, repair, parts } = mapFor(e).contents(runner.bag);
     if (e.p10 && parts) {
       e.p10.parts += parts;
+      if (s.duo?.run) s.duo.run.crystals += parts;
       e.p10.delivered |= 1 << seat;
     }
     const gold = base + (runner.treasure ?? 0);
@@ -180,6 +181,12 @@ function move(s: MatchState, e: ExploreState, seat: DuoSeat, step: number) {
   if (i < 0 || (e.taken & (1 << i)) || r.bag.length >= capacity(s.duo!.night!, seat)) return;
   e.taken |= 1 << i;
   r.bag.push(i);
+  const run = s.duo?.run;
+  if (run?.cache?.site === i) {
+    r.treasure = (r.treasure ?? 0) + run.cache.gold;
+    pushLog(s, "星标宝藏 +" + run.cache.gold + " 金，回床结算");
+    delete run.cache;
+  }
   pushLog(s, FINDS[i].name + " · 物资已装包，回宿舍后入账");
 }
 

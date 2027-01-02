@@ -100,7 +100,7 @@ export function priceText({ cost, bolt }: { cost: number; bolt: number }) {
   return [cost && cost + " 金", bolt && bolt + " 电"].filter(Boolean).join(" + ");
 }
 
-export function NightActions({ state: s, selfId, open, inspect, connected, act }: Play & { open: () => void; inspect: () => void }) {
+export function NightActions({ state: s, selfId, open, inspect, market, connected, act }: Play & { open: () => void; inspect: () => void; market: () => void }) {
   const n = s.duo!.night!;
   const d = s.dorms[0];
   const { boxes, nextBoxAt } = seatOf(s, selfId);
@@ -111,7 +111,9 @@ export function NightActions({ state: s, selfId, open, inspect, connected, act }
   const bolt = boltRate(d, s.duo);
   const kit = n.explore?.p10;
   return <div className="night-tools">
-    {n.blind ? <div className="supply-hint">
+    {s.duo!.run ? <button className="secondary open-market" onClick={market} aria-haspopup="dialog">月下集市
+      <small>{s.interLeft ? "新货已到" : "刷新 / 锁货"}</small>
+    </button> : n.blind ? <div className="supply-hint">
       <b>{rest > 0 ? "补货 " + rest + "s" : "点门右盲盒"}</b>
       <small>{d.buildings.length >= roomPlan(n).limit ? "房间已满" : priceText(box)}</small>
     </div> : <button className="legacy-box" disabled={!connected || rest > 0 ||
@@ -250,7 +252,7 @@ export function NightRecord({ state: s, selfId }: Play) {
     {n.blind ? <>
       <p>点「看门」后点门右侧的宝箱。每盒必得连发炮塔或矿石机，各 50%。每人四盒循环，20 秒补货。前两盒各有 10% 机会另得绯枝铃，第三盒保底，第四盒另送改造。</p>
       {n.explore?.p10 && <>
-        <p>矿石机直接给存活玩家各 +{mineRate(s.dorms[0])} 金/秒。离床和漏水照常产金。</p>
+        <p>矿石机直接给存活玩家各 +{mineRate(s.dorms[0], s.duo)} 金/秒。离床和漏水照常产金。</p>
         <p>每轮第 1、3 盒额外等概率开出未获得的织梦针、蓄电瓶或萤火镜，集齐换 5 电。点「奇物」查看和升级。</p>
         <p>首趟建议点医务室 → 回宿舍 → 奇物。南侧每箱 1 组件，北侧每箱 2 组件，第 3、5 波补齐。被追点躲近柜，查寝要回床。</p>
       </>}

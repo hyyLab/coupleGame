@@ -4,6 +4,8 @@ import {
 import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
 import { exposed } from "../../src/game/explore";
+import { BOSS_AT, BOSS_LIFE, BOSS_POWER, IMP_LIFE, equipped, evolved } from "../../src/game/run";
+import { groupReward } from "./run";
 import { awardDuo } from "./duo-economy";
 import { nextRand, pushLog } from "./shared";
 
@@ -22,8 +24,10 @@ const BED = DUO_LAYOUT.bed[0].y;
 function enemy(s: MatchState, path: GhostPath, kind?: GhostSummonKind, index = 0): GhostState {
   const n = Math.min(s.wave, DUO_FINAL_WAVE) - 1;
   const endless = Math.max(0, s.wave - DUO_FINAL_WAVE);
-  const hp = Math.round((kind === "imp" ? IMP_HP[n] : BOSS_HP[n] * (kind ? 0.1 : 1)) * 1.2 ** endless);
-  const atk = kind === "imp" ? 10 + n * 2 : BOSS_ATTACK[n] * ROUTE_POWER[path] * (kind ? 0.45 : 1);
+  const modern = s.duo!.run;
+  const bossHp = modern ? BOSS_LIFE[n] : BOSS_HP[n];
+  const hp = Math.round((kind === "imp" ? (modern ? IMP_LIFE[n] : IMP_HP[n]) : bossHp * (kind ? 0.1 : 1)) * 1.2 ** endless);
+  const atk = kind === "imp" ? (modern ? 8 + n * n : 10 + n * 2) : (modern ? BOSS_POWER[n] : BOSS_ATTACK[n]) * ROUTE_POWER[path] * (kind ? 0.45 : 1);
   return {
     id: kind ? `${kind}-${s.wave}-${s.elapsed}-${index}` : "boss",
     hp, maxHp: hp, attack: Math.round(atk * 1.15 ** endless),
@@ -40,11 +44,33 @@ export function ambush(s: MatchState) {
   const g = enemy(s, s.duo!.path ?? "brute", "imp");
   g.id = "visitor-" + s.elapsed;
   g.y = ENTRY;
-  s.ghosts.push(g);
+  if (s.duo?.run && s.interLeft) {
+    pushLog(s, "敲门鬼记住了房号，开波时来袭");
+    s.duo.run.visitor = true;
+  } else s.ghosts.push(g);
 }
 
 function sendImps(s: MatchState, path: GhostPath, count: number) {
+  if (s.duo?.run) count = Math.min(count, 9 - s.ghosts.length);
   for (let i = 0; i < count; i++) s.ghosts.push(enemy(s, path, "imp", i));
+}
+
+// 四批前锋，第二批必带战利品。每波首领是新实体，残兵不会替它挡结算。
+export function reinforce(s: MatchState) {
+  const age = s.elapsed - s.duo!.waveStartedAt;
+  const path = s.duo!.path ?? "brute";
+  if (age === BOSS_AT) {
+    s.ghosts.push(enemy(s, path));
+    pushLog(s, DUO_ROUTES[path] + "首领出现！越早击杀，赏金越高");
+  } else if (age === 0 || age === 9 || age === 18 || age === 27) {
+    const count = s.ghosts.length;
+    sendImps(s, path, 1 + Math.floor(s.wave / 3));
+    const g = s.ghosts[count];
+    if (g && (age === 9 || nextRand(s) < .18)) {
+      g.treasure = nextRand(s) < .6 ? "gold" : "chest";
+      g.hp = g.maxHp = Math.ceil(g.maxHp * 1.4);
+    }
+  }
 }
 
 export function spawnDuoWave(s: MatchState, path: GhostPath): void {
@@ -52,6 +78,14 @@ export function spawnDuoWave(s: MatchState, path: GhostPath): void {
   s.ghosts = [];
   s.dorms[0].corrosion = 0;
   for (const b of s.dorms[0].buildings) if (b.frozen) b.frozen = 0;
+  if (s.duo!.run) {
+    reinforce(s);
+    if (s.duo!.run.visitor) {
+      ambush(s);
+      delete s.duo!.run.visitor;
+    }
+    return;
+  }
   if (s.wave > 1) {
     const boss = enemy(s, path);
     s.ghosts.push(prior ? Object.assign(prior, boss) : boss);
@@ -66,7 +100,7 @@ function distance(b: Building, g: GhostState) {
 
 /** 只计实际损失。齐射按各席位伤害占比分摊，反伤、合击及旧存档建筑平分。 */
 function damageGhost(s: MatchState, g: GhostState, amount: number, share = 0.5) {
-  const floor = !g.summonKind && s.wave < DUO_FINAL_WAVE ? 1 : 0;
+  const floor = !s.duo!.run && !g.summonKind && s.wave < DUO_FINAL_WAVE ? 1 : 0;
   const hit = Math.min(Math.max(0, g.hp - floor), Math.round(amount));
   g.hp -= hit;
   const first = Math.round(hit * share);
@@ -141,9 +175,22 @@ function fire(s: MatchState) {
       }
     }
   }
+  const run = s.duo!.run;
+  const scope = run && equipped(run, "scope");
   for (const [g, { damage, first }] of hits) {
     const ice = chill.has(g) && hasBoon(s.duo, "ice") ? 1.35 : 1;
-    damageGhost(s, g, damage * ice * (brittle.has(g) ? 1.15 : 1), first / damage);
+    let amount = damage * ice * (brittle.has(g) ? 1.15 : 1);
+    if (run && chill.has(g) && equipped(run, "ice")) amount *= 1.35;
+    const crit = run && nextRand(s) < (scope ? .30 : .08);
+    if (crit) amount = amount * (scope ? 2.5 : 2) + (equipped(run, "prism") ? g.maxHp * .02 : 0);
+    const hit = damageGhost(s, g, amount, first / damage);
+    if (crit && (run.crit?.at !== s.elapsed || hit > run.crit.damage)) run.crit = { at: s.elapsed, id: g.id, damage: hit };
+  }
+  if (run && s.elapsed % 3 === 0 && evolved(run, s.dorms[0])) {
+    const bank = s.players.reduce((sum, p) => sum + (p.coins ?? 0), 0);
+    let damage = 0;
+    for (const g of targets) damage += damageGhost(s, g, Math.min(14000, bank * .45));
+    if (damage) run.pulse = { at: s.elapsed, damage };
   }
   if (night?.treeUntil && night.treeUntil >= s.elapsed) {
     for (const g of targets) {
@@ -213,8 +260,23 @@ function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
     t.guardUntil = s.elapsed + 8;
     pushLog(s, "绝处逢生！房门免伤 8 秒");
   }
-  if (hasBoon(s.duo, "thorns")) {
-    damageGhost(s, g, (before - d.doorHp) * 0.6);
+  const run = s.duo!.run;
+  const loss = before - d.doorHp;
+  const thorns = hasBoon(s.duo, "thorns");
+  if (run && loss > 0) run.hurt = true;
+  if (run && (thorns || equipped(run, "spikes"))) {
+    const mult = equipped(run, "spikes") ? Math.min(12, d.doorLevel) * (thorns ? 1.6 : 1) : .6;
+    const reflected = damageGhost(s, g, loss * mult + (equipped(run, "storm") ? g.maxHp * .02 : 0));
+    if (run.reflected?.at === s.elapsed) run.reflected.damage += reflected;
+    else run.reflected = { at: s.elapsed, damage: reflected };
+    if (d.doorHp && equipped(run, "ruby")) {
+      const heal = Math.floor(Math.min(loss * .7, reflected * .06));
+      d.doorHp += heal;
+      t.stats[0].repair += Math.ceil(heal / 2);
+      t.stats[1].repair += Math.floor(heal / 2);
+    }
+  } else if (thorns) {
+    damageGhost(s, g, loss * 0.6);
     if (!g.summonKind) withdrawing(s, g);
   }
   if (!d.doorHp) {
@@ -268,6 +330,7 @@ function charging(s: MatchState, g: GhostState, d: DormState): boolean {
 }
 
 function withdrawing(s: MatchState, g: GhostState): boolean {
+  if (s.duo!.run) return false;
   if (g.mode === "retreat") {
     g.y = Math.max(g.homeY, g.y - 3);
     if (g.y === g.homeY) g.mode = "heal";
@@ -288,7 +351,20 @@ function withdrawing(s: MatchState, g: GhostState): boolean {
 function removeSlain(s: MatchState) {
   s.ghosts = s.ghosts.filter(g => {
     if (!g.summonKind || g.hp > 0) return true;
-    awardDuo(s, ghostKillBounty(g.level, g.summonKind).coins);
+    const run = s.duo!.run;
+    if (run) {
+      const chest = g.treasure === "chest";
+      const gold = g.treasure === "gold" ? 55 + 12 * s.wave : 6 + s.wave * 2;
+      if (chest) {
+        s.duo!.night!.explore!.p10!.parts++;
+        run.crystals++;
+        s.dorms[0].lightning += 8;
+      }
+      if (g.treasure) pushLog(s, chest ? "宝箱鬼 · 组件、矿晶各 +1，电 +8" : "黄金鬼 · 每人 +" + gold + " 金");
+      if (run.loot?.at !== s.elapsed || g.treasure) run.loot = { id: g.id, at: s.elapsed, gold, chest };
+      run.drops += gold;
+      groupReward(s, gold);
+    } else awardDuo(s, ghostKillBounty(g.level, g.summonKind).coins);
     return false;
   });
 }
@@ -313,7 +389,7 @@ export function fightDuo(s: MatchState): void {
   assist(s, d);
   removeSlain(s);
   const boss = s.ghosts.find(g => !g.summonKind);
-  if (boss && !boss.hp && s.wave >= DUO_FINAL_WAVE) return;
+  if (boss && !boss.hp && (s.duo!.run || s.wave >= DUO_FINAL_WAVE)) return;
 
   const team = s.duo!.team;
   // 避免高波多只鬼同秒毁满血床，先留出第一次击倒与搭档响应的时间。
@@ -323,6 +399,7 @@ export function fightDuo(s: MatchState): void {
   // 同一秒的所有普通攻击使用施法前的腐蚀状态。狂暴重击与腐蚀属于互斥进化路线。
   const wasCorroded = Boolean(d.corrosion);
   for (const g of [...s.ghosts]) {
+    if (s.duo!.run && boss?.hp === 0) break;
     if (!g.summonKind && withdrawing(s, g)) continue;
     if (s.duo!.night?.coop?.event?.kind === "freeze") continue;
     if (g.stun > 0) {
@@ -362,6 +439,6 @@ export function fightDuo(s: MatchState): void {
       atBed = true;
     }
   }
-  if (hasBoon(s.duo, "thorns") || s.duo!.night?.neighbors && s.wave <= 3) removeSlain(s);
+  if (s.duo!.run || hasBoon(s.duo, "thorns") || s.duo!.night?.neighbors && s.wave <= 3) removeSlain(s);
   if (wasCorroded && d.corrosion) d.corrosion--;
 }

@@ -1,14 +1,8 @@
 import type { PublicMatchState } from "../game/types";
 import type { MetaEvent } from "./catalog";
 import { observe } from "./progress";
-import { createStore, SAVE_KEY } from "./storage";
-
-export const meta = createStore(() => window.localStorage);
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", e => {
-    if (e.key === SAVE_KEY || e.key === null) meta.refresh();
-  });
-}
+import { meta } from "./accounts";
+export { meta } from "./accounts";
 
 // 在 React 合并连续快照前采样，普通收入帧不读写 localStorage。
 export function trackNight(state: PublicMatchState) {

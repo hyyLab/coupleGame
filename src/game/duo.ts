@@ -1,3 +1,4 @@
+import { YIELD } from "./run";
 import { buildRoomLayout, buildingInfo, buildingStats, buildingUpgradeCost, doorUpgradeCost, DOOR_UPGRADE_HP, MapView } from "./catalog";
 import type { DormState, DuoBoon, DuoSkill, DuoState, HallItem, DuoNight, GhostPath, NightRoom, Relic, Mod } from "./types";
 
@@ -89,7 +90,7 @@ export function duoFloor(duo?: DuoState) {
   return duo?.night?.room ? roomPlan(duo.night).cells : DUO_LAYOUT.slots;
 }
 export function boltRate(d: DormState, duo?: DuoState) {
-  return d.buildings.reduce((n, b) => n + (b.kind === "console" ? buildingStats("console", b.level).lightning! : 0),
+  return d.buildings.reduce((n, b) => n + (b.kind === "console" ? (duo?.run ? YIELD.console[b.level - 1] : buildingStats("console", b.level).lightning!) : 0),
     duo?.night?.gear.console ?? 0);
 }
 
@@ -117,6 +118,7 @@ export const DUO_BUILDINGS: Record<DuoKind, { name: string; cost: number; bolt?:
 // 床的增长已是指数曲线。扩建后的高阶建筑和反复修满门额外耗金，旧局沿用旧表。
 const steps = [0, 1, 2, 4, 7];
 export function duoUpgradeCost(kind: DuoKind, level: number, duo?: DuoState) {
+  if (duo?.run) return buildingUpgradeCost(kind, 1) * ([0, 1, 2, 7, 18][level] ?? 0);
   return duo?.night?.widths && level < steps.length
     ? buildingUpgradeCost(kind, 1) * steps[level] : buildingUpgradeCost(kind, level);
 }
@@ -132,6 +134,7 @@ export function doorGain(level: number, duo?: DuoState) {
 // 同一份报价用于面板和 DO 的原子扣款。level 是升级前等级。
 export function upgradePrice(kind: DuoKind | "bed" | "door", level: number, duo?: DuoState) {
   const modern = duo?.night?.blind;
+  if (duo?.run && kind === "mine") return { cost: 0, bolt: [0, 20, 45, 90, 160][level] ?? 0 };
   if (modern && kind === "mine") return { cost: 0, bolt: 12 * (steps[level] ?? 0) };
   const cost = kind === "door" ? duoDoorCost(level, duo) : kind === "bed"
     ? DUO_BEDS[level - 1].cost : duoUpgradeCost(kind, level, duo);
@@ -162,21 +165,21 @@ export function hasBoon(duo: DuoState | undefined, boon: DuoBoon): boolean {
 }
 
 export function duoBedIncome(level: number, duo?: DuoState): number {
-  return DUO_BEDS[level - 1].income * (hasBoon(duo, "sleep") ? 14 : 10) / 10;
+  return (duo?.run ? YIELD.bed[level - 1] : DUO_BEDS[level - 1].income) * (hasBoon(duo, "sleep") ? 14 : 10) / 10;
 }
 
 /** 仅双人模式压低工厂后几级的复利，旧版建筑表不变。 */
-export function duoFactoryIncome(level: number): number {
-  return 3 * level;
+export function duoFactoryIncome(level: number, duo?: DuoState): number {
+  return duo?.run ? YIELD.generator[level - 1] : 3 * level;
 }
 
-export function mineRate(dorm: DormState) {
-  return dorm.buildings.reduce((sum, b) => sum + (b.kind === "mine" ? buildingStats("mine", b.level).coins! : 0), 0);
+export function mineRate(dorm: DormState, duo?: DuoState) {
+  return dorm.buildings.reduce((sum, b) => sum + (b.kind === "mine" ? (duo?.run ? YIELD.mine[b.level - 1] : buildingStats("mine", b.level).coins!) : 0), 0);
 }
 
 export function duoIncome(dorm: DormState, duo?: DuoState): number {
   const extra = dorm.buildings.reduce((sum, b) => b.kind === "generator"
-    ? sum + duoFactoryIncome(b.level) : sum, mineRate(dorm));
+    ? sum + duoFactoryIncome(b.level, duo) : sum, mineRate(dorm, duo));
   const n = duo?.night;
   const bonus = (n?.gear.ore ?? 0) + (n?.blind && n.room ? roomIncome(n.widths?.[n.room] ?? ROOMS[n.room].width) : 0);
   return Math.round((extra + bonus + duoBedIncome(dorm.bedLevel, duo)) * 10) / 10;

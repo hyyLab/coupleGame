@@ -17,6 +17,7 @@ export type LootQuality = "common" | "rare" | "epic" | "legendary";
 export type GroundLootKind = "coins" | "tech" | "repair" | "tower" | "item" | "lightning";
 
 export interface Building {
+  paid?: { cost: number; bolt: number };
   builtBy?: DuoSeat;
   id: string;
   /** 双人模式下本设施剩余冻结秒数。 */
@@ -77,6 +78,7 @@ export interface PlayerState {
 }
 
 export interface GhostState {
+  treasure?: "gold" | "chest";
   /** 大招生效前剩余预警秒数。 */
   chargeLeft?: number;
   id: string;
@@ -198,6 +200,7 @@ export interface DuoTeam {
 
 /** 仅双人守夜存档携带。没有此字段的六宿舍和早期单间存档仍走原迁移逻辑。 */
 export interface DuoState {
+  run?: import("./run").Run;
   /** 两端都支持 P6 才创建。旧对局无此字段。 */
   night?: DuoNight;
   team: DuoTeam;
@@ -332,7 +335,7 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean }
   | { type: "job"; job: Job }
   | { type: "gesture"; kind: Gesture; building?: string }
   | { type: "event"; at: number; value: number; step?: number }
@@ -345,7 +348,9 @@ export type ClientAction =
   | { type: "upgrade-building"; x: number; y: number; expectedLevel?: number; expectedId?: string }
   | { type: "endless" }
   | { type: "build"; kind: BuildingKind; x: number; y: number }
-  | { type: "sell"; x: number; y: number; dormId?: string }
+  | { type: "sell"; x: number; y: number; dormId?: string; expectedId?: string; expectedLevel?: number }
+  | { type: "summon"; wave: number }
+  | { type: "market"; revision: number; op: "roll" | "lock" | "buy"; slot?: number; replace?: number }
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }
   | { type: "pickup-loot"; lootId: string }

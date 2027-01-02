@@ -20,7 +20,7 @@ export function sortie(s: PublicMatchState, seat: DuoSeat) {
   const incident = c?.event;
   if (incident?.kind === "red") return defend("红月");
   if (d.corrosion) return defend("腐蚀");
-  const next = s.interLeft || (DUO_WAVES.find(t => t > s.elapsed) ?? Infinity) - s.elapsed;
+  const next = s.interLeft || (s.duo?.run ? Infinity : (DUO_WAVES.find(t => t > s.elapsed) ?? Infinity) - s.elapsed);
   if (next <= SHORT_TRIP) return defend(next + "s来袭");
   if (incident?.kind === "freeze" && incident.until - s.elapsed >= SHORT_TRIP) return go("时停");
   const attacking = s.ghosts.filter(g => g.hp > 0 && g.mode === "attack");
