@@ -2,6 +2,7 @@ import {
   BEATS, EVENTS, GESTURES, INCIDENTS, JOBS,
   type Cooperation, type Incident, type NightEvent,
 } from "../../src/game/coop";
+import { repairDoor } from "./run";
 import { mapFor } from "../../src/game/explore";
 import type { ClientAction, DuoSeat, Explorer, MatchState, PlayerState } from "../../src/game/types";
 import { nextRand, pushLog } from "./shared";
@@ -120,8 +121,7 @@ function gesture(s: MatchState, c: Cooperation, p: PlayerState, kind: keyof type
       case "hug": {
         const boost = c.jobs[seat] === "nurse" ? 2 : 1;
         d.bedHp = Math.min(d.bedMaxHp, d.bedHp + 60 * boost);
-        const repair = d.doorHp > 0 ? Math.min(d.doorMaxHp - d.doorHp, 40 * boost) : 0;
-        d.doorHp += repair;
+        const repair = repairDoor(s, 40 * boost);
         team.stats[seat].repair += repair;
         break;
       }

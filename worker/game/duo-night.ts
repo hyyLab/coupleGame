@@ -10,7 +10,7 @@ import { price } from "../../src/game/coop";
 import { newExplore } from "./duo-explore";
 import { nextRand, pushLog } from "./shared";
 
-export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false, p12 = false) {
+export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false, p10 = false, p12 = false, mix = false) {
   s.duo!.night = {
     seats: [{ pickups: 0, boxes: 0 }, { pickups: 0, boxes: 0 }],
     gear: { console: 0, ore: 0, ice: 0 }, mods: [], mirror: 0, treeUntil: 0, readyAt: 0,
@@ -24,7 +24,7 @@ export function beginNight(s: MatchState, blind = false, p9 = false, p9b = false
     n.coop = { jobs: ["guardian", "medium"], next: 18, round: 0, inspectReady: 1, chest: "locked", ready: [0, 0] };
     s.eventSecret = { pool: [] };
   }
-  if (n.explore?.p10 && p12) s.duo!.run = newRun();
+  if (n.explore?.p10 && p12) s.duo!.run = newRun(mix);
   n.widths = blind ? {} : { nook: 2 + Math.floor(nextRand(s) * 2), loft: 4 + Math.floor(nextRand(s) * 2) };
   s.pickLeft = PICK_SECONDS;
   const pool: HallItem[] = ["turret", "console", "mine", "ice", "turret", "console", "mine", "ice"];

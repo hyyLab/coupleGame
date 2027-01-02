@@ -73,6 +73,7 @@ export class DuoStage {
   private legacyAspect: boolean;
   private lastTime = -Infinity;
   private hz = 60;
+  private readonly limit: number;
   private highRefresh = false;
   private sampling = 0;
   private clock = new PaintClock();
@@ -89,13 +90,14 @@ export class DuoStage {
   private gestures = new AbortController();
 
   constructor(private scene: Phaser.Scene, click: (x: number, y: number) => void) {
+    this.limit = (scene.game as Phaser.Game & { frameLimit?: number }).frameLimit ?? 0;
     const intervals: number[] = [];
     let last = 0;
     const sample = (t: number) => {
       if (last && !document.hidden) intervals.push(t - last);
       last = t;
       if (intervals.length < 36) this.sampling = requestAnimationFrame(sample);
-      else this.hz = refreshRate(intervals);
+      else this.hz = Math.min(refreshRate(intervals), this.limit || Infinity);
     };
     this.sampling = requestAnimationFrame(sample);
     this.sound = new SceneSound(scene.sound);
@@ -309,7 +311,7 @@ export class DuoStage {
     const gesture = s.duo?.night?.coop?.gesture;
     const idle = !s.ghosts.length && !this.hall && !this.outside && (!gesture || s.elapsed - gesture.at >= 2);
     const fps = paintRate(this.hz, !this.highRefresh, this.feedback.low, reduced, idle);
-    if (!this.clock.ready(now, fps)) return;
+    if (fps !== this.limit && !this.clock.ready(now, fps)) return;
     this.lastTime = now;
     if (this.outside?.map.wide) {
       const seat = s.players.find(p => p.id === this.selfId)!.duoSeat!;

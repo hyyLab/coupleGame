@@ -191,6 +191,17 @@ export class Feedback {
       }
       const run = s.duo!.run, oldRun = prev.duo!.run;
       if (run && oldRun) {
+        const mix = run.mix, beforeMix = oldRun.mix;
+        if (mix && beforeMix) {
+          if (mix.counter && mix.counter.at !== beforeMix.counter?.at)
+            this.add("text", 377, 153, now, 850, "#ffdb9b", undefined, "回震 " + mix.counter.damage);
+          if (mix.ward > beforeMix.ward)
+            this.add("text", 320, 148, now, 1200, "#98f4e7", undefined, "门盾 +" + mix.ward);
+          if (mix.rewinds > beforeMix.rewinds)
+            this.add("text", 320, 202, now, 900, "#95ddff", undefined, "融雪 · 技能冷却缩短");
+          if (mix.sparks > beforeMix.sparks)
+            this.add("text", 411, 192, now, 800, gold, undefined, "引雷 +4电");
+        }
         if (run.pulse && run.pulse.at !== oldRun.pulse?.at) {
           this.add("burst", 320, 84, now, 600, gold);
           this.add("text", 356, 116, now, 850, gold, undefined, "金潮 " + run.pulse.damage);

@@ -1,13 +1,14 @@
 import { applyAction, createMatch, syncMovement, setSeed, tick } from "../worker/game";
 import { BOXES, DUO_BUILDINGS, duoFloor, upgradePrice, type DuoKind } from "../src/game/duo";
-import { BOSS_AT, GOODS, equipped, evolved, rerollCost, type Good } from "../src/game/run";
+import { campus } from "../src/game/explore";
+import { BOSS_AT, FOCUS, GOODS, equipped, evolved, rerollCost, type Focus, type Good } from "../src/game/run";
 import type { ClientAction, DuoBoon, MatchState } from "../src/game/types";
 
-export function room(seed: number, loot = false) {
+export function room(seed: number, loot = false, mix = true) {
   const s = createMatch("PLAY", "duo");
   setSeed(s, seed);
   s.players = ["a", "b"].map(id => ({ id, name: id, connected: true, alive: true, ready: true }));
-  applyAction(s, "a", { type: "start", night: true, blind: true, p9: true, p9b: true, p10: true, p12: true });
+  applyAction(s, "a", { type: "start", night: true, blind: true, p9: true, p9b: true, p10: true, p12: true, mix });
   if (loot) {
     for (const i of [0, 1]) applyAction(s, s.players[i].id, { type: "pickup-loot", lootId: "hall-" + (4 + i) });
     for (let i = 1; i <= 8; i++) syncMovement(s, 200 * i);
@@ -30,6 +31,22 @@ const strategies = {
     gear: ["spikes", "ruby", "storm", "vault"], boons: ["thorns", "lastStand", "sleep"],
     plan: ["turret", "console", "repair", "repair", "mine", "repair", "generator", "repair", "mine"],
   },
+  workshop: {
+    gear: ["spring", "spikes", "ruby", "anvil"], boons: ["thorns", "sleep", "lastStand"],
+    plan: ["turret", "console", "repair", "laser", "repair", "generator", "mine", "repair", "frost"],
+  },
+  volley: {
+    gear: ["magazine", "dynamo", "scope", "vein"], boons: ["double", "sleep", "ice"],
+    plan: ["turret", "console", "mine", "laser", "repair", "laser", "generator", "mine", "frost", "turret"],
+  },
+  winter: {
+    gear: ["watch", "rime", "ice", "comet"], boons: ["ice", "double", "sync"],
+    plan: ["turret", "console", "laser", "frost", "laser", "repair", "laser", "laser", "mine", "generator"],
+  },
+  scout: {
+    gear: ["lantern", "vein", "spring", "magazine"], boons: ["sleep", "double", "lastStand"],
+    plan: ["turret", "console", "mine", "repair", "laser", "generator", "repair", "frost", "laser", "mine"],
+  },
 } satisfies Record<string, {gear: Good[]; boons: DuoBoon[]; plan: DuoKind[]}>;
 export type Style = keyof typeof strategies | "idle";
 
@@ -39,12 +56,25 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
   const duo = s.duo!, run = duo.run!, n = duo.night!, t = duo.team, shop = run.shops[seat];
   const d = s.dorms[0], p = s.players[seat], money = p.coins!;
   const act = (a: ClientAction) => applyAction(s, p.id, a, s.elapsed * 1000 + 6000);
+  const { out, taken } = n.explore!;
+  const runner = out[seat];
+  if (runner) {
+    if (!p.alive || runner.target !== undefined) return;
+    const site = [3,2].find(i => !(taken & (1 << i)));
+    const cell = runner.bag.length || site === undefined ? campus.HOME : campus.FINDS[site].at;
+    return act({type:"explore-move",cell,wide:true});
+  }
+  if (style === "scout" && seat === 1 && p.alive && equipped(run, "lantern") &&
+      s.interLeft >= 23 && (taken & 12) !== 12) return act({type:"leave-bed"});
   if (t.offer?.seat === seat) {
     const choices = t.offer.choices;
     return act({type:"pick-boon", wave:s.wave, boon:boons.find(k => choices.includes(k)) ?? choices[0]});
   }
   const boss = s.ghosts.some(g => !g.summonKind);
   const skill = t.skills[seat];
+  if (style === "winter" && !s.interLeft && !boss && s.elapsed - duo.waveStartedAt <= 18 &&
+      s.ghosts.length && t.readyAt[skill] <= s.elapsed)
+    return act({type:"skill",skill});
   if (boss && t.readyAt[skill] <= s.elapsed && s.elapsed - duo.waveStartedAt >= BOSS_AT + 8 &&
       (skill === "rapid" || d.doorHp < d.doorMaxHp * .72))
     return act({type:"skill", skill});
@@ -66,21 +96,29 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
     return act({type:"upgrade-bed",expectedLevel:d.bedLevel});
   if (!d.buildings.some(b=>b.kind==="console") && free.length && money >= 200) return build("console");
   const wanted = gear.filter(k=>!equipped(run,k));
+  const mixed = style === "workshop" || style === "volley" || style === "winter" || style === "scout";
   if (shop.gear.length < 2 && wanted.length) {
     const buy = wanted.find(k => shop.offers.includes(k) && money >= GOODS[k].cost);
     if (buy) return act({type:"market",op:"buy",slot:shop.offers.indexOf(buy),revision:shop.revision});
-    if (!wanted.some(k=>shop.offers.includes(k)) && shop.rolls < 3 && money >= rerollCost(shop) + 400)
+    if (!wanted.some(k=>shop.offers.includes(k)) && shop.rolls < 3 && money >= rerollCost(shop) + 400) {
+      if (mixed) {
+        const target = wanted[seat] ?? wanted[0];
+        const focus = (Object.keys(FOCUS) as Focus[]).find(k => (FOCUS[k].items as Good[]).includes(target));
+        if (focus && focus !== shop.focus) return act({type:"market",op:"focus",focus,revision:shop.revision});
+      }
       return act({type:"market",op:"roll",revision:shop.revision});
+    }
   }
   const count = n.seats[seat].boxes;
   if (free.length && count < (style === "defense" ? 0 : seat === 0 ? 4 : 1) && afford(BOXES[count]))
     return act({type:"night-box",expected:count});
   if (n.mirror === 1 && n.treeUntil <= s.elapsed && money >= 120 && d.lightning >= 10)
     return act({type:"evolve-mirror"});
-  if (canDoor && d.doorLevel < (style === "defense" ? 2*s.wave+1 : s.wave+1)) return door();
+  if (canDoor && d.doorLevel < (style === "defense" || style === "workshop" ? 2*s.wave+1 : s.wave+1)) return door();
   const missing = plan.find((k,i)=>d.buildings.filter(b=>b.kind===k).length < plan.slice(0,i+1).filter(t=>t===k).length);
   if (free.length && missing && afford(DUO_BUILDINGS[missing])) return build(missing);
   function priority(k: DuoKind) {
+    if (style === "workshop" && k==="repair" || style === "winter" && k==="laser" || style==="scout" && k==="mine") return -2;
     if (style === "economy" && k==="mine" || style==="defense" && k==="repair" || style==="fire" && k==="laser") return -2;
     return k==="console" || k==="frost" ? 2 : 0;
   }
@@ -92,18 +130,26 @@ function play(s: MatchState, style: Exclude<Style,"idle">, seat: 0|1) {
 export function simulate(seed: number, style: Style) {
   const s = room(seed, true), run = s.duo!.run!;
   let kills = 0, wave = 0, first = 0;
+  const triggered = new Set<Good>();
   const income = () => s.duo!.team.stats.reduce((sum, t)=>sum+t.income,0);
   for (let i = 0; i < 900 && s.status === "playing"; i++) {
     if (style !== "idle" && i % 7 === 0) {
       play(s,style,0);
       play(s,style,1);
     }
+    const m = run.mix!, ammo = m.ammo;
     tick(s, i * 1000 + 7000);
+    if (m.counter) triggered.add("spring");
+    if (m.sparks) triggered.add("dynamo");
+    if (m.ward) triggered.add("lantern");
+    if (m.rewinds) triggered.add("watch");
+    if (m.frostUntil) triggered.add("rime");
+    if (m.ammo < ammo) triggered.add("magazine");
     if (run.last && wave !== run.last.wave) {
       wave = run.last.wave;
       if (run.last.defeated) kills++;
       if (wave===1) first=income();
     }
   }
-  return { s, kills, first, gold: income(), evolved:evolved(run,s.dorms[0]), win:s.endReason==="dawn"||s.endReason==="boss-defeated" };
+  return { s, kills, first, triggered, gold: income(), evolved:evolved(run,s.dorms[0]), win:s.endReason==="dawn"||s.endReason==="boss-defeated" };
 }

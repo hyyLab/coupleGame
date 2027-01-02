@@ -1,5 +1,16 @@
-import { expect, it } from "vitest";
-import { PaintClock, paintRate, refreshRate } from "../src/game/refresh";
+import { expect, it, vi } from "vitest";
+import { PaintClock, frameLimit, paintRate, refreshRate } from "../src/game/refresh";
+
+it("本标签页可限 60 帧，未设置或禁用存储不改变其他页面", () => {
+  const getItem = vi.fn().mockReturnValueOnce("60").mockReturnValueOnce(null).mockImplementation(() => { throw Error(); });
+  vi.stubGlobal("sessionStorage", {getItem});
+  try {
+    expect(frameLimit()).toBe(60);
+    expect(getItem).toHaveBeenCalledWith("couplegame.frameLimit");
+    expect(frameLimit()).toBe(0);
+    expect(frameLimit()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});
 
 it.each([48, 60, 75, 90, 100, 120, 144, 165, 240])("rAF %i Hz，启动抖动后实绘遵守每秒预算", hz => {
   const dt = 1000 / hz;

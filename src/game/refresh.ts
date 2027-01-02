@@ -1,3 +1,10 @@
+// 仅当前标签页选择限帧。0 保留 Phaser 默认循环和原有自适应绘制。
+export function frameLimit() {
+  try {
+    return sessionStorage.getItem("couplegame.frameLimit") === "60" ? 60 : 0;
+  } catch { return 0; }
+}
+
 // 采样原始 rAF 时戳，避开游戏引擎的平滑 delta。中位数排除加载贴图和切后台的长间隔。
 export function refreshRate(intervals: number[]) {
   const valid = intervals.filter(gap => gap > 0 && gap < 100).sort((a,b) => a-b);

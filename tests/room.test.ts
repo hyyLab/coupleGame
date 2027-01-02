@@ -380,6 +380,36 @@ describe("Durable Object 房间生命周期", () => {
     expect(lastState(a).duo!.run!.shops).toHaveLength(2);
   });
 
+  it.each([true,false])("混搭目录须双端支持，休眠恢复保留选择，旧 P12 接管受限 %s", async both => {
+    const state = new FakeState();
+    let room = new GameRoom(state as unknown as DurableObjectState);
+    await init(room);
+    const seat = crypto.randomUUID();
+    const connect = (mix: boolean, id = crypto.randomUUID()) => room.fetch(new Request(
+      "https://room.internal/ws?night=1&walk=1&blind=1&p9=1&p9b=1&p10=1&p12=1" + (mix ? "&mix=1" : ""),
+      { headers: { ...UP, "Sec-WebSocket-Protocol": "cg-v2, seat." + id } }));
+    await connect(true, seat);
+    await connect(both);
+    await start(room);
+    const [a,b] = state.sockets;
+    await send(room,a,{type:"check-in",room:"loft"});
+    for (let i=0; i<20 && lastState(a).pickLeft; i++) {
+      vi.advanceTimersByTime(200);
+      await room.alarm();
+    }
+    const run = lastState(a).duo!.run!;
+    expect(!!run.mix).toBe(both);
+    if (both) {
+      await send(room,a,{type:"market",op:"focus",revision:run.shops[0].revision,focus:"gate"});
+      expect(lastState(b).duo!.run!.shops[0].focus).toBe("gate");
+    }
+    const saved = lastState(b).duo!.run;
+    room = new GameRoom(state as unknown as DurableObjectState);
+    if (both) expect((await connect(false,seat)).status).toBe(426);
+    expect((await connect(both,seat)).status).toBe(101);
+    expect(lastState(state.sockets.at(-1)!).duo!.run).toEqual(saved);
+  });
+
   it.each([true,false])("P10 需双方协商，旧端接管时保包、撤销旧目标并切回小图 %s", async both => {
     const state = new FakeState();
     const room = new GameRoom(state as unknown as DurableObjectState);

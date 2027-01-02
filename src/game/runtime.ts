@@ -1,4 +1,5 @@
 import Phaser from "phaser";
+import { PaintClock, frameLimit } from "./refresh";
 import { GameScene } from "./GameScene";
 import { VIEW_WIDTH, VIEW_HEIGHT } from "./catalog";
 
@@ -21,12 +22,29 @@ function afterBoot(engine: Phaser.Game) {
   queueMicrotask(() => start(engine));
 }
 
+// Phaser 的 fps.limit 每帧清零，240 Hz 下可能多等一帧。保留余量，同时
+// 合并跳过的 delta，限制整次更新和渲染，浏览器 rAF 与服务器时钟不变。
+class LimitedGame extends Phaser.Game {
+  readonly frameLimit = 60;
+  private readonly clock = new PaintClock();
+  private pendingDelta = 0;
+
+  override step(time: number, delta: number) {
+    this.pendingDelta += delta;
+    if (!this.clock.ready(time, this.frameLimit)) return;
+    const elapsed = this.pendingDelta;
+    this.pendingDelta = 0;
+    super.step(time, elapsed);
+  }
+}
+
 export function mountGame(parent: HTMLElement, scale: number, init: (scene: GameScene) => void) {
   parent.appendChild(host);
   const scene = active = new GameScene(scale);
   init(scene);
   if (!game) {
-    game = new Phaser.Game({
+    const Engine = frameLimit() ? LimitedGame : Phaser.Game;
+    game = new Engine({
       type: Phaser.AUTO, parent: host,
       width: VIEW_WIDTH * scale, height: VIEW_HEIGHT * scale,
       backgroundColor: "#0c1421", antialias: true, roundPixels: false,

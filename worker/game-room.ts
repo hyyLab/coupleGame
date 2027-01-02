@@ -130,7 +130,8 @@ export class GameRoom {
 
     // 已进入分段时钟的存档不能切回旧版 420 秒时钟，否则可能在补位时误判胜利。
     const p12 = ["night", "walk", "blind", "p9", "p9b", "p10", "p12"].every(k => url.searchParams.get(k) === "1");
-    if (this.game.duo?.run && !p12) return new Response("请刷新到新版后再加入本局", { status: 426 });
+    const mix = p12 && url.searchParams.get("mix") === "1";
+    if (this.game.duo?.run && (!p12 || this.game.duo.run.mix && !mix)) return new Response("请刷新到新版后再加入本局", { status: 426 });
 
     const humans = this.humans();
     let player = humans.find(p => p.token === token);
@@ -184,7 +185,7 @@ export class GameRoom {
     const { 0: client, 1: server } = new WebSocketPair();
     this.state.acceptWebSocket(server);
     server.serializeAttachment({
-      id: player.id, p9, p9b, p10, p12, night: url.searchParams.get("night") === "1",
+      id: player.id, p9, p9b, p10, p12, mix, night: url.searchParams.get("night") === "1",
       blind: url.searchParams.get("blind") === "1",
       walk: url.searchParams.get("walk") === "1", delta: url.searchParams.get("delta") === "1",
     });
@@ -334,11 +335,16 @@ export class GameRoom {
           for (const p of humans) p.ready = true;
           const sockets = this.state.getWebSockets().filter(ws => ws.readyState === 1);
           // 已休眠的 P6 连接可能带 night 却没有 walk，新局需两端都声明行走能力。
-          const supports = (blind: boolean, p9 = false, p9b = false, p10 = false, p12 = false) => humans.every(p => sockets.some(ws => {
-            const cap = ws.deserializeAttachment() as { night?: boolean; walk?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean } | null;
-            return socketId(ws) === p.id && cap?.night && cap.walk && (!blind || cap.blind) && (!p9 || cap.p9) && (!p9b || cap.p9b) && (!p10 || cap.p10) && (!p12 || cap.p12);
-          }));
-          applyAction(this.game, humans[0].id, { type: "start", night: supports(false), blind: supports(true), p9: supports(true, true), p9b: supports(true, true, true), p10: supports(true, true, true, true), p12: supports(true, true, true, true, true) });
+          const features = ["night", "walk", "blind", "p9", "p9b", "p10", "p12", "mix"] as const;
+          const supports = (feature: typeof features[number]) => {
+            const required = features.slice(0, features.indexOf(feature) + 1);
+            return humans.every(p => sockets.some(ws => {
+              const cap = ws.deserializeAttachment() as Partial<Record<typeof features[number], boolean>> | null;
+              return socketId(ws) === p.id && required.every(k => cap?.[k]);
+            }));
+          };
+          applyAction(this.game, humans[0].id, { type: "start", night: supports("walk"), blind: supports("blind"),
+            p9: supports("p9"), p9b: supports("p9b"), p10: supports("p10"), p12: supports("p12"), mix: supports("mix") });
           this.lastLogicAt = this.game.duo ? now : 0;
         }
         await this.persist();

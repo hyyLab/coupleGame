@@ -6,10 +6,30 @@
   background: linear-gradient(#302344, #211935);
 }
 .market section { padding: 12px; }
-.market .duo-line { color: var(--coin); }
+.market .duo-line {
+  position: sticky; top: 0; z-index: 1; padding-block: 4px;
+  background: #302344; color: var(--coin);
+}
+.market-focus, .gear-effects > div {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: #241b36; border-radius: 5px; padding: 6px 9px;
+}
+.market-focus label { display: grid; gap: 3px; font-size: 12px; color: var(--mint); flex: none; }
+.market-focus select {
+  font: inherit; font-size: 14px; font-weight: bold; color: var(--cream); background: #38505b;
+  padding: 4px 8px; min-height: 34px; border: 1px solid #8ae3ce; border-radius: 4px;
+}
+.market-focus small, .gear-effects span { text-align: right; }
+.gear-effects { display: grid; gap: 3px; margin-top: 8px; }
+.gear-effects b { flex: none; }
+.gear-effects span, .duo-match .market .gear-pair[data-linked=true] { color: var(--mint); }
+.gear-book > div { border-top: 1px solid var(--rim); padding: 6px 0; }
+.duo-match .market .gear-pair { color: #d3b5f4; margin-top: 4px; }
+.duo-match .market .swap-gear button { padding: 6px; white-space: normal; line-height: 1.35; }
+.market :is(button, select, summary) { scroll-margin-block: 58px 10px; }
 .market-bank { display: flex; align-items: center; justify-content: space-between; margin: 9px 0; }
 .market-bank b { color: var(--mint); }
-.market-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-block: 10px; }
+.market-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 10px; }
 .market-cards article, .empty-offer {
   display: grid; gap: 3px; padding: 8px;
   grid-template-rows: auto auto 1fr auto;

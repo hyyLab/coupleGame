@@ -6,7 +6,7 @@ import {
 } from "../../src/game/duo";
 import type { ClientAction, MatchState, PlayerState } from "../../src/game/types";
 import { personalRate, price } from "../../src/game/coop";
-import { nextBuilding, payNight } from "./run";
+import { nextBuilding, payNight, repairDoor } from "./run";
 import { equipped, refund } from "../../src/game/run";
 import { positionResident } from "./duo-night";
 import { nextRand, pushLog } from "./shared";
@@ -53,19 +53,19 @@ export function produceDuo(s: MatchState): void {
     if (run && earned > 0 && nextRand(s) < (equipped(run, "vein") ? 0.20 : 0.08)) {
       earned *= 2;
       run.rich[seat] = s.elapsed;
+      if (run.mix && equipped(run, "magazine")) run.mix.ammo = Math.min(4, run.mix.ammo + 1);
     }
     p.coins = (p.coins ?? 0) + earned;
     s.duo!.team.stats[seat].income += earned;
   }
   if (d.doorHp <= 0) return;
-  if (levels?.needle) d.doorHp = Math.min(d.doorMaxHp, d.doorHp + 2 * levels.needle);
+  if (levels?.needle) repairDoor(s, 2 * levels.needle);
   const critical = d.doorHp < d.doorMaxHp * 0.3;
   for (const b of d.buildings) {
     if (b.kind !== "repair") continue;
     const fast = b.builtBy !== undefined && night?.coop?.jobs[b.builtBy] === "engineer";
     const hp = Math.ceil(buildingStats(b.kind, b.level).repair! * (fast ? 1.5 : 1));
-    const repaired = Math.min(d.doorMaxHp - d.doorHp, hp * (b.level >= 5 && critical ? 2 : 1));
-    d.doorHp += repaired;
+    const repaired = repairDoor(s, hp * (b.level >= 5 && critical ? 2 : 1));
     const first = b.builtBy === undefined ? Math.ceil(repaired / 2) : b.builtBy === 0 ? repaired : 0;
     s.duo!.team.stats[0].repair += first;
     s.duo!.team.stats[1].repair += repaired - first;

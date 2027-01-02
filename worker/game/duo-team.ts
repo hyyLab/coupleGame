@@ -1,5 +1,7 @@
 import { COMBO_CD, DUO_LAYOUT, DUO_SKILLS, hasBoon, SKILL_CD } from "../../src/game/duo";
 import type { DuoSkill, DuoStats, DuoTeam, MatchState, PlayerState } from "../../src/game/types";
+import { repairDoor } from "./run";
+import { equipped } from "../../src/game/run";
 import { pushLog } from "./shared";
 
 export function newTeam(): DuoTeam {
@@ -35,11 +37,12 @@ export function castSkill(s: MatchState, p: PlayerState, skill: DuoSkill, now: n
   if (skill !== t.skills[seat]) throw new Error("技能已变化");
   if (s.elapsed < t.readyAt[skill]) throw new Error("技能冷却中");
   t.readyAt[skill] = s.elapsed + SKILL_CD;
+  const run = s.duo!.run;
+  if (run?.mix && equipped(run, "rime")) run.mix.frostUntil = s.elapsed + 7;
   if (skill === "guard") {
     const d = s.dorms[0];
     if (d.doorHp > 0) {
-      const hp = Math.min(d.doorMaxHp - d.doorHp, Math.ceil(d.doorMaxHp * 0.2));
-      d.doorHp += hp;
+      const hp = repairDoor(s, Math.ceil(d.doorMaxHp * 0.2));
       t.stats[seat].repair += hp;
       t.guardUntil = Math.max(t.guardUntil, s.elapsed + 5);
     } else {

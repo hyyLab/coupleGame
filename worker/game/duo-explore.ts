@@ -1,5 +1,7 @@
 import { DUO_LAYOUT } from "../../src/game/duo";
 import { arrive, expireEvent, leaveMap, stepCoop } from "./duo-events";
+import { repairDoor } from "./run";
+import { equipped } from "../../src/game/run";
 import { capacity } from "../../src/game/coop";
 import { campus, legacy, mapFor, WALK_MS } from "../../src/game/explore";
 import type { ClientAction, DuoSeat, Explorer, ExploreState, MatchState, PlayerState } from "../../src/game/types";
@@ -54,13 +56,14 @@ function home(s: MatchState, e: ExploreState, seat: DuoSeat, safe: boolean) {
     const { gold: base, bolt, repair, parts } = mapFor(e).contents(runner.bag);
     if (e.p10 && parts) {
       e.p10.parts += parts;
-      if (s.duo?.run) s.duo.run.crystals += parts;
+      const run = s.duo!.run;
+      if (run) run.crystals += parts;
+      if (run?.mix && equipped(run, "lantern")) run.mix.parcels = Math.min(3, run.mix.parcels + parts);
       e.p10.delivered |= 1 << seat;
     }
     const gold = base + (runner.treasure ?? 0);
     const d = s.dorms[0];
-    const fixed = d.doorHp > 0 ? Math.min(repair, d.doorMaxHp - d.doorHp) : 0;
-    d.doorHp += fixed;
+    const fixed = repairDoor(s, repair);
     d.lightning += bolt;
     p.coins = (p.coins ?? 0) + gold;
     stats.income += gold;

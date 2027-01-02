@@ -11,6 +11,7 @@
  * --loot 场景开四盒、搬塔、启动和进化奇物。与 --rescue 组合可继续到结算和重开。
  * --rescue 选择强化后不建塔，等真实破门，操作救援并核对床毁结算。
  */
+import { BATTLE, FOCUS, GOODS, REST, rare, wearable } from "../src/game/run.ts";
 import { campus } from "../src/game/explore.ts";
 import { probe } from "./stress.mjs";
 import { reader } from "./replica.mjs";
@@ -661,8 +662,17 @@ async function rescueAndFinish(host, guest) {
   await capture(guest.page, "breach");
   pass();
 
-  step = "倒下方仍可施法，存活方救起搭档，双端同步剩余次数和护床状态";
-  await until(() => both.every(c => c.humans.filter(p => !p.alive).length === 1), 60000);
+  const trace = () => console.log("rescue", host.elapsed, "wave", host.snapshot.wave,
+    "rest", host.snapshot.interLeft, "bed", host.bedHp, "alive", host.humans.filter(p=>p.alive).length);
+  trace();
+  // 破门时本波可能即将结束。清场后需等休整，再等新一波穿过炮火走到床前。
+  step = "破门后等待一人自然倒下";
+  try {
+    await until(() => both.every(c => c.humans.filter(p => !p.alive).length === 1) ||
+      both.some(c => c.status === "ended"), (BATTLE * 2 + REST) * 1000);
+  } finally { trace(); }
+  check(both.every(c => c.humans.filter(p => !p.alive).length === 1));
+  step = "倒下方仍可施法，技能进入冷却";
   const helper = both.find(c => c.humans.some(p => p.id === c.selfId && p.alive));
   const fallen = both.find(c => c !== helper);
   check(helper && fallen && both.every(c => c.status === "playing" && c.bedHp > 0 && c.team.revives === 2));
@@ -670,6 +680,7 @@ async function rescueAndFinish(host, guest) {
   check(await fallen.page.locator(".duo-revive").count() === 0);
   await fallen.page.locator(".duo-skill").click();
   await until(() => helper.team.readyAt[fallen.team.skills[fallen.seat]] > helper.elapsed);
+  step = "存活方救起搭档，双端同步剩余次数和护床状态";
   await helper.page.locator(".duo-revive").click();
   await until(() => both.every(c => c.team.revives === 1 && c.inDorm && c.humans.every(p => p.alive) &&
     c.team.bedShieldUntil > c.elapsed && c.team.stats[helper.seat].revives === 1 && !c.team.stats[fallen.seat].revives));
@@ -678,7 +689,7 @@ async function rescueAndFinish(host, guest) {
   pass();
 
   step = "床毁才判负，双端结算表显示相同的收入、伤害、维修和救援";
-  await until(() => both.every(c => c.status === "ended"), 100000);
+  await until(() => both.every(c => c.status === "ended"), (BATTLE * 2 + REST) * 1000);
   check(both.every(c => c.bedHp === 0 && c.endReason === "bed-destroyed" && !c.errors));
   check(JSON.stringify(host.team.stats) === JSON.stringify(guest.team.stats));
   for (const c of both) {
@@ -760,17 +771,27 @@ async function checkMarket(host, guest) {
   step = "标签页 A、B 分档，手机货架锁定后刷新不影响搭档";
   const data = await accountData(host);
   check(data.length === 2 && data[1].name==="月亮" && data[0].name!==data[1].name);
-  check(both.every(c=>c.snapshot.interLeft + c.elapsed === 40));
+  check(both.every(c=>run(c).mix && c.snapshot.interLeft + c.elapsed === 40));
   const before = JSON.stringify(run(host).shops[host.seat]), first = shop(host).offers[0];
   await page.setViewportSize({width:320,height:568});
   await page.locator(".open-market").click();
+  await page.getByLabel("进货意向").selectOption("travel");
+  await until(()=>both.every(c=>shop(c).focus==="travel"));
   await page.locator(".market-lock").first().click();
   await until(()=>both.every(c=>shop(c).locked===1));
   await page.locator(".reroll").click();
   await until(()=>both.every(c=>shop(c).rolls===1));
   check(both.every(c=>shop(c).offers[0]===first && JSON.stringify(run(c).shops[host.seat])===before));
   check(await page.locator(".market").evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.clientWidth<=innerWidth));
+  const normal = shop(guest).offers.slice(1).find(k=>!rare(k));
+  check(!normal || FOCUS.travel.items.includes(normal));
   await capture(page,"p12-market");
+  pass();
+  step = "320 像素宽查看完整图鉴，进货意向与锁货独立";
+  await page.locator(".gear-book summary").click();
+  check(await page.locator(".gear-book > div").count()===Object.keys(GOODS).filter(wearable).length);
+  check(await page.locator(".market").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.locator(".gear-book summary").click();
   await page.locator(".market .dismiss").click();
   pass();
 
@@ -793,7 +814,7 @@ async function checkMarket(host, guest) {
   const prev = guest.welcomes;
   await page.reload();
   await until(()=>guest.welcomes > prev && guest.inDorm);
-  check(shop(guest).locked===1 && await page.evaluate(()=>sessionStorage.getItem("couplegame.account")==="B"));
+  check(shop(guest).locked===1 && shop(guest).focus==="travel" && await page.evaluate(()=>sessionStorage.getItem("couplegame.account")==="B"));
   await page.locator(".rush-wave").click();
   await until(()=>both.every(c=>run(c).early>0 && !c.snapshot.interLeft && c.snapshot.ghosts.length));
   step = "抢开后主机升塔";
@@ -836,6 +857,54 @@ async function checkMarket(host, guest) {
   await capture(page,"p12-receipt");
   pass();
   await pickBoon(host, guest);
+  await swapGear(host, guest);
+}
+
+// 两个真实钱包与正常床收入，刷新或换波后重新读取货架。不指定随机结果。
+async function swapGear(host, guest) {
+  const both = [host, guest], page = guest.page;
+  const shop = c => c.snapshot.duo.run.shops[guest.seat];
+  const wallet = c => c.humans.find(p=>p.id===c.selfId).coins;
+  step = "混搭换装前升床，两端同时查看效果";
+  for (const [level, price] of [[1,80],[2,180]]) {
+    if (wallet(host)<price) break;
+    await host.page.locator(".upgrade-bed").click();
+    await until(()=>both.every(c=>c.bedLevel===level+1));
+  }
+  for (const c of both) await c.page.locator(".open-market").click();
+  step = "自然收入购满两格，手机对比换装，全队同步移除旧效果";
+  const deadline = performance.now()+125000;
+  while (performance.now()<deadline) {
+    const {gear,offers,revision,rolls} = shop(guest);
+    const options = offers.filter(k=>k && wearable(k) && !rare(k));
+    const choice = options.sort((a,b)=>GOODS[a].cost-GOODS[b].cost)[0];
+    if (!choice) {
+      if (wallet(guest)>=45+35*rolls) {
+        await page.locator(".reroll").click();
+        await until(()=>both.every(c=>shop(c).revision>revision));
+      } else await sleep(200);
+      continue;
+    }
+    if (wallet(guest)<GOODS[choice].cost) { await sleep(200); continue; }
+    const card = page.locator('[data-good="'+choice+'"]');
+    await card.locator(".market-buy").click();
+    if (gear.length===2) {
+      const swap = card.locator(".swap-gear");
+      check(await swap.locator("button small").count()===2);
+      check(await page.locator(".market").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await capture(page,"p12-swap");
+      await swap.locator("button").first().click();
+    }
+    await until(()=>both.every(c=>shop(c).gear.includes(choice)));
+    for (const c of both) await c.page.locator('[data-equipped="'+choice+'"]').waitFor();
+    if (gear.length===2) {
+      check(both.every(c=>!c.errors && shop(c).gear.join()=== [choice,gear[1]].join()));
+      for (const c of both) await c.page.locator('[data-equipped="'+gear[0]+'"]').waitFor({state:"detached"});
+      pass();
+      return;
+    }
+  }
+  throw new Error(step);
 }
 
 async function defend(host, guest) {
@@ -847,7 +916,7 @@ async function defend(host, guest) {
     [5,"frost",110], [10,"repair",100], [4,"laser",200], [6,"laser",200], [7,"laser",200],
     [8,"mine",0], [9,"mine",0],
   ];
-  const gear = ["scope","ice","spikes","ruby"];
+  const gear = ["scope","spikes","spring","magazine"];
   const wallet = c => c.humans.find(p=>p.id===c.selfId).coins;
   const run = c => c.snapshot.duo.run;
   const market = c => run(c).shops[c.seat];
@@ -858,9 +927,21 @@ async function defend(host, guest) {
     if (i<0 && (shop.rolls>=3 || wallet(c)<850)) return false;
     step = "市集组装流派，第 " + host.snapshot.wave + " 波";
     await c.page.locator(".open-market").click();
-    if (i>=0) await c.page.locator(".market-cards article,.empty-offer").nth(i).locator(".market-buy").click();
-    else await c.page.locator(".reroll").click();
-    await until(()=>market(c).revision>rev);
+    if (i>=0) {
+      const key = shop.offers[i];
+      await c.page.locator('[data-good="'+key+'"] .market-buy').click();
+      await until(()=>both.every(t=>run(t).shops[c.seat].gear.includes(key)));
+      await c.page.locator('[data-equipped="'+key+'"]').waitFor();
+    } else {
+      const next = gear.find(k=>!owned.includes(k));
+      const focus = Object.keys(FOCUS).find(k=>FOCUS[k].items.includes(next));
+      if (focus && focus!==shop.focus) {
+        await c.page.getByLabel("进货意向").selectOption(focus);
+        await until(()=>market(c).focus===focus);
+      }
+      await c.page.locator(".reroll").click();
+      await until(()=>market(c).rolls>shop.rolls && market(c).revision>rev);
+    }
     await c.page.locator(".market .dismiss").click();
     return true;
   }
@@ -930,6 +1011,10 @@ async function defend(host, guest) {
       await capture(guest.page,"p12-win");
       console.log("win",host.endReason,last,host.snapshot.duo.path,"kills",kills.filter(Boolean).length);
       pass();
+      step = "双端组装跨玩家的四件装备，蓄力和弹匣同步";
+      check(gear.every(key=>run(host).shops.some(s=>s.gear.includes(key))));
+      check(JSON.stringify(run(host).mix)===JSON.stringify(run(guest).mix));
+      pass();
       step = "继续无尽，建筑、余额和装备保留";
       const ids=dorm(host).buildings.map(b=>b.id).join(), wallets=host.humans.map(p=>p.coins).join();
       const items=run(host).shops.flatMap(t=>t.gear).join();
@@ -972,6 +1057,7 @@ async function run(browser, origin) {
   context.setDefaultTimeout(15000);
   // 只验证应用提交给剪贴板的文本，不读写主机剪贴板。
   await context.addInitScript(() => {
+    sessionStorage.setItem("couplegame.frameLimit", "60");
     // 只模拟一次浏览器连接关闭。真实 Worker、重试定时器和握手路径不变。
     window.WebSocket = class extends WebSocket {
       constructor(...args) {

@@ -1,15 +1,26 @@
 import { buildingMaxHp } from "../../src/game/catalog";
 import { DUO_FINAL_WAVE, duoFloor } from "../../src/game/duo";
 import {
-  BATTLE, GOODS, LOCK_COST, REST, equipped, interest, rare, rerollCost, stock, wearable,
+  BATTLE, FOCUS, GOODS, LOCK_COST, REST, baseStock, equipped, interest, rare, rerollCost, stock, wearable,
   type Good, type Run, type Shop,
 } from "../../src/game/run";
 import type { ClientAction, DuoStats, MatchState, PlayerState } from "../../src/game/types";
 import { nextRand, pushLog } from "./shared";
 
 const fresh = (): Shop => ({ revision: 0, offers: [], locked: 0, rolls: 0, gear: [] });
-export function newRun(): Run {
-  return { serial: 0, shops: [fresh(), fresh()], crystals: 0, start: [], hurt: false, early: 0, drops: 0, rich: [-1, -1] };
+export function newRun(mix = false): Run {
+  const run: Run = { serial: 0, shops: [fresh(), fresh()], crystals: 0, start: [], hurt: false, early: 0, drops: 0, rich: [-1, -1] };
+  if (mix) run.mix = { charge: 0, ammo: 0, parcels: 0, ward: 0, frostUntil: 0, rewinds: 0, sparks: 0 };
+  return run;
+}
+
+// 建造、升级回满不算维修。吸血只给下一击蓄力，发条伤害本身不吸血。
+export function repairDoor(s: MatchState, requested: number) {
+  const d = s.dorms[0], run = s.duo!.run;
+  const hp = d.doorHp > 0 ? Math.min(requested, d.doorMaxHp - d.doorHp) : 0;
+  d.doorHp += hp;
+  if (hp && run?.mix && equipped(run, "spring")) run.mix.charge = Math.min(400, run.mix.charge + hp);
+  return hp;
 }
 
 export function nextBuilding(s: MatchState) {
@@ -28,12 +39,26 @@ export function payNight(s: MatchState, p: PlayerState, gold: number, bolt: numb
 function draw(s: MatchState, shop: Shop) {
   const run = s.duo!.run!;
   const offers = Array.from({ length: 4 }, (_, i) => shop.locked & (1 << i) ? shop.offers[i] : null);
+  const catalog = run.mix ? stock : baseStock;
+  const wishes: Good[] = FOCUS[shop.focus ?? "any"].items;
+  let regular = 0;
   for (let i = 0; i < offers.length; i++) {
     if (offers[i]) continue;
     const special = nextRand(s) < 0.055;
-    const available = stock.filter(k => !offers.includes(k) && !equipped(run, k));
+    const available = catalog.filter(k => !offers.includes(k) && !equipped(run, k));
     const pool = available.filter(k => rare(k) === special);
-    const candidates = pool.length ? pool : available;
+    let candidates = pool.length ? pool : available;
+    // 先抽稀有度，意向只影响第一件新普通货。第二件保留低价补给，锁货不参与。
+    if (run.mix && !special) {
+      if (regular === 0) {
+        const preferred = pool.filter(k => wishes.includes(k));
+        candidates = preferred.length ? preferred : pool.filter(wearable);
+      } else if (regular === 1) {
+        const budget = pool.filter(k => GOODS[k].cost <= 150);
+        if (budget.length) candidates = budget;
+      }
+      regular++;
+    }
     offers[i] = candidates[Math.floor(nextRand(s) * candidates.length)];
   }
   shop.offers = offers;
@@ -71,6 +96,12 @@ export function trade(s: MatchState, p: PlayerState, a: Extract<ClientAction, {t
   if (!run || !p.alive || !p.inBed || s.pickLeft) throw new Error("请先回床购物");
   const shop = run.shops[seat];
   if (a.revision !== shop.revision) throw new Error("货架已更新，请重新选择");
+  if (a.op === "focus") {
+    if (!run.mix || typeof a.focus !== "string" || !Object.hasOwn(FOCUS, a.focus)) throw new Error("无效的进货意向");
+    shop.focus = a.focus;
+    shop.revision++;
+    return;
+  }
   if (a.op === "roll") {
     if (shop.locked === 15) throw new Error("请先解锁商品");
     payNight(s, p, rerollCost(shop), 0);
@@ -95,8 +126,18 @@ export function trade(s: MatchState, p: PlayerState, a: Extract<ClientAction, {t
   if (wearable(key)) {
     if (equipped(run, key)) throw new Error("队伍已有该装备");
     if (shop.gear.length < 2) shop.gear.push(key);
-    else if (a.replace === 0 || a.replace === 1) shop.gear[a.replace] = key;
-    else throw new Error("请选择要替换的装备");
+    else {
+      if (a.replace !== 0 && a.replace !== 1) throw new Error("请选择要替换的装备");
+      const old = shop.gear[a.replace], m = run.mix;
+      // 换下即清空蓄能；每波次数独立于装备，不能来回换装重置。
+      if (m) {
+        if (old === "spring") m.charge = 0;
+        if (old === "magazine") m.ammo = 0;
+        if (old === "lantern") m.parcels = m.ward = 0;
+        if (old === "rime") m.frostUntil = 0;
+      }
+      shop.gear[a.replace] = key;
+    }
     for (const other of run.shops) {
       if (shop === other) continue;
       const index = other.offers.indexOf(key);
@@ -110,8 +151,7 @@ export function trade(s: MatchState, p: PlayerState, a: Extract<ClientAction, {t
     case "gun": case "rig": buildOffer(s, p, key); break;
     case "kit": {
       if (!d.doorHp || d.doorHp === d.doorMaxHp) throw new Error("房门无法维修");
-      const hp = Math.min(d.doorMaxHp - d.doorHp, Math.ceil(d.doorMaxHp * .35));
-      d.doorHp += hp;
+      const hp = repairDoor(s, Math.ceil(d.doorMaxHp * .35));
       duo.team.stats[seat].repair += hp;
       break;
     }
@@ -143,6 +183,13 @@ export function beginLedger(s: MatchState, early: number) {
   run.hurt = s.dorms[0].doorHp <= 0;
   run.early = early;
   run.drops = 0;
+  const m = run.mix;
+  if (m) {
+    m.rewinds = m.sparks = 0;
+    m.ward = !run.hurt && equipped(run, "lantern") ? Math.floor(s.dorms[0].doorMaxHp * m.parcels / 10) : 0;
+    m.parcels = 0;
+    if (m.ward) pushLog(s, "归途灯笼 · 本波门盾 +" + m.ward);
+  }
   if (early) {
     groupReward(s, early);
     pushLog(s, "抢先开波 · 每人 +" + early + " 金");
@@ -173,6 +220,7 @@ export function closeLedger(s: MatchState, defeated: boolean, failed = false) {
   }
   run.last = { wave: s.wave, at: s.elapsed, defeated, early: run.early, drops: run.drops, flawless, bounty, speed,
     interest: gains, stats: duo.team.stats.map((st, i) => difference(st, run.start[i])) };
+  if (run.mix) run.mix.ward = 0;
   if (failed) return;
   pushLog(s, "第 " + s.wave + " 波 · " + (defeated ? "击杀首领 +" + bounty + " · 速杀 +" + speed : "守住了") +
     (flawless ? " · 无伤 +" + flawless : "") + " · 利息 " + gains.join("/"));

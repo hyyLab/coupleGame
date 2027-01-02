@@ -335,7 +335,7 @@ export type ClientAction =
   | { type: "pick-boon"; wave: number; boon: DuoBoon }
   | { type: "revive" }
   | { type: "ready" }
-  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean }
+  | { type: "start"; night?: boolean; blind?: boolean; p9?: boolean; p9b?: boolean; p10?: boolean; p12?: boolean; mix?: boolean }
   | { type: "job"; job: Job }
   | { type: "gesture"; kind: Gesture; building?: string }
   | { type: "event"; at: number; value: number; step?: number }
@@ -350,6 +350,7 @@ export type ClientAction =
   | { type: "build"; kind: BuildingKind; x: number; y: number }
   | { type: "sell"; x: number; y: number; dormId?: string; expectedId?: string; expectedLevel?: number }
   | { type: "summon"; wave: number }
+  | { type: "market"; op: "focus"; revision: number; focus: import("./run").Focus }
   | { type: "market"; revision: number; op: "roll" | "lock" | "buy"; slot?: number; replace?: number }
   | { type: "use-item"; itemId: string }
   | { type: "open-box"; box: BoxKind }

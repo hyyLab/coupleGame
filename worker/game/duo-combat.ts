@@ -4,8 +4,8 @@ import {
 import { DUO_FINAL_WAVE, DUO_LAYOUT, DUO_ROUTES, NEIGHBORS, hasBoon } from "../../src/game/duo";
 import type { Building, DormState, GhostPath, GhostState, GhostSummonKind, MatchState } from "../../src/game/types";
 import { exposed } from "../../src/game/explore";
-import { BOSS_AT, BOSS_LIFE, BOSS_POWER, IMP_LIFE, equipped, evolved } from "../../src/game/run";
-import { groupReward } from "./run";
+import { BOSS_AT, BOSS_LIFE, BOSS_POWER, IMP_LIFE, ammoPower, equipped, evolved, springPower, voltage } from "../../src/game/run";
+import { groupReward, repairDoor } from "./run";
 import { awardDuo } from "./duo-economy";
 import { nextRand, pushLog } from "./shared";
 
@@ -110,6 +110,12 @@ function damageGhost(s: MatchState, g: GhostState, amount: number, share = 0.5) 
   return hit;
 }
 
+function globalSlow(s: MatchState) {
+  const { night, run } = s.duo!;
+  const frost = run?.mix && run.mix.frostUntil > 0 && run.mix.frostUntil >= s.elapsed && equipped(run, "rime") ? .25 : 0;
+  return Math.max((night?.gear.ice ?? 0) / 100, frost);
+}
+
 // 先结算全部装置，再让存活的鬼行动。激光只选一个目标，连发炮塔覆盖范围内所有目标。
 function fire(s: MatchState) {
   const buildings = s.dorms[0].buildings;
@@ -117,7 +123,8 @@ function fire(s: MatchState) {
   const night = s.duo!.night;
   const mods = night?.mods;
   const chill = new Map<GhostState, number>();
-  if (night?.gear.ice) for (const g of targets) chill.set(g, night.gear.ice / 100);
+  const slow = globalSlow(s);
+  if (slow) for (const g of targets) chill.set(g, slow);
   const brittle = new Set<GhostState>();
   const hits = new Map<GhostState, { damage: number; first: number }>();
   function aim(b: Building, g: GhostState, damage: number) {
@@ -177,13 +184,30 @@ function fire(s: MatchState) {
   }
   const run = s.duo!.run;
   const scope = run && equipped(run, "scope");
+  const m = run?.mix, d = s.dorms[0];
+  // 一秒一轮，先锁定整轮倍率。暴击回电不改变同一轮后续目标的伤害。
+  let power = 1;
+  if (run && m && hits.size) {
+    power += voltage(run, d) / 100;
+    if (m.ammo && equipped(run, "magazine")) {
+      m.ammo--;
+      power *= 1 + ammoPower(run, d) / 100;
+    }
+  }
+  const comet = run && equipped(run, "comet") && s.duo!.team.rapidUntil > 0 && s.duo!.team.rapidUntil >= s.elapsed;
   for (const [g, { damage, first }] of hits) {
     const ice = chill.has(g) && hasBoon(s.duo, "ice") ? 1.35 : 1;
-    let amount = damage * ice * (brittle.has(g) ? 1.15 : 1);
+    let amount = damage * power * ice * (brittle.has(g) ? 1.15 : 1);
     if (run && chill.has(g) && equipped(run, "ice")) amount *= 1.35;
     const crit = run && nextRand(s) < (scope ? .30 : .08);
     if (crit) amount = amount * (scope ? 2.5 : 2) + (equipped(run, "prism") ? g.maxHp * .02 : 0);
+    if (comet) amount += Math.min(4000, g.maxHp * .01);
     const hit = damageGhost(s, g, amount, first / damage);
+    if (crit && hit && m && m.sparks < 6 && m.sparkAt !== s.elapsed && equipped(run, "dynamo")) {
+      m.sparks++;
+      m.sparkAt = s.elapsed;
+      d.lightning += 4;
+    }
     if (crit && (run.crit?.at !== s.elapsed || hit > run.crit.damage)) run.crit = { at: s.elapsed, id: g.id, damage: hit };
   }
   if (run && s.elapsed % 3 === 0 && evolved(run, s.dorms[0])) {
@@ -205,8 +229,7 @@ function assist(s: MatchState, d: DormState) {
   const night = s.duo!.night;
   if (!night || s.elapsed % 6 !== 0) return;
   if (d.doorHp > 0 && d.doorHp < d.doorMaxHp * 0.6) {
-    const amount = Math.min(12, d.doorMaxHp - d.doorHp);
-    d.doorHp += amount;
+    const amount = repairDoor(s, 12);
     night.helperRepair += amount;
     night.helper = { at: s.elapsed, amount };
     return;
@@ -252,32 +275,47 @@ function hitDoor(s: MatchState, d: DormState, g: GhostState, damage: number) {
   const red = s.duo!.night?.coop?.event?.kind === "red";
   const amount = damage * (red ? 1.2 : 1) * doorDefenseMult(d.doorLevel) * (exposed(s.duo!.night?.explore, s.elapsed) ? 1.5 : 1);
   const t = s.duo!.team;
+  const run = s.duo!.run, m = run?.mix;
   const before = d.doorHp;
-  d.doorHp = Math.max(0, before - Math.round(amount));
+  let incoming = Math.round(amount);
+  if (m?.ward) {
+    const blocked = Math.min(incoming, m.ward);
+    m.ward -= blocked;
+    incoming -= blocked;
+    if (!incoming) return;
+  }
+  d.doorHp = Math.max(0, before - incoming);
   if (!t.lastStandUsed && d.doorHp <= d.doorMaxHp / 4 && hasBoon(s.duo, "lastStand")) {
     t.lastStandUsed = true;
     d.doorHp = Math.max(1, d.doorHp);
     t.guardUntil = s.elapsed + 8;
     pushLog(s, "绝处逢生！房门免伤 8 秒");
   }
-  const run = s.duo!.run;
   const loss = before - d.doorHp;
+  if (m && !loss) return;
+  const charge = m?.charge ?? 0;
+  if (m) m.charge = 0;
   const thorns = hasBoon(s.duo, "thorns");
   if (run && loss > 0) run.hurt = true;
   if (run && (thorns || equipped(run, "spikes"))) {
     const mult = equipped(run, "spikes") ? Math.min(12, d.doorLevel) * (thorns ? 1.6 : 1) : .6;
-    const reflected = damageGhost(s, g, loss * mult + (equipped(run, "storm") ? g.maxHp * .02 : 0));
+    const reflected = damageGhost(s, g, loss * mult * (1 + voltage(run, d) / 100) + (equipped(run, "storm") ? g.maxHp * .02 : 0));
     if (run.reflected?.at === s.elapsed) run.reflected.damage += reflected;
     else run.reflected = { at: s.elapsed, damage: reflected };
     if (d.doorHp && equipped(run, "ruby")) {
       const heal = Math.floor(Math.min(loss * .7, reflected * .06));
-      d.doorHp += heal;
+      repairDoor(s, heal);
       t.stats[0].repair += Math.ceil(heal / 2);
       t.stats[1].repair += Math.floor(heal / 2);
     }
   } else if (thorns) {
     damageGhost(s, g, loss * 0.6);
     if (!g.summonKind) withdrawing(s, g);
+  }
+  if (m && charge && g.hp > 0) {
+    const hit = damageGhost(s, g, charge * springPower(d));
+    if (m.counter?.at === s.elapsed) m.counter.damage += hit;
+    else m.counter = { at: s.elapsed, damage: hit };
   }
   if (!d.doorHp) {
     t.crisisUntil = s.elapsed + 8;
@@ -348,11 +386,27 @@ function withdrawing(s: MatchState, g: GhostState): boolean {
   return true;
 }
 
-function removeSlain(s: MatchState) {
+// 合击可在两次走秒之间结算，此时按当前位置检查减速来源。
+function rewind(s: MatchState, g: GhostState, chill?: Map<GhostState, number>) {
+  const { run, team } = s.duo!;
+  const m = run?.mix;
+  if (!run || !m || m.rewinds >= 4 || !equipped(run, "watch")) return;
+  const slowed = chill ? chill.has(g) : globalSlow(s) || s.dorms[0].buildings.some(b =>
+    b.kind === "frost" && distance(b, g) <= buildingStats("frost", b.level).range!);
+  const cd = team.readyAt;
+  if (!slowed || Math.max(cd.guard, cd.rapid) <= s.elapsed) return;
+  for (const key of ["guard", "rapid"] as const) {
+    if (cd[key] > s.elapsed) cd[key] = Math.max(s.elapsed, cd[key] - 2);
+  }
+  m.rewinds++;
+}
+
+function removeSlain(s: MatchState, chill?: Map<GhostState, number>) {
   s.ghosts = s.ghosts.filter(g => {
     if (!g.summonKind || g.hp > 0) return true;
     const run = s.duo!.run;
     if (run) {
+      rewind(s, g, chill);
       const chest = g.treasure === "chest";
       const gold = g.treasure === "gold" ? 55 + 12 * s.wave : 6 + s.wave * 2;
       if (chest) {
@@ -387,7 +441,7 @@ export function fightDuo(s: MatchState): void {
   buildNextDoor(s);
   const chill = fire(s);
   assist(s, d);
-  removeSlain(s);
+  removeSlain(s, chill);
   const boss = s.ghosts.find(g => !g.summonKind);
   if (boss && !boss.hp && (s.duo!.run || s.wave >= DUO_FINAL_WAVE)) return;
 
@@ -439,6 +493,6 @@ export function fightDuo(s: MatchState): void {
       atBed = true;
     }
   }
-  if (s.duo!.run || hasBoon(s.duo, "thorns") || s.duo!.night?.neighbors && s.wave <= 3) removeSlain(s);
+  if (s.duo!.run || hasBoon(s.duo, "thorns") || s.duo!.night?.neighbors && s.wave <= 3) removeSlain(s, chill);
   if (wasCorroded && d.corrosion) d.corrosion--;
 }

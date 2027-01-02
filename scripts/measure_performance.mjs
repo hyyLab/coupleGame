@@ -41,6 +41,8 @@ async function client(browser, origin, mobile) {
   const page = await browser.newPage({
     viewport, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: mobile ? 3 : 1,
   });
+  // 只限制本次测试的游戏循环，采样使用浏览器原始 rAF 和真实时钟。
+  await page.addInitScript(() => sessionStorage.setItem("couplegame.frameLimit", "60"));
   if (stress) await probe(page);
   if (low && mobile) await page.addInitScript(() => Object.defineProperty(navigator, "hardwareConcurrency", { value: 2 }));
   page.setDefaultTimeout(10000);
@@ -242,7 +244,7 @@ async function benchmark(browser, origin) {
     await until(() => clients.every(c => c.ghosts > 0), 47000);
     return runStress(clients, enterMatch, args.includes("--screenshots"), args.includes("--rush"), args.includes("--pan"));
   }
-  const result = { browserVersion: browser.version(), scenario: "duo-bed-lv2-one-turret", quick, sampleMs,
+  const result = { browserVersion: browser.version(), scenario: "duo-bed-lv2-one-turret", frameLimit: 60, quick, sampleMs,
     startup: clients.map(c => ({ device: c.mobile ? "mobile-emulation" : "desktop", ...c.startup })),
   };
   for (const phase of quick ? ["preparation"] : ["preparation", "battle"]) {
